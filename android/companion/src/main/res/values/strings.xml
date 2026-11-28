@@ -225,7 +225,7 @@
     <string name="theme_background">背景样式</string>
     <string name="theme_colors">颜色令牌</string>
     <string name="theme_editor">本地主题编辑</string>
-    <string name="theme_editor_local">草稿只保存在此手机。先保存颜色与信息，再选择图标；上传只使用已保存草稿。</string>
+    <string name="theme_editor_local">未保存输入只留在此手机的内存中，滚动与配置重建会保留；结束应用进程后不会恢复。先保存颜色与信息，再预览或打包。</string>
     <string name="theme_name">主题名称</string>
     <string name="theme_preview_description">主题颜色与图标静态预览</string>
     <string name="theme_preview_song">音乐预览</string>
@@ -265,4 +265,9 @@
         <item quantity="one">文件：%1$s\n大小：%2$d 字节\n目标证书指纹：%3$s\n请核对手表上显示的目标与手机配对授权。仅发送这一份私有副本，原文件保持不变。</item>
         <item quantity="other">文件：%1$s\n大小：%2$d 字节\n目标证书指纹：%3$s\n请核对手表上显示的目标与手机配对授权。仅发送这一份私有副本，原文件保持不变。</item>
     </plurals>
+    <string name="theme_inputs_unsaved">有未保存输入</string>
+    <string name="theme_inputs_conflict">主题草稿或目标已变化。未保存输入已保留，请丢弃这些输入后核对当前草稿。</string>
+    <string name="theme_editor_target">编辑目标指纹：%1$s</string>
+    <string name="theme_discard_inputs">丢弃未保存输入</string>
+    <string name="theme_discard_inputs_message">仅丢弃颜色、文字和图标许可的未保存输入，并重新显示当前草稿。已保存的主题、图标和手表主题保持。</string>
 </resources>

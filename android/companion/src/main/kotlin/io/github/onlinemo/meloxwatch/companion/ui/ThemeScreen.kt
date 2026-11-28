@@ -51,40 +51,41 @@ import io.github.onlinemo.meloxwatch.companion.data.CompanionThemeDraft
 import io.github.onlinemo.meloxwatch.companion.data.CompanionThemePreview
 
 internal fun LazyListScope.themeItems(
-    state: CompanionUiState, model: CompanionViewModel, selectIcon: (CompanionIconRole, String, String) -> Unit,
+    state: CompanionUiState, model: CompanionViewModel, ui: CompanionThemeUiLease,
+    selectIcon: (CompanionIconRole, String, String, CompanionThemeEditor, CompanionThemeUiLease) -> Unit,
 ) {
     val saved = state.local?.theme ?: return
+    val editor = state.themeEditor ?: return
+    val editable = state.available && editor.current(saved, companionThemeTarget(state))
     item(key = "theme-editor-fields") {
-        var name by remember(saved.id, saved.revision) { mutableStateOf(saved.name) }
-        var author by remember(saved.id, saved.revision) { mutableStateOf(saved.author) }
-        var licenseName by remember(saved.id, saved.revision) { mutableStateOf(saved.licenseName) }
-        var licenseText by remember(saved.id, saved.revision) { mutableStateOf(saved.licenseText) }
-        var colors by remember(saved.id, saved.revision) { mutableStateOf(saved.colors) }
-        var background by remember(saved.id, saved.revision) { mutableStateOf(saved.background) }
-        var blur by remember(saved.id, saved.revision) { mutableStateOf(saved.blurLevel.toString()) }
-        var mask by remember(saved.id, saved.revision) { mutableStateOf(saved.darkMaskPercent.toString()) }
+        var discard by remember(editor, ui) { mutableStateOf(false) }
         MeloXCard {
             MeloXText(stringResource(R.string.theme_editor), heading = true)
             MeloXText(stringResource(R.string.theme_editor_local), secondary = true)
-            MeloXField(stringResource(R.string.theme_name), name, { name = it }, enabled = state.available, maximum = 512)
-            MeloXField(stringResource(R.string.theme_author), author, { author = it }, enabled = state.available, maximum = 512)
-            MeloXField(stringResource(R.string.license_name), licenseName, { licenseName = it }, enabled = state.available, maximum = 512)
-            MeloXField(stringResource(R.string.license_text), licenseText, { licenseText = it }, enabled = state.available, multiline = true, maximum = 16 * 1024)
+            if (editor.dirty) MeloXText(stringResource(R.string.theme_inputs_unsaved), secondary = true)
+            if (!editor.current(saved, companionThemeTarget(state))) MeloXText(stringResource(R.string.theme_inputs_conflict), secondary = true)
+            editor.target?.let { MeloXText(stringResource(R.string.theme_editor_target, it.forLocalDisplay().chunked(8).joinToString(" ")), secondary = true, mono = true) }
+            MeloXField(stringResource(R.string.theme_name), editor.name, { value -> model.editTheme(editor, ui) { it.edited(name = value) } }, enabled = editable, maximum = 512)
+            MeloXField(stringResource(R.string.theme_author), editor.author, { value -> model.editTheme(editor, ui) { it.edited(author = value) } }, enabled = editable, maximum = 512)
+            MeloXField(stringResource(R.string.license_name), editor.licenseName, { value -> model.editTheme(editor, ui) { it.edited(licenseName = value) } }, enabled = editable, maximum = 512)
+            MeloXField(stringResource(R.string.license_text), editor.licenseText, { value -> model.editTheme(editor, ui) { it.edited(licenseText = value) } }, enabled = editable, multiline = true, maximum = 16 * 1024)
             MeloXText(stringResource(R.string.theme_colors), heading = true)
             CompanionColor.entries.forEach { token ->
-                MeloXField(colorName(token), colors.getValue(token), { value -> colors = colors + (token to value) },
-                    enabled = state.available, keyboard = KeyboardType.Ascii, maximum = 7)
+                MeloXField(colorName(token), editor.colors.getValue(token), { value -> model.editTheme(editor, ui) { it.edited(colors = it.colors + (token to value)) } },
+                    enabled = editable, keyboard = KeyboardType.Ascii, maximum = 7)
             }
             MeloXText(stringResource(R.string.color_format), secondary = true)
             MeloXText(stringResource(R.string.theme_background), heading = true)
             CompanionThemeBackground.entries.forEach { mode ->
-                MeloXChoice(backgroundName(mode), mode == background, { background = mode }, enabled = state.available)
+                MeloXChoice(backgroundName(mode), mode == editor.background, { model.editTheme(editor, ui) { it.edited(background = mode) } }, enabled = editable)
             }
-            MeloXField(stringResource(R.string.blur_level), blur, { blur = it }, enabled = state.available, keyboard = KeyboardType.Number, maximum = 2)
-            MeloXField(stringResource(R.string.dark_mask_percent), mask, { mask = it }, enabled = state.available, keyboard = KeyboardType.Number, maximum = 3)
-            MeloXAction(stringResource(R.string.save_theme_draft), { model.saveTheme(name, author, licenseName, licenseText, colors, background, blur, mask) },
-                enabled = state.available, prominent = true)
+            MeloXField(stringResource(R.string.blur_level), editor.blur, { value -> model.editTheme(editor, ui) { it.edited(blur = value) } }, enabled = editable, keyboard = KeyboardType.Number, maximum = 2)
+            MeloXField(stringResource(R.string.dark_mask_percent), editor.mask, { value -> model.editTheme(editor, ui) { it.edited(mask = value) } }, enabled = editable, keyboard = KeyboardType.Number, maximum = 3)
+            MeloXAction(stringResource(R.string.save_theme_draft), { model.saveTheme(editor, ui) }, enabled = editable, prominent = true)
+            MeloXAction(stringResource(R.string.theme_discard_inputs), { if (model.acceptThemeEditor(editor, ui, requireCurrent = false)) discard = true }, enabled = state.available && editor.dirty)
         }
+        if (discard) MeloXConfirmation(stringResource(R.string.theme_discard_inputs), stringResource(R.string.theme_discard_inputs_message), stringResource(R.string.theme_discard_inputs),
+            onConfirm = { discard = false; model.discardThemeInputs(editor, ui) }, onDismiss = { discard = false })
     }
     item(key = "theme-phone-preview") {
         var round by remember { mutableStateOf(true) }
@@ -93,20 +94,19 @@ internal fun LazyListScope.themeItems(
             MeloXText(stringResource(R.string.theme_saved_preview), heading = true)
             MeloXText(stringResource(R.string.theme_save_before_preview), secondary = true)
             MeloXToggle(stringResource(R.string.preview_round_screen), round, { round = it })
-            MeloXAction(stringResource(R.string.preview_saved_theme), model::previewTheme, enabled = state.available)
+            MeloXAction(stringResource(R.string.preview_saved_theme), { model.previewTheme(editor, ui) }, enabled = state.available)
             if (preview != null) {
                 ThemePreviewView(preview, round)
                 MeloXText(stringResource(R.string.theme_preview_static), secondary = true)
             }
-            MeloXAction(stringResource(R.string.prepare_saved_theme_package), model::prepareTheme, enabled = state.available && state.local?.upload == null)
+            MeloXAction(stringResource(R.string.prepare_saved_theme_package), { model.prepareTheme(editor, ui) }, enabled = state.available && state.local?.upload == null)
             MeloXText(stringResource(R.string.theme_watch_confirmation), secondary = true)
         }
     }
     CompanionIconRole.entries.forEach { role -> item(key = "theme-icon-" + role.name) {
             val icon = saved.icons.firstOrNull { it.role == role }
-            var licenseName by remember(saved.id, role, icon?.fileId) { mutableStateOf(icon?.licenseName ?: saved.licenseName) }
-            var licenseText by remember(saved.id, role, icon?.fileId) { mutableStateOf(icon?.licenseText ?: saved.licenseText) }
-            var remove by remember(saved.id, role, icon?.fileId) { mutableStateOf(false) }
+            val license = editor.iconLicenses.getValue(role)
+            var remove by remember(editor, ui, role, icon?.fileId) { mutableStateOf(false) }
             val roleName = iconRoleName(role)
             MeloXCard {
                 MeloXText(roleName, heading = true)
@@ -116,16 +116,20 @@ internal fun LazyListScope.themeItems(
                     val preview = state.themePreview?.takeIf { it.draft.revision == saved.revision && it.draft.id == saved.id }
                     if (preview != null) ThemeIcon(preview, role, themeColor(preview.draft, CompanionColor.TEXT_PRIMARY))
                 }
-                MeloXField(stringResource(R.string.icon_license_name), licenseName, { licenseName = it }, enabled = state.available, maximum = 512)
-                MeloXField(stringResource(R.string.icon_license_text), licenseText, { licenseText = it }, enabled = state.available, multiline = true, maximum = 16 * 1024)
-                MeloXAction(stringResource(R.string.select_icon_image), { selectIcon(role, licenseName, licenseText) },
-                enabled = state.available && licenseName.isNotBlank() && licenseText.isNotBlank())
-                if (icon != null) MeloXAction(stringResource(R.string.remove_icon), { remove = true }, enabled = state.available)
+                MeloXField(stringResource(R.string.icon_license_name), license.name, { value -> model.editTheme(editor, ui) { it.editedIcon(role, value, it.iconLicenses.getValue(role).text) } }, enabled = editable, maximum = 512)
+                MeloXField(stringResource(R.string.icon_license_text), license.text, { value -> model.editTheme(editor, ui) { it.editedIcon(role, it.iconLicenses.getValue(role).name, value) } }, enabled = editable, multiline = true, maximum = 16 * 1024)
+                MeloXAction(stringResource(R.string.select_icon_image), {
+                    if (model.acceptThemeEditor(editor, ui)) {
+                        val current = checkNotNull(model.state.value.themeEditor).iconLicenses.getValue(role)
+                        selectIcon(role, current.name, current.text, editor, ui)
+                    }
+                }, enabled = editable && license.name.isNotBlank() && license.text.isNotBlank())
+                if (icon != null) MeloXAction(stringResource(R.string.remove_icon), { if (model.acceptThemeEditor(editor, ui)) remove = true }, enabled = editable)
             }
             if (remove) MeloXConfirmation(stringResource(R.string.remove_icon), stringResource(R.string.remove_icon_message, roleName), stringResource(R.string.remove_icon),
             onConfirm = {
                 remove = false
-                model.removeIcon(role)
+                if (model.acceptThemeEditor(editor, ui)) model.removeIcon(role, editor, ui)
             }, onDismiss = {
                 remove = false
             })

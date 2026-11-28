@@ -196,11 +196,12 @@ internal fun syncBackupDirectory(directory: File) {
     }
 }
 
-/** New private output stops before consuming the same reserve used by other local imports. */
+/** 私有输出沿用本地导入的空间预留；预检失败时停止新写入。 */
 internal fun requireBackupSpace(directory: File, incomingBytes: Long) {
     if (incomingBytes < 0L) throw BackupException(BackupIssue.INVALID_INPUT)
-    // Count currently writable filesystem bytes; cache reclamation does not enlarge this budget.
-    val available = Files.getFileStore(directory.toPath()).usableSpace
+    // Android 32 的 getFileStore 固定拒绝调用；File 查询只提供当前可写字节快照。
+    // 缓存回收不预加预算，后续写入仍须独立处理失败。
+    val available = directory.usableSpace
     if (available <= 0L) throw BackupException(BackupIssue.IO)
     if (available < BackupLimits.FREE_RESERVE_BYTES || incomingBytes > available - BackupLimits.FREE_RESERVE_BYTES) {
         throw BackupException(BackupIssue.STORAGE_FULL)

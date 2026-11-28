@@ -225,7 +225,7 @@
     <string name="theme_background">Background style</string>
     <string name="theme_colors">Color tokens</string>
     <string name="theme_editor">Local theme editor</string>
-    <string name="theme_editor_local">Drafts stay on this phone. Save colors and information before selecting icons. Uploads use the saved draft.</string>
+    <string name="theme_editor_local">Unsaved inputs stay in memory on this phone through scrolling and configuration changes. They are lost when the app process ends. Save colors and information before previewing or packaging.</string>
     <string name="theme_name">Theme name</string>
     <string name="theme_preview_description">Static theme color and icon preview</string>
     <string name="theme_preview_song">Music preview</string>
@@ -265,4 +265,9 @@
         <item quantity="one">File: %1$s\nSize: %2$d byte\nTarget certificate fingerprint: %3$s\nCheck the target and phone authorization shown on the watch. Send this private copy; the original file is preserved.</item>
         <item quantity="other">File: %1$s\nSize: %2$d bytes\nTarget certificate fingerprint: %3$s\nCheck the target and phone authorization shown on the watch. Send this private copy; the original file is preserved.</item>
     </plurals>
+    <string name="theme_inputs_unsaved">Unsaved inputs</string>
+    <string name="theme_inputs_conflict">The theme draft or target changed. Unsaved inputs are retained. Discard these inputs before reviewing the current draft.</string>
+    <string name="theme_editor_target">Editor target fingerprint: %1$s</string>
+    <string name="theme_discard_inputs">Discard unsaved inputs</string>
+    <string name="theme_discard_inputs_message">Discard only unsaved colors, text and icon license inputs, then show the current draft. Keep saved themes, icons and watch state.</string>
 </resources>

@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.onlinemo.meloxwatch.companion.data.CompanionCachedPage
-import io.github.onlinemo.meloxwatch.companion.data.CompanionColor
 import io.github.onlinemo.meloxwatch.companion.data.CompanionConnectionPhase
 import io.github.onlinemo.meloxwatch.companion.data.CompanionConnectionState
 import io.github.onlinemo.meloxwatch.companion.data.CompanionDisplayDraft
@@ -16,7 +15,6 @@ import io.github.onlinemo.meloxwatch.companion.data.CompanionLimits
 import io.github.onlinemo.meloxwatch.companion.data.CompanionLocalState
 import io.github.onlinemo.meloxwatch.companion.data.CompanionPageWindow
 import io.github.onlinemo.meloxwatch.companion.data.CompanionTarget
-import io.github.onlinemo.meloxwatch.companion.data.CompanionThemeBackground
 import io.github.onlinemo.meloxwatch.companion.data.CompanionThemePreview
 import io.github.onlinemo.meloxwatch.companion.data.CompanionUploadPhase
 import io.github.onlinemo.meloxwatch.companion.data.CompanionUploadProgress
@@ -115,6 +113,8 @@ internal data class CompanionUiState(
     val selectedTrackRevision: TransferLibraryRevision? = null,
     val uploadProgress: CompanionUploadProgress? = null,
     val themePreview: CompanionThemePreview? = null,
+    val themeEditor: CompanionThemeEditor? = null,
+    val themeUiGeneration: Long = 0L,
 ) {
     fun allowed(capability: TransferCapability): Boolean = connection.phase == CompanionConnectionPhase.READY && capability in connection.capabilities
     val available: Boolean get() = local != null && !busy && !stopping && !recovering && !pickerPending && documentIssue != TransferIssue.RECOVERY_REQUIRED && connection.phase != CompanionConnectionPhase.RECOVERY_REQUIRED
@@ -141,8 +141,10 @@ internal class CompanionViewModel(
     private var recoveryWork: Job? = null
     private var forgetAfterStop = false
     private var viewGeneration = 0L
-    private var foreground = false
-    private var cleared = false
+    @Volatile private var foreground = false
+    @Volatile private var cleared = false
+    @Volatile private var themeUi: CompanionThemeUiLease? = null
+    private var localRefreshPending = false
     private var picker: PendingPicker? = null
 
     /** One URI is held until real retirement permits the original local preparation action. */
@@ -155,27 +157,67 @@ internal class CompanionViewModel(
 
     init {
         viewModelScope.launch { transfer.state.collect { connection ->
-            mutableState.update { it.copy(connection = connection) }
+            mutableState.update { reconcileCompanionThemeEditor(it.copy(connection = connection)) }
+            drainLocalRefresh()
             drainPicker()
         } }
         viewModelScope.launch { documents.issue.collect { issue ->
             mutableState.update { it.copy(documentIssue = issue) }
+            drainLocalRefresh()
             drainPicker()
         } }
-        viewModelScope.launch { documents.working.collect { occupied -> if (!occupied) drainPicker() } }
+        viewModelScope.launch { documents.working.collect { occupied ->
+            if (!occupied) {
+                drainLocalRefresh()
+                drainPicker()
+            }
+        } }
         reloadLocal()
     }
 
     fun foreground() {
         if (cleared || !viewModelScope.isActive) return
-        foreground = true
+        if (!foreground) {
+            foreground = true
+            retireThemeUi()
+        }
         reloadLocal()
         drainPicker()
     }
 
+    /** 原始表单与当前页面控件分别持有生命周期，页面退出不丢弃输入。 */
+    fun activateThemeUi(ui: CompanionThemeUiLease): Boolean {
+        val current = state.value
+        if (cleared || !viewModelScope.isActive || !foreground || current.screen != CompanionScreen.THEME ||
+            current.themeUiGeneration != ui.generation || themeUi != null && themeUi !== ui) return false
+        themeUi = ui
+        drainLocalRefresh()
+        drainPicker()
+        return true
+    }
+
+    fun disposeThemeUi(ui: CompanionThemeUiLease) {
+        if (themeUi !== ui) return
+        retireThemeUi()
+        if (work != null) retireWork()
+    }
+
+    private fun retireThemeUi() {
+        themeUi = null
+        mutableState.update { it.copy(themeUiGeneration = Math.addExact(it.themeUiGeneration, 1L)) }
+    }
+
+    private fun themeUiActive(ui: CompanionThemeUiLease): Boolean {
+        val current = state.value
+        return !cleared && viewModelScope.isActive && foreground && current.screen == CompanionScreen.THEME &&
+            current.themeUiGeneration == ui.generation && themeUi === ui
+    }
+
     fun requestAudioPicker(): CompanionPickerTicket? = requestPicker(CompanionPickerKind.AUDIO)
 
-    fun requestIconPicker(role: CompanionIconRole, licenseName: String, licenseText: String): CompanionPickerTicket? {
+    fun requestIconPicker(role: CompanionIconRole, licenseName: String, licenseText: String,
+        expected: CompanionThemeEditor, ui: CompanionThemeUiLease): CompanionPickerTicket? {
+        if (!acceptThemeEditor(expected, ui)) return null
         try {
             requireLocalText(licenseName, 512)
             requireLocalText(licenseText, 16 * 1024, multiline = true)
@@ -213,12 +255,14 @@ internal class CompanionViewModel(
         if (pending.cancelled || uri == null) {
             picker = null
             publishPickerState()
+            drainLocalRefresh()
             return true
         }
         if (uri.scheme != "content" || uri.authority.isNullOrBlank() || uri.toString().length > 16 * 1024) {
             picker = null
             publishPickerState()
             show(TransferException(TransferIssue.INVALID_INPUT))
+            drainLocalRefresh()
             return true
         }
         pending.uri = uri
@@ -233,6 +277,7 @@ internal class CompanionViewModel(
         pending.uri = null
         publishPickerState()
         pickerUnavailable()
+        drainLocalRefresh()
     }
 
     private fun cancelPicker(releaseCallback: Boolean = false) {
@@ -258,10 +303,12 @@ internal class CompanionViewModel(
         val ticket = pending.ticket
         val current = state.value
         val targetChanged = ticket.target != current.local?.target?.fingerprint
+        if (ticket.kind == CompanionPickerKind.ICON && themeUi?.let(::themeUiActive) != true) return
         if (targetChanged || ticket.generation != viewGeneration || ticket.screen != current.screen ||
             ticket.kind == CompanionPickerKind.ICON && ticket.themeRevision != current.local?.theme?.revision) {
             cancelPicker()
             show(TransferException(if (targetChanged) TransferIssue.WRONG_TARGET else TransferIssue.CONFLICT))
+            drainLocalRefresh()
             return
         }
         // Stop completion, the document worker and explicit recovery must all truly release admission.
@@ -274,11 +321,28 @@ internal class CompanionViewModel(
     }
 
     fun reloadLocal() {
-        if (work != null || state.value.local != null) return
-        launchWork {
-            val local = documents.initialize()
-            mutableState.update { old -> old.copy(local = local, form = old.form.edited(
-                label = local.target?.label.orEmpty(), fingerprint = local.target?.fingerprint?.forLocalDisplay().orEmpty())) }
+        if (cleared || !viewModelScope.isActive || state.value.local == null && work != null) return
+        localRefreshPending = true
+        drainLocalRefresh()
+    }
+
+    /** 合并为一次读取并等待既有物理操作退出；读取失败不自动重试。 */
+    private fun drainLocalRefresh() {
+        if (!localRefreshPending || cleared || !viewModelScope.isActive ||
+            !foreground && state.value.local != null || state.value.stopping || work != null || stopWork != null ||
+            recoveryWork != null || documents.working.value || picker != null ||
+            documents.issue.value == TransferIssue.RECOVERY_REQUIRED ||
+            transfer.state.value.phase == CompanionConnectionPhase.RECOVERY_REQUIRED) return
+        localRefreshPending = false
+        launchWork(clearIssue = false) {
+            val initial = state.value.local == null
+            val record = if (initial) documents.initialize() else documents.read()
+            mutableState.update { old ->
+                val form = if (initial && old.local == null) old.form.edited(
+                    label = record.target?.label.orEmpty(), fingerprint = record.target?.fingerprint?.forLocalDisplay().orEmpty())
+                else old.form
+                reconcileCompanionThemeEditor(old.copy(local = record, form = form))
+            }
         }
     }
 
@@ -292,6 +356,7 @@ internal class CompanionViewModel(
     fun navigate(screen: CompanionScreen) {
         cancelPicker()
         viewGeneration = Math.addExact(viewGeneration, 1L)
+        retireThemeUi()
         if (work != null || recoveryWork != null) stop()
         val kind = when (screen) {
             CompanionScreen.PLAYLIST -> TransferCatalogKind.PLAYLISTS
@@ -345,6 +410,8 @@ internal class CompanionViewModel(
     }
 
     private fun retireWork(forget: Boolean = false) {
+        // 先关闭准入，再取消可能同步触发完成回调的旧业务任务。
+        mutableState.update { it.copy(stopping = true, form = it.form.edited(code = "")) }
         forgetAfterStop = forgetAfterStop || forget
         if (forget) clearCatalog()
         recoveryWork?.cancel(CancellationException("Companion recovery stopped"))
@@ -353,7 +420,6 @@ internal class CompanionViewModel(
         documents.cancel()
         val network = transfer.disconnect(forget)
         if (stopWork?.isActive == true) return
-        mutableState.update { it.copy(stopping = true, form = it.form.edited(code = "")) }
         val control = controlScope.launch(start = CoroutineStart.LAZY) {
             try {
                 withTimeout(CompanionLimits.RETIREMENT_WAIT_MS) {
@@ -388,6 +454,7 @@ internal class CompanionViewModel(
             if (stopWork === control) {
                 stopWork = null
                 publishPickerState()
+                drainLocalRefresh()
                 drainPicker()
             }
         }
@@ -396,6 +463,7 @@ internal class CompanionViewModel(
 
     fun background() {
         foreground = false
+        retireThemeUi()
         mutableState.update {
             it.copy(themePreview = null)
         }
@@ -436,6 +504,7 @@ internal class CompanionViewModel(
             if (recoveryWork === control) {
                 recoveryWork = null
                 publishPickerState()
+                drainLocalRefresh()
                 drainPicker()
             }
         }
@@ -457,36 +526,115 @@ internal class CompanionViewModel(
         mutableState.update { it.copy(pickerUnavailable = false, themePreview = null) }
     }
 
-    fun saveTheme(
-        name: String, author: String, licenseName: String, licenseText: String, colors: Map<CompanionColor, String>,
-        background: CompanionThemeBackground, blur: String, mask: String,
-    ) = launchWork {
-        val blurLevel = blur.toIntOrNull() ?: throw TransferException(TransferIssue.INVALID_INPUT)
-        val maskPercent = mask.toIntOrNull() ?: throw TransferException(TransferIssue.INVALID_INPUT)
-        local(documents.update { old -> old.copy(theme = old.theme.edited(name, author, licenseName, licenseText, colors, background, blurLevel, maskPercent)) })
-        mutableState.update { it.copy(themePreview = null) }
+    /** 编辑仅更新 ViewModel 的一份有界表单；字段变化不触发写入或发送。 */
+    fun editTheme(expected: CompanionThemeEditor, ui: CompanionThemeUiLease,
+        change: (CompanionThemeEditor) -> CompanionThemeEditor) {
+        if (!acceptThemeEditor(expected, ui)) return
+        try {
+            mutableState.update { old ->
+                val current = old.themeEditor ?: throw TransferException(TransferIssue.NOT_FOUND)
+                if (!themeUiActive(ui) || !current.sameBinding(expected) ||
+                    !current.current(checkNotNull(old.local).theme, companionThemeTarget(old))) {
+                    throw TransferException(TransferIssue.CONFLICT)
+                }
+                old.copy(themeEditor = change(current), issue = null)
+            }
+        } catch (error: Exception) { show(error) }
     }
 
-    fun removeIcon(role: CompanionIconRole) = launchWork {
-        local(documents.update { old -> old.copy(theme = old.theme.edited(icons = old.theme.icons.filter { it.role != role })) })
-        documents.retryRetirement()
-        mutableState.update { it.copy(themePreview = null) }
+    fun acceptThemeEditor(expected: CompanionThemeEditor, ui: CompanionThemeUiLease,
+        requireCurrent: Boolean = true): Boolean {
+        val current = state.value
+        val editor = current.themeEditor ?: return false
+        val saved = current.local?.theme ?: return false
+        return themeUiActive(ui) && current.available && editor.sameBinding(expected) &&
+            (!requireCurrent || editor.current(saved, companionThemeTarget(current)))
     }
 
-    fun previewTheme() = launchWork {
-        val generation = viewGeneration
-        val preview = documents.previewTheme()
-        if (generation != viewGeneration) throw CancellationException("Theme view changed")
-        mutableState.update { it.copy(themePreview = preview) }
+    /** 放弃输入时明确读取存储所有者的当前记录，避免采用过期页面快照。 */
+    fun discardThemeInputs(expected: CompanionThemeEditor, ui: CompanionThemeUiLease) {
+        if (!acceptThemeEditor(expected, ui, requireCurrent = false)) return
+        launchWork {
+            val record = documents.read()
+            coroutineContext.ensureActive()
+            mutableState.update { old ->
+                if (!themeUiActive(ui) || old.themeEditor?.sameBinding(expected) != true) old
+                else {
+                    val updated = old.copy(local = record, themePreview = null, issue = null)
+                    updated.copy(themeEditor = CompanionThemeEditor.start(record.theme, companionThemeTarget(updated)))
+                }
+            }
+        }
     }
 
-    fun prepareTheme() = launchWork {
-        documents.prepareTheme()
-        local(documents.update {
-            it
-        })
-        mutableState.update {
-            it.copy(uploadProgress = null)
+    fun saveTheme(expected: CompanionThemeEditor, ui: CompanionThemeUiLease) {
+        if (!acceptThemeEditor(expected, ui)) return
+        launchWork {
+            try {
+                val editor = state.value.themeEditor ?: throw TransferException(TransferIssue.NOT_FOUND)
+                val target = companionThemeTarget(state.value)
+                if (!editor.sameBinding(expected)) throw TransferException(TransferIssue.CONFLICT)
+                val record = documents.update { old ->
+                    val current = state.value
+                    if (!themeUiActive(ui)) throw CancellationException("Theme UI retired")
+                    if (current.themeEditor !== editor) throw TransferException(TransferIssue.CONFLICT)
+                    if (companionThemeTarget(current) != target || old.target?.fingerprint != target) {
+                        throw TransferException(TransferIssue.WRONG_TARGET)
+                    }
+                    old.copy(theme = editor.applyTo(old.theme, target))
+                }
+                mutableState.update { old ->
+                    val updated = old.copy(local = record, themePreview = null)
+                    val form = if (themeUiActive(ui) && old.themeEditor === editor) {
+                        editor.saved(record.theme, companionThemeTarget(updated))
+                    } else old.themeEditor
+                    reconcileCompanionThemeEditor(updated.copy(themeEditor = form))
+                }
+            } catch (error: Exception) {
+                // 原子安装可能先于取消回执完成；等待物理退出后读回当前记录，不重放编辑或上传。
+                localRefreshPending = true
+                throw error
+            }
+        }
+    }
+
+    fun removeIcon(role: CompanionIconRole, expected: CompanionThemeEditor, ui: CompanionThemeUiLease) {
+        if (!acceptThemeEditor(expected, ui)) return
+        launchWork {
+            try {
+                local(documents.update { old ->
+                    if (!themeUiActive(ui)) throw CancellationException("Theme UI retired")
+                    if (old.target?.fingerprint != expected.target || companionThemeTarget(state.value) != expected.target) {
+                        throw TransferException(TransferIssue.WRONG_TARGET)
+                    }
+                    if (!expected.current(old.theme, expected.target)) throw TransferException(TransferIssue.CONFLICT)
+                    old.copy(theme = old.theme.edited(icons = old.theme.icons.filter { it.role != role }))
+                })
+                documents.retryRetirement()
+                mutableState.update { it.copy(themePreview = null) }
+            } catch (error: Exception) {
+                localRefreshPending = true
+                throw error
+            }
+        }
+    }
+
+    fun previewTheme(expected: CompanionThemeEditor, ui: CompanionThemeUiLease) {
+        if (!acceptThemeEditor(expected, ui, requireCurrent = false)) return
+        launchWork {
+            val preview = documents.previewTheme()
+            if (!themeUiActive(ui)) throw CancellationException("Theme UI retired")
+            mutableState.update { it.copy(themePreview = preview) }
+        }
+    }
+
+    fun prepareTheme(expected: CompanionThemeEditor, ui: CompanionThemeUiLease) {
+        if (!acceptThemeEditor(expected, ui, requireCurrent = false)) return
+        launchWork {
+            if (!themeUiActive(ui)) throw CancellationException("Theme UI retired")
+            documents.prepareTheme()
+            local(documents.read())
+            mutableState.update { it.copy(uploadProgress = null) }
         }
     }
 
@@ -854,21 +1002,21 @@ internal class CompanionViewModel(
     )
 
     private fun clearCatalog() { mutableState.update { it.copy(pageWindow = emptyWindow(TransferCatalogKind.TRACKS), playlist = null, group = null, selectedTracks = emptySet(), selectedTrackRevision = null, trackSelection = CompanionTrackSelection.NONE) } }
-    private fun local(record: CompanionLocalState) { mutableState.update { it.copy(local = record) } }
+    private fun local(record: CompanionLocalState) { mutableState.update { reconcileCompanionThemeEditor(it.copy(local = record)) } }
     private fun show(error: Exception) {
         val issue = companionVisibleIssue(error)
         mutableState.update { it.copy(issue = issue) }
     }
 
-    private fun launchWork(pickerOwner: PendingPicker? = null, action: suspend () -> Unit) {
+    private fun launchWork(pickerOwner: PendingPicker? = null, clearIssue: Boolean = true, action: suspend () -> Unit) {
         if (cleared || !viewModelScope.isActive) return
-        if (work != null || stopWork?.isActive == true || recoveryWork != null || documents.working.value ||
+        if (state.value.stopping || work != null || stopWork != null || recoveryWork != null || documents.working.value ||
             picker != null && picker !== pickerOwner ||
             transfer.state.value.phase == CompanionConnectionPhase.RECOVERY_REQUIRED || documents.issue.value == TransferIssue.RECOVERY_REQUIRED) {
             if (pickerOwner == null) show(TransferException(TransferIssue.BUSY))
             return
         }
-        mutableState.update { it.copy(busy = true, issue = null) }
+        mutableState.update { it.copy(busy = true, issue = if (clearIssue) null else it.issue) }
         val generation = viewGeneration
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try { action() }
@@ -894,6 +1042,7 @@ internal class CompanionViewModel(
             if (work === job) {
                 work = null
                 publishPickerState()
+                drainLocalRefresh()
                 drainPicker()
             }
         }
