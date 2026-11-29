@@ -140,14 +140,20 @@ internal fun probePageVisibleText(
 ): List<String> = buildList {
     val keys = visibleKeys.toSet()
     if (page == ProbePage.DSP && "dsp:settings" in keys && dspText != null) addAll(dspText.parts)
-    if (page == ProbePage.PLAYBACK) {
+    if (page.showsPlaybackMetadata()) {
         state.playback.title?.let(::add)
         val track = entry.playingTrack
         val artist = if (track != null) track.displayArtist else state.playback.artist
         val album = if (track != null) track.displayAlbum else state.playback.album
         artist?.takeIf(String::isNotBlank)?.let(::add)
         album?.takeIf(String::isNotBlank)?.let(::add)
-        track?.let { add(it.title) }
+        track?.let {
+            add(it.title)
+            if (page == ProbePage.PLAYBACK_DETAILS) {
+                add(it.filename)
+                it.metadata.mimeType?.let(::add)
+            }
+        }
         state.selectedAudio?.displayName?.let(::add)
     }
     if (page == ProbePage.QUEUE) queue.entries.forEach { row ->

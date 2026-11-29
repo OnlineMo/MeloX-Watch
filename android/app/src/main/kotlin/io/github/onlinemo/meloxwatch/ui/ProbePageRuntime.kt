@@ -476,7 +476,7 @@ internal class ProbePageRuntime internal constructor(
 
     internal data class SourceStamp(val route: ProbePage, val mediaId: String?, val validMedia: Boolean?) {
         companion object {
-            fun of(state: ProbeUiState): SourceStamp = if (state.page == ProbePage.PLAYBACK || state.page in UI_WORK_ROUTES) {
+            fun of(state: ProbeUiState): SourceStamp = if (state.page.showsPlaybackMetadata() || state.page in UI_WORK_ROUTES) {
                 SourceStamp(state.page, state.playback.mediaId, validLyricsMedia(state.playback))
             } else SourceStamp(state.page, null, null)
         }

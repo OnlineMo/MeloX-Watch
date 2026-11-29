@@ -44,7 +44,7 @@ class LibraryCursorCandidateTest {
     }
 
     @Test(timeout = 30_000L)
-    fun nativeWindowsAndExistenceMatchFullRowsAcrossSortsRanksAndBothDirections() = runBlocking(Dispatchers.IO) {
+    fun nativeWindowsAndExistenceMatchFullRowsAcrossSortsRanksAndBothDirections(): Unit = runBlocking(Dispatchers.IO) {
         seedPartitions()
         for (field in LibrarySortField.entries) {
             for (descending in listOf(false, true)) {
@@ -58,11 +58,13 @@ class LibraryCursorCandidateTest {
                     assertEquals(0L, all.single { it.track.displayTitle == "N" }.effectivePlayCount)
                     assertEquals(0L, all.single { it.track.displayTitle == "C" }.effectiveListeningMs)
                     assertEquals(30L, all.single { it.track.displayTitle == "M" }.effectivePlayCount)
-                    assertWindow(view, null)
+                    // 同一冻结视图反复核对相同边界；原窗口 SQL 与实际仓库路径仍逐项执行。
+                    val originalExistence = OriginalExistenceOracle(view)
+                    assertWindow(view, null, originalExistence = originalExistence)
                     for (row in all) {
                         val cursor = row.cursor(view)
-                        assertWindow(view, cursor)
-                        assertWindow(view, cursor, before = true)
+                        assertWindow(view, cursor, originalExistence = originalExistence)
+                        assertWindow(view, cursor, before = true, originalExistence = originalExistence)
                     }
                 } finally {
                     fixture.library.closeView(view.viewId)
@@ -240,13 +242,14 @@ class LibraryCursorCandidateTest {
         }
 
     private suspend fun assertWindow(view: LibraryViewToken, cursor: LibraryCursor?,
-        before: Boolean = false, limit: Int = 2) {
+        before: Boolean = false, limit: Int = 2, originalExistence: OriginalExistenceOracle? = null) {
         val expected = fixture.library.transferTransaction(view) {
             val original = fixture.library.dao.rows(LibrarySql.rows(view, cursor, limit, before))
             val selected = fixture.library.readOrderedRowsUnlocked(view, cursor, limit, before)
             assertEquals(original, selected)
             if (cursor != null) {
-                val hasOriginal = fixture.library.dao.scalar(LibrarySql.hasBeyond(view, cursor, before)) != 0L
+                val hasOriginal = originalExistence?.hasBeyond(cursor, before)
+                    ?: (fixture.library.dao.scalar(LibrarySql.hasBeyond(view, cursor, before)) != 0L)
                 assertEquals(hasOriginal, fixture.library.hasRowsBeyondUnlocked(view, cursor, before))
                 if (view.sort.field == LibrarySortField.ARTIST || view.sort.field == LibrarySortField.ALBUM) {
                     assertNull(LibrarySql.rowsForTrackCursor(view, cursor, limit, before))
@@ -257,16 +260,31 @@ class LibraryCursorCandidateTest {
             val first = ordered.firstOrNull()?.cursor(view)
             val last = ordered.lastOrNull()?.cursor(view)
             val next = last?.takeIf {
-                fixture.library.dao.scalar(LibrarySql.hasBeyond(view, it, before = false)) != 0L
+                originalExistence?.hasBeyond(it, before = false)
+                    ?: (fixture.library.dao.scalar(LibrarySql.hasBeyond(view, it, before = false)) != 0L)
             }
             val previous = first?.takeIf {
-                fixture.library.dao.scalar(LibrarySql.hasBeyond(view, it, before = true)) != 0L
+                originalExistence?.hasBeyond(it, before = true)
+                    ?: (fixture.library.dao.scalar(LibrarySql.hasBeyond(view, it, before = true)) != 0L)
             }
             LibraryPage(view, ordered.map { it.model() }, next, previous)
         }
         val actual = if (before) fixture.library.previousPage(view, checkNotNull(cursor), limit)
             else fixture.library.page(view, cursor, limit)
         assertEquals(expected, actual)
+    }
+
+    /** 仅复用冻结夹具的原 EXISTS 结果；false 同样保留，实际候选/分页查询不缓存。 */
+    private inner class OriginalExistenceOracle(private val view: LibraryViewToken) {
+        private val values = mutableMapOf<Pair<LibraryCursor, Boolean>, Boolean>()
+
+        suspend fun hasBeyond(cursor: LibraryCursor, before: Boolean): Boolean {
+            val key = cursor to before
+            values[key]?.let { return it }
+            val found = fixture.library.dao.scalar(LibrarySql.hasBeyond(view, cursor, before)) != 0L
+            values[key] = found
+            return found
+        }
     }
 
     private suspend fun seedPartitions() {
