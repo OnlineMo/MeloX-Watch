@@ -188,6 +188,7 @@ data class ProbeUiState(
     val sleepTimerElapsedMs: Long = 0L,
     val sleepTimerCommandPending: Boolean = false,
     val sleepTimerCommandIssue: SleepTimerCommandIssue? = null,
+    val nowPlayingScrollRequest: String? = null,
 )
 
 /**
@@ -249,6 +250,7 @@ class ProbeViewModel(
     private var sleepTimerCommandJob: Job? = null
     private var sleepTimerCommandGeneration = 0L
     private var windowFocused = false
+    private var windowPresented = false
     private var playbackInputFocused = false
     private var rotaryInputFocused = false
     private var playbackListHasPriority = true
@@ -496,9 +498,21 @@ class ProbeViewModel(
 
     fun onBackground() {
         isForeground = false
-        retireControllerConnection(connectionGeneration, requireRetry = false)
-        mediaVolume.onHidden()
-        if (_uiState.value.isReading) cancelFileRead()
+        windowPresented = false
+        inputFocusToken = UUID.randomUUID().toString()
+        var publicationFailure: Throwable? = null
+        try { publishUiState { it.copy(inputFocusEpoch = inputFocusToken, nowPlayingScrollRequest = null) } }
+        catch (failure: Throwable) { publicationFailure = failure }
+        // A synchronous presentation failure must still enter the original background retirement path.
+        try {
+            retireControllerConnection(connectionGeneration, requireRetry = false)
+            mediaVolume.onHidden()
+            if (_uiState.value.isReading) cancelFileRead()
+        } catch (failure: Throwable) {
+            val original = publicationFailure ?: throw failure
+            if (original !== failure) original.addSuppressed(failure)
+        }
+        publicationFailure?.let { throw it }
     }
 
     fun openMenu() {
@@ -543,7 +557,9 @@ class ProbeViewModel(
             cancelFileRead()
         }
         savedStateHandle[KEY_PAGE] = page.name
-        publishUiState { state -> state.copy(page = page) }
+        // Leaving the route retires a selected-file viewport request before another normal return.
+        publishUiState { state -> state.copy(page = page,
+            nowPlayingScrollRequest = if (page == ProbePage.PLAYBACK) state.nowPlayingScrollRequest else null) }
         playbackInput.contextChanged()
         updateVolumeVisibility()
         updateProgressSampling()
@@ -628,11 +644,21 @@ class ProbeViewModel(
         if (retryControllerConnection()) mediaVolume.refresh()
     }
 
+    /** The current Activity bridges actual resumed/focused/interactive/unlocked window visibility. */
+    internal fun setWindowPresented(presented: Boolean) {
+        if (windowPresented == presented) return
+        windowPresented = presented
+        inputFocusToken = UUID.randomUUID().toString()
+        publishUiState { it.copy(inputFocusEpoch = inputFocusToken,
+            nowPlayingScrollRequest = if (presented) it.nowPlayingScrollRequest else null) }
+    }
+
     fun setWindowFocused(focused: Boolean) {
         if (windowFocused == focused) return
         windowFocused = focused
         inputFocusToken = UUID.randomUUID().toString()
-        publishUiState { it.copy(inputFocusEpoch = inputFocusToken) }
+        publishUiState { it.copy(inputFocusEpoch = inputFocusToken,
+            nowPlayingScrollRequest = if (focused) it.nowPlayingScrollRequest else null) }
         playbackInput.invalidate()
         mediaVolume.invalidate()
         updateVolumeVisibility()
@@ -767,9 +793,20 @@ class ProbeViewModel(
     fun playSelection() {
         val activeController = controller ?: return
         val selected = _uiState.value.selectedQueueEntry
-        if (_uiState.value.playbackCommandPending) return
+        if (_uiState.value.isReading || _uiState.value.playbackCommandPending) return
         if (selected != null && activeController.currentMediaItem?.mediaId != selected.queueEntryId) {
-            startQueueCommand {
+            val selectionGeneration = fileGeneration
+            val selectionInputEpoch = inputFocusToken
+            startQueueCommand(onAccepted = {
+                val current = _uiState.value
+                // The original Actions/window visit owns navigation; reentry cannot revive its receipt.
+                if (inputFocusToken == selectionInputEpoch && windowFocused && windowPresented &&
+                    fileGeneration == selectionGeneration && current.selectedQueueEntry?.queueEntryId == selected.queueEntryId &&
+                    current.page == ProbePage.PLAYBACK_ACTIONS) {
+                    publishUiState { it.copy(nowPlayingScrollRequest = UUID.randomUUID().toString()) }
+                    showPage(ProbePage.PLAYBACK)
+                }
+            }) {
                 val saved = queues.snapshot()
                 // 发布后的音源失败重试当前实例；持久操作重放不会重新装载播放器。
                 if (saved?.entryCount == 1L && saved.currentEntryId == selected.queueEntryId) {
@@ -785,6 +822,13 @@ class ProbeViewModel(
             return
         }
         resumeCurrent()
+    }
+
+    /** A delayed composition cannot consume a request after its actual route or window retires. */
+    internal fun isNowPlayingScrollRequestCurrent(requestId: String): Boolean {
+        val state = _uiState.value
+        return isForeground && windowFocused && windowPresented &&
+            state.page == ProbePage.PLAYBACK && state.nowPlayingScrollRequest == requestId
     }
 
     /** Transport resumes the current session item; another browsed document remains a separate choice. */
@@ -1140,10 +1184,11 @@ class ProbeViewModel(
         flags: Int = 0,
         usesMediaPermission: Boolean = false,
     ) {
+        publishUiState { it.copy(nowPlayingScrollRequest = null) }
         startFileRead(
             operation = { files.inspectAudio(uri, grantUri, flags, usesMediaPermission) },
             applyResult = { state, audio ->
-                state.copy(selectedAudio = audio, selectedQueueEntry = audio.queueEntry(), page = ProbePage.PLAYBACK)
+                state.copy(selectedAudio = audio, selectedQueueEntry = audio.queueEntry(), page = ProbePage.PLAYBACK_ACTIONS)
             },
         )
     }

@@ -32,11 +32,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.AbsoluteAlignment
@@ -231,13 +233,24 @@ fun WatchNowPlayingPage(
     onInputFocus: (Boolean, Boolean) -> Unit = { _, _ -> },
     onListPriority: (Boolean) -> Unit = {},
     onRotaryPlayback: (RotaryScrollEvent) -> Boolean = { false },
+    scrollRequest: String? = null,
+    isScrollRequestCurrent: (String) -> Boolean = { false },
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val listState = rememberLazyListState()
+    var appliedScrollRequest by rememberSaveable { mutableStateOf<String?>(null) }
     if (!visible) {
         // Keep scroll position, not text measurement, image content, focus or progress observers.
         Box(Modifier.fillMaxSize().clearAndSetSemantics { })
         return
+    }
+    // The exact accepted request may override the old key once; ordinary returns keep their position.
+    SideEffect {
+        val request = scrollRequest
+        if (request != null && request != appliedScrollRequest && isScrollRequestCurrent(request)) {
+            listState.requestScrollToItem(0)
+            appliedScrollRequest = request
+        }
     }
     val colors = LocalWatchThemeColors.current
     val appearance = LocalWatchAppearance.current
