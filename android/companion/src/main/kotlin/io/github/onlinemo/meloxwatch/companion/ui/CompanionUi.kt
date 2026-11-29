@@ -106,12 +106,13 @@ internal fun CompanionUi(
             MeloXNavigationMenuButton(stringResource(R.string.page_navigation), screenName(state.screen), { navigationOpen = true })
         }
         BoxWithConstraints(Modifier.widthIn(max = 720.dp).fillMaxWidth().weight(1f)) {
+            val availableHeight = maxHeight
             Column(Modifier.fillMaxSize()) {
                 // 剩余高度不足两块 48dp 时由返回栏打开独立导航，正文使用全部余高。
-                if (maxHeight >= 96.dp) {
+                if (availableHeight >= 96.dp) {
                     // 标题/入口与业务独立滚动；头区预算留出剩余空间给长内容。
                     Column(
-                        Modifier.fillMaxWidth().heightIn(max = maxHeight / 2)
+                        Modifier.fillMaxWidth().heightIn(max = availableHeight / 2)
                             .verticalScroll(chromeScroll).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
