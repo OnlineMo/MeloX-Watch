@@ -144,6 +144,7 @@
     <string name="no_selected_file">尚未选择文件</string>
     <string name="open_group_members">查看全部成员</string>
     <string name="open_playlist">打开歌单</string>
+    <string name="page_navigation">页面导航</string>
     <string name="page_range">第 %1$d–%2$d 项，共 %3$d 项</string>
     <string name="pairing_code">一次性配对码</string>
     <string name="pairing_steps">在手表开启限时接收，核对手表指纹后输入地址、端口和配对码。手机使用当前 Wi-Fi 连接。</string>

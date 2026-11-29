@@ -104,6 +104,8 @@ enum class ProbePage {
     TREE,
     INPUT,
     PLAYBACK,
+    PLAYBACK_ACTIONS,
+    PLAYBACK_DETAILS,
     LYRICS,
     LYRICS_OPTIONS,
     LYRICS_OFFSET,
@@ -161,7 +163,7 @@ data class ProbePlaybackState(
 enum class SleepTimerCommandIssue { CONNECTION, BUSY, CONFLICT, INVALID_INPUT, FAILED }
 
 data class ProbeUiState(
-    val page: ProbePage = ProbePage.HOME,
+    val page: ProbePage = ProbePage.PLAYBACK,
     val selectedAudio: ProbeAudio? = null,
     val selectedQueueEntry: QueueEntry? = null,
     val mediaSample: List<ProbeDocument> = emptyList(),
@@ -205,9 +207,14 @@ class ProbeViewModel(
         application.requireBackupStorageReady()
         application.fileOperations.initialize()
     }
-    private val restoredPage = ProbePage.entries.firstOrNull {
-        it.name == (savedStateHandle.get<Any>(KEY_PAGE) as? String)
-    } ?: ProbePage.HOME
+    private val restoredPage = restoredProbePage(savedStateHandle.get<Any>(KEY_PAGE) as? String)
+    private var navigationBookmarks = ProbeNavigationBookmarks.restore(
+        savedStateHandle.get<Any>(KEY_MENU_RETURN) as? String,
+        savedStateHandle.get<Any>(KEY_CONTROL_RETURN) as? String,
+        savedStateHandle.get<Any>(KEY_LYRICS_RETURN) as? String,
+        savedStateHandle.get<Any>(KEY_SETTINGS_RETURN) as? String,
+        savedStateHandle.get<Any>(KEY_DETAILS_RETURN) as? String,
+    )
     private val _uiState = MutableStateFlow(ProbeUiState(page = restoredPage))
     val uiState = _uiState.asStateFlow()
     private val uiPresentation = ProbeUiPresentation()
@@ -494,8 +501,40 @@ class ProbeViewModel(
         if (_uiState.value.isReading) cancelFileRead()
     }
 
+    fun openMenu() {
+        val from = _uiState.value.page
+        if (from == ProbePage.HOME) return
+        navigationBookmarks = navigationBookmarks.openMenu(from)
+        showPage(ProbePage.HOME)
+    }
+
+    fun closeMenu() {
+        if (_uiState.value.page != ProbePage.HOME) return
+        val destination = navigationBookmarks.menuReturn
+        // 已消费的入口不能再次成为设置返回菜单后的目标；其余固定父页关系继续保留。
+        navigationBookmarks = navigationBookmarks.copy(menuReturn = ProbePage.PLAYBACK)
+        showPage(destination)
+    }
+
+    fun returnFromPage() {
+        val page = _uiState.value.page
+        if (page == ProbePage.HOME) closeMenu() else showPage(navigationBookmarks.parentOf(page))
+    }
+
+    private fun saveNavigationBookmarks() {
+        savedStateHandle[KEY_MENU_RETURN] = navigationBookmarks.menuReturn.name
+        savedStateHandle[KEY_CONTROL_RETURN] = navigationBookmarks.controlReturn.name
+        savedStateHandle[KEY_LYRICS_RETURN] = navigationBookmarks.lyricsReturn.name
+        savedStateHandle[KEY_SETTINGS_RETURN] = navigationBookmarks.settingsReturn.name
+        savedStateHandle[KEY_DETAILS_RETURN] = navigationBookmarks.detailsReturn.name
+    }
+
     fun showPage(page: ProbePage) {
         val currentState = _uiState.value
+        // 连点同一入口不重放采集、输入退休或页面副作用。
+        if (currentState.page == page) return
+        navigationBookmarks = navigationBookmarks.entering(currentState.page, page)
+        saveNavigationBookmarks()
         if (currentState.page != page) {
             retirePageInputFocus()
         }
@@ -1248,6 +1287,11 @@ class ProbeViewModel(
 
     companion object {
         private const val KEY_PAGE = "navigation.page"
+        private const val KEY_MENU_RETURN = "navigation.menuReturn"
+        private const val KEY_CONTROL_RETURN = "navigation.controlReturn"
+        private const val KEY_LYRICS_RETURN = "navigation.lyricsReturn"
+        private const val KEY_SETTINGS_RETURN = "navigation.settingsReturn"
+        private const val KEY_DETAILS_RETURN = "navigation.detailsReturn"
         private const val FILE_CHECK_TIMEOUT_MS = 8000L
         private const val PROGRESS_SAMPLE_INTERVAL_MS = 1000L
         private const val INPUT_COMMAND_TIMEOUT_MS = 12_000L

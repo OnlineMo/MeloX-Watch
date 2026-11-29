@@ -7,6 +7,13 @@
     <string name="watch_device_checks">Device checks</string>
     <string name="watch_menu_listen">Listen</string>
     <string name="watch_menu_library">Library and sources</string>
-    <string name="watch_menu_preferences">Preferences</string>
-    <string name="watch_menu_tools">Tools</string>
+    <string name="watch_menu_preferences">Settings and tools</string>
+    <string name="watch_menu_title">Music menu</string>
+    <string name="watch_close_menu">Close menu</string>
+    <string name="watch_listening_lyrics">Lyrics</string>
+    <string name="watch_playback_actions">Playback actions</string>
+    <string name="watch_choose_music">Choose music</string>
+    <string name="watch_playback_empty">Choose music from your library or sources. Playback controls need a current track.</string>
+    <string name="watch_seek_unavailable">Seeking is unavailable for the current session. Media volume, the queue and settings remain available.</string>
+    <string name="watch_settings_general">General, playback and controls</string>
 </resources>

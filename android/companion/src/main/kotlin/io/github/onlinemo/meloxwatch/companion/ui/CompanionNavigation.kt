@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -17,6 +18,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.BasicText
@@ -30,15 +34,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import io.github.onlinemo.meloxwatch.companion.R
 
 /*
  * Structure adapted from MeloX-Android, commit 83632b17e1ee857bc428134528e0fd86c5fd4d01:
@@ -81,9 +92,50 @@ internal fun MeloXBack(label: String, onClick: () -> Unit, modifier: Modifier = 
 }
 
 @Composable
+internal fun MeloXNavigationMenuButton(label: String, currentPage: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.size(48.dp)
+            .semantics { contentDescription = label; stateDescription = currentPage }
+            .onFocusChanged { focused = it.isFocused }
+            .background(if (pressed) CompanionInk.pressed else CompanionInk.raised, CompanionShape.control)
+            .border(if (focused) 2.dp else 1.dp, if (focused) CompanionInk.focus else CompanionInk.border, CompanionShape.control)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(22.dp).clearAndSetSemantics { }) {
+            for (height in listOf(.22f, .5f, .78f)) {
+                drawLine(CompanionInk.focus, Offset(size.width * .12f, size.height * height), Offset(size.width * .88f, size.height * height), 2.dp.toPx(), StrokeCap.Round)
+            }
+        }
+    }
+}
+
+/** 短窗口使用独立有界视口，原六入口不挤占正文或改写其列表索引。 */
+@Composable
+internal fun MeloXNavigationDialog(selected: CompanionScreen, onSelected: (CompanionScreen) -> Unit, onDismiss: () -> Unit) {
+    val windowHeight = LocalWindowInfo.current.containerSize.height
+    val maximumHeight = with(LocalDensity.current) { windowHeight.toDp() * .85f }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.widthIn(max = 560.dp).fillMaxWidth().heightIn(max = maximumHeight)
+                .background(CompanionInk.surface, CompanionShape.card)
+                .verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            MeloXPageTitle(screenName(selected))
+            MeloXNavigation(selected, onSelected)
+            MeloXAction(stringResource(R.string.cancel), onDismiss)
+        }
+    }
+}
+
+@Composable
 internal fun MeloXNavigation(selected: CompanionScreen, onSelected: (CompanionScreen) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        // 六入口仅按可用矩形宽度分组；标签可增高并随整页滚动，不横藏或缩小热区。
+        // 六入口仅按可用矩形宽度分组；标签可增高并随独立导航区滚动，不横藏或缩小热区。
         val columns = when {
             maxWidth >= 640.dp -> 6
             maxWidth >= 416.dp -> 3

@@ -109,6 +109,56 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], manifest = Config.NONE)
 internal class ProbeActivityUiIntegrationTest : LyricsDisplayFileFixture() {
+    @Test(timeout = 15_000L)
+    fun playbackPanelsRetireTheirExactFontsOnMediaChangeAndMenuReturnCannotReuseThem(): Unit = runBlocking {
+        withTimeout(5_000L) {
+            for (route in listOf(ProbePage.PLAYBACK_ACTIONS, ProbePage.PLAYBACK_DETAILS)) {
+                val display = display()
+                val fixture = MainCallbacksFixture(this, display.vm, route)
+                val activity = fixture.install(fixture.prepareActivity())
+                try {
+                    for (changed in listOf(
+                        fixture.state.playback.copy(mediaId = "changed-panel-media"),
+                        fixture.state.playback.copy(isConnected = false),
+                        fixture.state.playback.copy(hasError = true),
+                    )) {
+                        val page = activity.page()
+                        assertEquals(ProbePresentedPageKind.THEME_UI, page.kind)
+                        assertNull(page.lyricsLease)
+                        val retirement = mutableListOf<String>()
+                        val font = checkNotNull(page.installFont(ProbeFontSlot.THEME_UI,
+                            { retirement += "memory" }, { retirement += "cancel" }))
+                        fixture.state = fixture.state.copy(playback = changed)
+                        fixture.registry.update(fixture.state)
+                        assertFalse(page.visibleNow)
+                        assertFalse(font.isCurrent)
+                        assertEquals(listOf("memory", "cancel"), retirement)
+                        val next = activity.page()
+                        page.close()
+                        font.close()
+                        assertEquals(listOf("memory", "cancel"), retirement)
+                        assertTrue(next.visibleNow)
+                        fixture.state = fixture.state.copy(playback = fixture.state.playback.copy(
+                            isConnected = true, hasError = false, mediaId = "callback-fixture-media"))
+                        fixture.registry.update(fixture.state)
+                    }
+                    val old = activity.page()
+                    val bookmarks = ProbeNavigationBookmarks().openMenu(route).openMenu(ProbePage.HOME)
+                    fixture.route(ProbePage.HOME)
+                    assertFalse(old.visibleNow)
+                    fixture.route(bookmarks.parentOf(ProbePage.HOME))
+                    val returned = activity.page()
+                    old.close()
+                    assertTrue(returned.visibleNow)
+                    assertNotSame(old.identity, returned.identity)
+                    assertEquals(0, display.calls.callers.size)
+                    assertEquals(0, fixture.entry.associations)
+                    assertEquals(0, fixture.entry.tracks.commits)
+                } finally { fixture.close() }
+            }
+        }
+    }
+
     @Test(timeout = 20_000L)
     fun routeDepartureKeepsTheCapturedSaveUntilRealScratchWriteAndAcknowledgmentHaveEnded() = runBlocking {
         withTimeout(7_000L) {
