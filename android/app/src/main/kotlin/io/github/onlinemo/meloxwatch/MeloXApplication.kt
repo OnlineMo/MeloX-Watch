@@ -128,6 +128,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
@@ -141,6 +142,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** UI 和服务共享存储身份；播放内核只在唯一服务中建立。 */
 class MeloXApplication : Application() {
@@ -495,6 +497,20 @@ class MeloXApplication : Application() {
             is BackupStartupState.Unavailable -> throw BackupException(current.issue)
             BackupStartupState.Loading -> throw BackupException(BackupIssue.BUSY)
         }
+    }
+
+    /** 明确重试先等待同一启动任务与物理读取通道退出，再重新初始化存储。 */
+    internal suspend fun retryBackupStorageReady(retiringOwner: Job? = null) {
+        // 期限只约束被动等待；await 继续传播原任务的取消与异常，不截断实际恢复或关闭。
+        val retired = withTimeoutOrNull(8_000L) {
+            retiringOwner?.join()
+            backupStartupOwner.value.await()
+            localProviderIo.awaitIdle()
+            true
+        }
+        if (retired != true) throw BackupException(BackupIssue.BUSY)
+        backups.initializeStorage()
+        requireBackupStorageReady()
     }
 
     /** Recovery inspects private copies only; opening the app never enumerates external music. */

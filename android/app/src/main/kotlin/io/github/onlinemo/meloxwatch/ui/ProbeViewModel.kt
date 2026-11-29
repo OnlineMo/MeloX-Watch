@@ -155,6 +155,7 @@ data class ProbePlaybackState(
     val hasPrevious: Boolean = false,
     val hasNext: Boolean = false,
     val artist: String? = null,
+    val album: String? = null,
 )
 
 enum class SleepTimerCommandIssue { CONNECTION, BUSY, CONFLICT, INVALID_INPUT, FAILED }
@@ -1173,7 +1174,17 @@ class ProbeViewModel(
 
     private fun capturePlayback() {
         val activeController = controller ?: return
-        val durationMs = activeController.duration.takeIf { duration -> duration != C.TIME_UNSET && duration >= 0L }
+        val durationMs = activeController.duration.takeIf { duration -> duration != C.TIME_UNSET && duration > 0L }
+        // 与库内字段上限一致，先截取再转换，避免超大标签扩大前台采样成本。
+        val album = arrayOf(activeController.mediaMetadata.albumTitle,
+            activeController.currentMediaItem?.mediaMetadata?.albumTitle).firstNotNullOfOrNull { value ->
+            value?.let { field ->
+                var end = minOf(field.length, 4096)
+                if (end > 0 && end < field.length && Character.isHighSurrogate(field[end - 1]) &&
+                    Character.isLowSurrogate(field[end])) end--
+                field.subSequence(0, end).toString().takeIf(String::isNotBlank)
+            }
+        }
         val playback = ProbePlaybackState(
             isConnected = activeController.isConnected,
             hasMedia = activeController.currentMediaItem != null,
@@ -1189,6 +1200,7 @@ class ProbeViewModel(
             hasPrevious = activeController.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM),
             hasNext = activeController.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM),
             artist = activeController.mediaMetadata.artist?.toString(),
+            album = album,
         )
         val backendState = PlaybackBackendState.fromSessionExtras(activeController.sessionExtras)
         publishUiState { state ->

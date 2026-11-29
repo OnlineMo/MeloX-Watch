@@ -6,8 +6,11 @@ import io.github.onlinemo.meloxwatch.data.storage.StorageException
 import io.github.onlinemo.meloxwatch.data.storage.StorageIssue
 
 import android.content.Context
+import io.github.onlinemo.meloxwatch.BuildConfig
 import android.os.CancellationSignal
 import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.OsConstants
 import io.github.onlinemo.meloxwatch.data.cue.CueReferenceCodec
 import io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationsRuntime
 import io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationException
@@ -46,6 +49,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -81,6 +85,50 @@ class BackupCoordinator internal constructor(
 ) {
     private val context = context.applicationContext
     private val actions = Mutex()
+    @Volatile private var startupDebugFailure: StartupDebugFailure? = null
+
+    /** Debug 失败槽只保留一份原错，独立于界面状态、备份记录及诊断日志。 */
+    private class StartupDebugFailure(val failure: Throwable, val frameworkSite: Int) {
+        override fun toString(): String = "StartupDebugFailure"
+    }
+
+    private fun retainStartupDebugFailure(failure: Throwable) {
+        if (!BuildConfig.DEBUG) return
+        // 查找只另存固定站点码；查找失败或内存不足不得替换原存储异常及物理退休。
+        val site = try { startupDebugFrameworkSite(failure) } catch (_: Throwable) { 0 }
+        startupDebugFailure = try { StartupDebugFailure(failure, site) }
+        catch (_: OutOfMemoryError) { null }
+    }
+
+    private fun startupDebugFrameworkSite(failure: Throwable): Int {
+        var current = failure
+        var depth = 0
+        while (depth < 7) {
+            val next = current.cause ?: break
+            if (next === current || next === failure) break
+            current = next
+            depth++
+        }
+        val frames = current.stackTrace
+        for (index in 0 until minOf(frames.size, 64)) {
+            val frame = frames[index]
+            val className = frame.className
+            val methodName = frame.methodName
+            val site = when {
+                className == "java.nio.file.Files" && methodName == "getFileStore" -> 1
+                (className == "sun.nio.fs.UnixFileStore" || className == "sun.nio.fs.LinuxFileStore") &&
+                    methodName == "getUsableSpace" -> 2
+                className == "androidx.sqlite.driver.bundled.BundledSQLiteDriver" && methodName == "open" -> 3
+                className == "androidx.sqlite.driver.bundled.BundledSQLiteConnection" && methodName == "prepare" -> 4
+                className == "androidx.sqlite.driver.bundled.BundledSQLiteStatement" && methodName == "step" -> 5
+                className == "android.system.Os" && methodName == "fsync" -> 6
+                className == "sun.nio.ch.FileChannelImpl" && methodName == "tryLock" -> 7
+                else -> 0
+            }
+            if (site != 0) return site
+        }
+        return 0
+    }
     private val mutableStartup = MutableStateFlow<BackupStartupState>(BackupStartupState.Loading)
     val startup: StateFlow<BackupStartupState> = mutableStartup.asStateFlow()
     private val mutableProgress = MutableStateFlow<BackupProgress?>(null)
@@ -156,6 +204,7 @@ class BackupCoordinator internal constructor(
     suspend fun initializeStorage(): BackupStartupState {
         if (mutableStartup.value is BackupStartupState.Ready && barrier.state.value == BackupAccessState.READY && !closeRetentions.hasPending) return mutableStartup.value
         if (!actions.tryLock()) return mutableStartup.value
+        startupDebugFailure = null
         try {
             mutableStartup.value = BackupStartupState.Loading
             return withContext(Dispatchers.IO) {
@@ -178,17 +227,26 @@ class BackupCoordinator internal constructor(
                         listening.state()
                         retireUnusedGenerations(saved)
                     }
-                    BackupStartupState.Ready(recoveredPendingRun = pending != null).also { mutableStartup.value = it }
+                    BackupStartupState.Ready(recoveredPendingRun = pending != null).also {
+                        startupDebugFailure = null
+                        mutableStartup.value = it
+                    }
                 } catch (cancelled: CancellationException) {
+                    startupDebugFailure = null
                     barrier.requireRecovery()
                     mutableStartup.value = BackupStartupState.Unavailable(BackupIssue.RECOVERY_REQUIRED)
                     throw cancelled
                 } catch (failure: Exception) {
+                    retainStartupDebugFailure(failure)
                     barrier.requireRecovery()
                     BackupStartupState.Unavailable(issue(failure)).also { mutableStartup.value = it }
                 }
             }
-        } finally { actions.unlock() }
+        } finally {
+            // withContext 返回调度时的取消可能发生在内层 catch 之后。
+            if (BuildConfig.DEBUG && !currentCoroutineContext().isActive) startupDebugFailure = null
+            actions.unlock()
+        }
     }
 
     suspend fun awaitReady(): Boolean = startup.first { it !is BackupStartupState.Loading } is BackupStartupState.Ready
@@ -423,6 +481,7 @@ class BackupCoordinator internal constructor(
     internal suspend fun closeForOwner() {
         if (!actions.tryLock()) throw BackupException(BackupIssue.BUSY)
         try { withContext(NonCancellable + Dispatchers.IO) {
+            startupDebugFailure = null
             barrier.requireRecovery()
             mutableStartup.value = BackupStartupState.Unavailable(BackupIssue.RECOVERY_REQUIRED)
             retryRetainedCloses()
@@ -809,6 +868,11 @@ class BackupCoordinator internal constructor(
         }
         return when (failure) {
         is BackupException -> failure.issue
+        // POSIX空间或配额耗尽可在预检后发生，保留可重试的空间不足分类。
+        is ErrnoException -> when (failure.errno) {
+            OsConstants.ENOSPC, OsConstants.EDQUOT -> BackupIssue.STORAGE_FULL
+            else -> BackupIssue.IO
+        }
         is SourceReadException -> when (failure.issue) {
             SourceReadIssue.BUSY -> BackupIssue.BUSY
             SourceReadIssue.PERMISSION_DENIED, SourceReadIssue.PERMISSION_REVOKED -> BackupIssue.PERMISSION_DENIED
