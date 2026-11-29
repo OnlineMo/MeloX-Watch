@@ -10,7 +10,9 @@
 
 空间失败用例原先向系统调用故障门抛出业务 `BackupException`；它继承 `IOException`，固定主机 POSIX 桥按其合同转换成 `EIO`，实际输入已经不是空间耗尽。后继改用真实 `ENOSPC` 输入；共享 coordinator 在原领域异常优先规则后，把直接到达的 `ENOSPC/EDQUOT` 转为 `STORAGE_FULL`，其他 errno 保持普通 IO。预检后的真实写入也可能耗尽空间，因此分类不能只依赖容量预检。原七个方法、断言、SDK、期限和物理退休边界保持，桥接规则不改；这两路径窄修已独立静审，完整新云验及新 APK 实测待取得。
 
-同批修复 LP-11 的平台容量查询。固定 Android 32 对应的 [libcore源码](https://android.googlesource.com/platform/libcore/+/7703bd780d49a24057487a9e89a2905ea26b7ff6/ojluni/src/main/java/sun/nio/fs/UnixFileSystemProvider.java)中，`Files.getFileStore` 经 provider 无条件抛出 `SecurityException`；合法私有目录也会被拒绝。根据固定 SDK26/32 的公共签名和同版 native 实现，改用 `File.usableSpace` 查询非root可用字节。原查询错误或零值仍为 IO，512MiB 预留、Long减法、空间不足分类、私有目录身份和实际写入失败路径均保持。此修复依据平台契约，不追认旧 APK 的实际异常类型；新 APK 的恢复和播放仍须实测。
+同批修复 LP-11 的平台容量查询。固定 Android 32 对应的 [libcore源码](https://android.googlesource.com/platform/libcore/+/7703bd780d49a24057487a9e89a2905ea26b7ff6/ojluni/src/main/java/sun/nio/fs/UnixFileSystemProvider.java)中，`Files.getFileStore` 经 provider 无条件抛出 `SecurityException`；合法私有目录也会被拒绝。中间的`File.usableSpace`路径通过完整单元回归，但触发`UsableSpace`的缓存分配建议。当前采用SDK26/32公开的`StatFs.availableBytes`，对应普通进程可用块`f_bavail * f_frsize`，保守观察当前字节。查询错误或零值仍为IO，512MiB预留、Long减法、空间不足分类、私有目录身份和实际写入失败路径保持。此修复依据平台契约，不追认旧APK的实际异常类型；新APK的恢复和播放仍须实测。
+
+固定Robolectric4.16.1的未注册StatFs默认值为零。新增Test-only全局桥在原构造/restat边界测量真实host FileStore的可用字节，按原4096字节单位向下取整并保留Long；通过默认单例身份区分未注册与显式注册值。显式零/低空间和其余统计getter沿原shadow，空间不足或查询失败不填人为容量。三路径完整前后像独审通过，收据`d5a5bef613f7810bd7e5142673a3adb0b249938c13516b359a32d49303029218`；应用与测试桥已接入，完整新云验待执行。
 
 BackupCoordinator 的私有失败槽仅在 Debug 内存保留一个原错及固定框架调用点，用于必要时的本地定位。实际获准重试、Ready、取消及 owner 关闭时清空；无锁 Ready 快返回不清另一轮的诊断，`withContext` 返回调度中的取消也在原锁内清空。没有新任务、恢复动作或日志输出。只读工具限于固定异常类别、调用点和确实存在的 errno，原消息、原栈、业务及配置值不进入报告或云端。
 

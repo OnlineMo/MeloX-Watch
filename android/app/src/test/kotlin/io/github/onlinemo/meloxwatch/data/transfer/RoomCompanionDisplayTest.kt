@@ -2,24 +2,53 @@ package io.github.onlinemo.meloxwatch.data.transfer
 
 import android.content.Context
 import io.github.onlinemo.meloxwatch.data.database.withTestWriterSql
+import io.github.onlinemo.meloxwatch.data.library.LibraryException
 import io.github.onlinemo.meloxwatch.data.library.LibraryGroupKind
+import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
+import io.github.onlinemo.meloxwatch.data.library.LibraryLocation
+import io.github.onlinemo.meloxwatch.data.library.LibraryOverview
 import io.github.onlinemo.meloxwatch.data.library.LibraryQuery
 import io.github.onlinemo.meloxwatch.data.library.LibrarySort
 import io.github.onlinemo.meloxwatch.data.library.LibrarySortField
+import io.github.onlinemo.meloxwatch.data.library.LibraryViewOwner
+import io.github.onlinemo.meloxwatch.data.library.LibraryViewToken
 import io.github.onlinemo.meloxwatch.data.library.LocalAudioMetadata
+import io.github.onlinemo.meloxwatch.data.library.LocalLibraryRepository
+import io.github.onlinemo.meloxwatch.model.TrackKey
 import io.github.onlinemo.meloxwatch.ui.ProbePage
 import io.github.onlinemo.meloxwatch.ui.ProbePlaybackState
 import io.github.onlinemo.meloxwatch.ui.ProbeUiState
 import io.github.onlinemo.meloxwatch.ui.library.LibraryScreen
 import io.github.onlinemo.meloxwatch.ui.library.LibraryUiState
+import io.github.onlinemo.meloxwatch.ui.playlists.EntryDocuments
+import io.github.onlinemo.meloxwatch.ui.playlists.EntryQueueStore
+import io.github.onlinemo.meloxwatch.ui.playlists.EntryRecovery
+import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntrySurface
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryUiState
+import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryViewModel
+import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistQueueBinding
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistUiState
+import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistUiTestFixture
+import io.github.onlinemo.meloxwatch.ui.playlists.awaitEntryCondition
 import io.github.onlinemo.meloxwatch.ui.probePageVisibleText
 import io.github.onlinemo.meloxwatch.ui.queue.QueueViewerState
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -99,9 +128,10 @@ class RoomCompanionDisplayTest {
         val renamedArtist = renamedPage.tracks.single { it.title == "Before" }
         assertEquals("Zulu", renamedArtist.displayArtist)
         val renamedText = probePageVisibleText(ProbePage.PLAYBACK,
-            ProbeUiState(playback = ProbePlaybackState(artist = original.artist)), LibraryUiState(), QueueViewerState(),
-            PlaylistUiState(), PlaylistEntryUiState(playingTrack = renamedArtist), emptyList())
-        assertEquals(setOf("Before", "Zulu"), renamedText.toSet())
+            ProbeUiState(playback = ProbePlaybackState(artist = original.artist, album = original.album)),
+            LibraryUiState(), QueueViewerState(), PlaylistUiState(), PlaylistEntryUiState(playingTrack = renamedArtist),
+            emptyList())
+        assertEquals(setOf("Before", "Zulu", "Favorite album"), renamedText.toSet())
         val libraryText = probePageVisibleText(ProbePage.LIBRARY, ProbeUiState(), LibraryUiState(page = renamedPage),
             QueueViewerState(), PlaylistUiState(), PlaylistEntryUiState(),
             listOf("track:${renamedArtist.trackKey.providerId}:${renamedArtist.trackKey.trackId}"))
@@ -119,6 +149,168 @@ class RoomCompanionDisplayTest {
         assertEquals("Zulu", rescanned.displayArtist)
         fixture.reopen()
         assertEquals("Favorite album", fixture.tracks().single { it.title == "Rescanned" }.displayAlbum)
+    }
+
+    @Test(timeout = 30_000L)
+    fun sameQueueAliasAndEmptyAssociationEditsRefreshTheActualVisiblePlayingTrack(): Unit = runBlocking {
+        val task = SupervisorJob(coroutineContext[Job])
+        val visibleScope = CoroutineScope(coroutineContext + task)
+        val ports = PlaylistUiTestFixture(visibleScope)
+        val queues = EntryQueueStore()
+        val entry = PlaylistEntryViewModel(ports.model, fixture.playlists, fixture.library, queues,
+            EntryDocuments(), EntryRecovery(ports), visibleScope, closeLibraryView = fixture.library::closeView)
+        try {
+            val source = fixture.source()
+            val original = LocalAudioMetadata(title = "Active", artist = "Alpha", artists = listOf("Alpha", "Guest"),
+                album = "Same", albumArtist = "Credit A", durationMs = 120_000L)
+            val otherMetadata = LocalAudioMetadata(title = "Other", artist = "Beta", album = "Same", albumArtist = "Credit B")
+            fixture.append(source, listOf("active" to original, "other" to otherMetadata))
+            val active = fixture.tracks().single { it.title == "Active" }
+            val queue = queues.current(active.trackKey)
+            entry.setPlayingEntry(queue.currentEntryId)
+            entry.onVisible(PlaylistEntrySurface.PLAYBACK)
+            withTimeout(5_000L) { entry.uiState.first { it.playingTrack?.trackKey == active.trackKey && it.favorite == false } }
+            val albumId = fixture.group(TransferDisplayKind.ALBUM, "Same", "Credit A").entityId
+            val artistId = fixture.group(TransferDisplayKind.ARTIST, "Alpha").entityId
+            val guestId = fixture.group(TransferDisplayKind.ARTIST, "Guest").entityId
+
+            fixture.apply(fixture.preview(fixture.state(TransferDisplayKind.ALBUM, albumId), TransferDisplayPatch.Rename("Album alias")))
+            withTimeout(5_000L) { entry.uiState.first { it.playingTrack?.displayAlbum == "Album alias" } }
+            fixture.apply(fixture.preview(fixture.state(TransferDisplayKind.ARTIST, artistId), TransferDisplayPatch.Rename("Artist alias")))
+            withTimeout(5_000L) { entry.uiState.first { it.playingTrack?.displayArtist == "Artist alias" } }
+            fixture.apply(fixture.preview(fixture.state(TransferDisplayKind.ALBUM, albumId),
+                TransferDisplayPatch.Remove(listOf(active.trackKey.trackId))))
+            withTimeout(5_000L) { entry.uiState.first { state ->
+                val track = state.playingTrack
+                track != null && track.trackKey == active.trackKey && track.displayAlbum == null
+            } }
+            fixture.apply(fixture.preview(fixture.state(TransferDisplayKind.ARTIST, artistId),
+                TransferDisplayPatch.Remove(listOf(active.trackKey.trackId))))
+            withTimeout(5_000L) { entry.uiState.first { it.playingTrack?.displayArtist == "Guest" } }
+            fixture.apply(fixture.preview(fixture.state(TransferDisplayKind.ARTIST, guestId),
+                TransferDisplayPatch.Remove(listOf(active.trackKey.trackId))))
+            val cleared = withTimeout(5_000L) { entry.uiState.first { state ->
+                val track = state.playingTrack
+                track != null && track.trackKey == active.trackKey && track.displayArtist == null &&
+                    track.displayAlbum == null && state.favorite != null
+            } }
+            assertEquals(original, checkNotNull(cleared.playingTrack).metadata)
+            assertEquals(active.trackKey, cleared.favoriteReference?.trackKey)
+            assertEquals(queue, queues.state.value)
+            assertEquals(PlaylistQueueBinding(queue.generationId, queue.queueRevision, queue.currentEntryId, queue.entryCount), cleared.queue)
+            val text = probePageVisibleText(ProbePage.PLAYBACK,
+                ProbeUiState(playback = ProbePlaybackState(title = active.title, artist = original.artist, album = original.album)),
+                LibraryUiState(), QueueViewerState(), PlaylistUiState(), cleared, emptyList())
+            assertEquals(setOf("Active"), text.toSet())
+            val other = fixture.tracks().single { it.title == "Other" }
+            assertEquals(otherMetadata, other.metadata)
+            assertEquals("Same", other.displayAlbum)
+            assertEquals("Beta", other.displayArtist)
+            assertTrue(ports.ports.playlists.requests.isEmpty())
+        } finally {
+            entry.onHidden()
+            withTimeout(5_000L) { task.cancelAndJoin() }
+        }
+    }
+
+    @Test(timeout = 30_000L)
+    fun lateLibraryLookupFailureCannotOverwriteANewerAliasAndHiddenRetiresObservation(): Unit = runBlocking {
+        val task = SupervisorJob(coroutineContext[Job])
+        val visibleScope = CoroutineScope(coroutineContext + task)
+        val ports = PlaylistUiTestFixture(visibleScope)
+        val queues = EntryQueueStore()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val observedRevision = MutableStateFlow(-1L)
+        val observers = MutableStateFlow(0)
+        val opened = mutableListOf<String>()
+        val closed = mutableListOf<String>()
+        val live = mutableSetOf<String>()
+        var maximumLive = 0
+        var holdNextLookup = false
+        // 只控制真实 Room 结果的交付时点与租约计数，不代造库版本或显示字段。
+        val library = object : LocalLibraryRepository by fixture.library {
+            override fun observeOverview(): Flow<LibraryOverview> = flow {
+                observers.value += 1
+                try {
+                    fixture.library.observeOverview().collect { overview ->
+                        emit(overview)
+                        observedRevision.value = overview.revision
+                    }
+                } finally { observers.value -= 1 }
+            }
+            override suspend fun openView(query: LibraryQuery, sort: LibrarySort, owner: LibraryViewOwner): LibraryViewToken =
+                fixture.library.openView(query, sort, owner).also { view ->
+                    opened.add(view.viewId)
+                    live.add(view.viewId)
+                    maximumLive = maxOf(maximumLive, live.size)
+                }
+            override suspend fun locate(view: LibraryViewToken, trackKey: TrackKey): LibraryLocation? {
+                val result = fixture.library.locate(view, trackKey)
+                if (holdNextLookup) {
+                    holdNextLookup = false
+                    withContext(NonCancellable) {
+                        entered.complete(Unit)
+                        release.await()
+                        throw LibraryException(LibraryIssue.STORAGE_FULL)
+                    }
+                }
+                return result
+            }
+            override suspend fun closeView(viewId: String) {
+                fixture.library.closeView(viewId)
+                live.remove(viewId)
+                closed.add(viewId)
+            }
+        }
+        val entry = PlaylistEntryViewModel(ports.model, fixture.playlists, library, queues,
+            EntryDocuments(), EntryRecovery(ports), visibleScope, closeLibraryView = library::closeView)
+        try {
+            val source = fixture.source()
+            fixture.append(source, listOf("active" to LocalAudioMetadata(title = "Active", artist = "Original artist", album = "Album")))
+            val active = fixture.tracks().single()
+            val queue = queues.current(active.trackKey)
+            entry.setPlayingEntry(queue.currentEntryId)
+            entry.onVisible(PlaylistEntrySurface.PLAYBACK)
+            withTimeout(5_000L) { entry.uiState.first { it.playingTrack?.displayArtist == "Original artist" && it.favorite != null } }
+            awaitEntryCondition { live.isEmpty() }
+            val artistId = fixture.group(TransferDisplayKind.ARTIST, "Original artist").entityId
+            holdNextLookup = true
+            fixture.apply(fixture.preview(fixture.state(TransferDisplayKind.ARTIST, artistId), TransferDisplayPatch.Rename("Pending alias")))
+            withTimeout(5_000L) { entered.await() }
+            fixture.apply(fixture.preview(fixture.state(TransferDisplayKind.ARTIST, artistId), TransferDisplayPatch.Rename("Current alias")))
+            val currentRevision = fixture.library.overview().revision
+            withTimeout(5_000L) { observedRevision.first { it == currentRevision } }
+            assertNull(entry.uiState.value.playingTrack)
+            assertEquals(1, observers.value)
+            assertEquals(1, live.size)
+            release.complete(Unit)
+            val current = withTimeout(5_000L) { entry.uiState.first { it.playingTrack?.displayArtist == "Current alias" && it.favorite != null } }
+            assertEquals(active.trackKey, current.playingTrack?.trackKey)
+            assertNull(current.favoriteIssue)
+            awaitEntryCondition { live.isEmpty() }
+            assertEquals(3, opened.size)
+            assertEquals(opened, closed)
+            assertEquals(1, maximumLive)
+
+            entry.onHidden()
+            withTimeout(5_000L) { observers.first { it == 0 } }
+            val beforeHiddenEdit = opened.size
+            fixture.apply(fixture.preview(fixture.state(TransferDisplayKind.ARTIST, artistId), TransferDisplayPatch.Rename("Hidden alias")))
+            assertEquals(beforeHiddenEdit, opened.size)
+            assertNull(entry.uiState.value.playingTrack)
+            entry.onVisible(PlaylistEntrySurface.PLAYBACK)
+            withTimeout(5_000L) { entry.uiState.first { it.playingTrack?.displayArtist == "Hidden alias" && it.favorite != null } }
+            awaitEntryCondition { live.isEmpty() }
+            assertEquals(beforeHiddenEdit + 1, opened.size)
+            assertEquals(opened, closed)
+            assertEquals(1, maximumLive)
+            assertEquals(queue, queues.state.value)
+        } finally {
+            release.complete(Unit)
+            entry.onHidden()
+            withTimeout(5_000L) { task.cancelAndJoin() }
+        }
     }
 
     @Test(timeout = 30_000L) fun alphabetSectionsUseActualAsciiFromScannedAndRenamedArtistKeys() = runBlocking {
@@ -153,7 +345,14 @@ class RoomCompanionDisplayTest {
         assertEquals(target.entityId, fixture.group(TransferDisplayKind.ALBUM, "Target").entityId)
         assertEquals(0L, fixture.firstPage(TransferCatalogKind.ALBUM_TRACKS, target.entityId).totalCount)
         assertEquals(203L, fixture.group(TransferDisplayKind.ALBUM, "Unknown album").trackCount)
-        assertEquals(tracks.associate { it.trackKey to it.metadata }, fixture.tracks().associate { it.trackKey to it.metadata })
+        val clearedTracks = fixture.tracks()
+        assertEquals(tracks.associate { it.trackKey to it.metadata }, clearedTracks.associate { it.trackKey to it.metadata })
+        val clearedAlbum = clearedTracks.single { it.title == "Anchor" }
+        assertNull(clearedAlbum.displayAlbum)
+        val clearedText = probePageVisibleText(ProbePage.PLAYBACK,
+            ProbeUiState(playback = ProbePlaybackState(album = "Target")), LibraryUiState(), QueueViewerState(),
+            PlaylistUiState(), PlaylistEntryUiState(playingTrack = clearedAlbum), emptyList())
+        assertEquals(setOf("Anchor"), clearedText.toSet())
     }
 
     @Test(timeout = 30_000L) fun artistPatchesChangeOnlyOneAssociationAndPreserveOtherArtistsUntilUnknownIsTheRealFallback() = runBlocking {

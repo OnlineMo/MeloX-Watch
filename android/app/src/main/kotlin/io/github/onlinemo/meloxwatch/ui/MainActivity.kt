@@ -1532,6 +1532,8 @@ private fun NowPlayingContent(
     val title = playback.title?.takeIf(String::isNotBlank) ?: track?.title ?: stringResource(R.string.probe_unnamed_audio)
     val artist = (if (track != null) track.displayArtist else playback.artist)?.takeIf(String::isNotBlank)
         ?: stringResource(R.string.library_unknown_artist)
+    val album = (if (track != null) track.displayAlbum else playback.album)?.takeIf(String::isNotBlank)
+        ?: stringResource(R.string.library_unknown_album)
     val heroTitle = compactPlaybackTitle(title, LocalWatchAppearance.current.compactPlaybackTitle)
     WatchNowPlayingPage(screenShape, heroTitle, artist.takeIf { playback.hasMedia },
         stringResource(R.string.watch_open_menu), onMenu,
@@ -1547,7 +1549,7 @@ private fun NowPlayingContent(
             viewModel.playbackInput.rotary(SystemClock.elapsedRealtime(), it)
         } ?: false }) {
         OperationStatus(state, onCancel = viewModel::cancelFileRead, onRetryQueue = viewModel::retryQueueRestore)
-        PlaybackDetails(state, viewModel, openDocument, title, artist,
+        PlaybackDetails(state, viewModel, openDocument, title, artist, album,
             localTrack = track?.trackKey?.providerId == TrackKey.LOCAL_PROVIDER ||
                 state.selectedQueueEntry?.takeIf { it.queueEntryId == playback.mediaId }?.trackKey?.providerId == TrackKey.LOCAL_PROVIDER)
         if (playback.hasMedia) {
@@ -1559,7 +1561,7 @@ private fun NowPlayingContent(
 
 @Composable
 private fun PlaybackDetails(state: ProbeUiState, viewModel: ProbeViewModel, openDocument: () -> Unit,
-    title: String, artist: String, localTrack: Boolean) {
+    title: String, artist: String, album: String, localTrack: Boolean) {
     val selected = state.selectedAudio
     val playback = state.playback
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1608,7 +1610,13 @@ private fun PlaybackDetails(state: ProbeUiState, viewModel: ProbeViewModel, open
             BodyText(stringResource(R.string.probe_current_audio))
             // The selected document may differ from the active session; use the hero's exact resolved metadata.
             BodyText(title, isPrimary = true)
-            if (playback.hasMedia) BodyText(artist)
+            if (playback.hasMedia) {
+                BodyText(artist)
+                BodyText(stringResource(R.string.watch_playback_album, album))
+                BodyText(stringResource(R.string.library_duration_value,
+                    playback.durationMs?.takeIf { it > 0L }?.let(::elapsedTime)
+                        ?: stringResource(R.string.probe_unknown_duration)))
+            }
             BackendStatus(state.backend)
         }
     }

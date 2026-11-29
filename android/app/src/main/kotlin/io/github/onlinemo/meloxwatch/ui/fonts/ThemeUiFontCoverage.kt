@@ -1422,6 +1422,7 @@ private val UI_STRING_IDS = intArrayOf(
     R.string.watch_menu_preferences,
     R.string.watch_menu_tools,
     R.string.watch_open_menu,
+    R.string.watch_playback_album,
     R.string.watch_playback_details,
     R.string.watch_swipe_queue,
 )

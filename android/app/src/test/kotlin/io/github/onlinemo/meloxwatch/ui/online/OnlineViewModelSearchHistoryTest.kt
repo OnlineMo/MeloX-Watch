@@ -260,9 +260,9 @@ class OnlineViewModelSearchHistoryTest {
         assertTrue(text(ProbePage.HOME, listOf("online:history:0")).isEmpty())
         val visible = text(ProbePage.ONLINE, listOf("online:search", "online:history:0"))
         val playbackText = probePageVisibleText(ProbePage.PLAYBACK,
-            ProbeUiState(playback = ProbePlaybackState(artist = "Online 唱 fixture")), LibraryUiState(), QueueViewerState(),
-            PlaylistUiState(), PlaylistEntryUiState(), emptyList())
-        assertEquals(listOf("Online 唱 fixture"), playbackText)
+            ProbeUiState(playback = ProbePlaybackState(artist = "Online 唱 fixture", album = "Online 专辑 fixture")),
+            LibraryUiState(), QueueViewerState(), PlaylistUiState(), PlaylistEntryUiState(), emptyList())
+        assertEquals(setOf("Online 唱 fixture", "Online 专辑 fixture"), playbackText.toSet())
         for (locale in listOf(Locale.US, Locale.SIMPLIFIED_CHINESE)) {
             val configuration = Configuration(fixture.context.resources.configuration).apply { setLocale(locale) }
             val resources = fixture.context.createConfigurationContext(configuration).resources
@@ -274,7 +274,12 @@ class OnlineViewModelSearchHistoryTest {
             val playbackCoverage = themeUiFontCoverage(resources, ThemeUiFontText.capture(playbackText)) { true }
             assertEquals(playbackCoverage.original, playbackCoverage.translation)
             assertTrue(playbackCoverage.original.contains("Online 唱 fixture"))
+            assertTrue(playbackCoverage.original.contains("Online 专辑 fixture"))
+            assertTrue(playbackCoverage.original.contains(resources.getString(R.string.watch_playback_album)))
             assertTrue(playbackCoverage.original.contains(resources.getString(R.string.library_unknown_artist)))
+            assertTrue(playbackCoverage.original.contains(resources.getString(R.string.library_unknown_album)))
+            assertTrue(playbackCoverage.original.contains(resources.getString(R.string.library_duration_value)))
+            assertTrue(playbackCoverage.original.contains(resources.getString(R.string.probe_unknown_duration)))
             for (id in intArrayOf(R.string.online_search_clear_input, R.string.online_search_history,
                 R.string.online_search_history_empty, R.string.online_search_history_local, R.string.online_search_history_clear,
                 R.string.online_search_history_clear_damaged, R.string.online_search_history_retry,

@@ -144,7 +144,9 @@ internal fun probePageVisibleText(
         state.playback.title?.let(::add)
         val track = entry.playingTrack
         val artist = if (track != null) track.displayArtist else state.playback.artist
+        val album = if (track != null) track.displayAlbum else state.playback.album
         artist?.takeIf(String::isNotBlank)?.let(::add)
+        album?.takeIf(String::isNotBlank)?.let(::add)
         track?.let { add(it.title) }
         state.selectedAudio?.displayName?.let(::add)
     }

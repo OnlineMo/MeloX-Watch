@@ -1,5 +1,6 @@
 package io.github.onlinemo.meloxwatch.data.backup
 
+import android.os.StatFs
 import android.system.Os
 import android.system.OsConstants
 import android.system.ErrnoException
@@ -199,9 +200,10 @@ internal fun syncBackupDirectory(directory: File) {
 /** 私有输出沿用本地导入的空间预留；预检失败时停止新写入。 */
 internal fun requireBackupSpace(directory: File, incomingBytes: Long) {
     if (incomingBytes < 0L) throw BackupException(BackupIssue.INVALID_INPUT)
-    // Android 32 的 getFileStore 固定拒绝调用；File 查询只提供当前可写字节快照。
-    // 缓存回收不预加预算，后续写入仍须独立处理失败。
-    val available = directory.usableSpace
+    // StatFs 只读取应用当前可用字节，不把可回收缓存预加进空间预算。
+    // 查询失败仍为 IO；正值预检不能代替后续写入的 ENOSPC/EDQUOT 处理。
+    val available = try { StatFs(directory.absolutePath).availableBytes }
+    catch (failure: IllegalArgumentException) { throw BackupException(BackupIssue.IO, failure) }
     if (available <= 0L) throw BackupException(BackupIssue.IO)
     if (available < BackupLimits.FREE_RESERVE_BYTES || incomingBytes > available - BackupLimits.FREE_RESERVE_BYTES) {
         throw BackupException(BackupIssue.STORAGE_FULL)
