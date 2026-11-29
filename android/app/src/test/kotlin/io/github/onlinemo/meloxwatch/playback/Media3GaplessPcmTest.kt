@@ -23,6 +23,9 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.room.Room
+import com.google.common.util.concurrent.ListenableFuture
+import androidx.media3.session.MediaController
+import androidx.media3.session.MediaSession
 import io.github.onlinemo.meloxwatch.data.database.MeloXDatabase
 import io.github.onlinemo.meloxwatch.data.preferences.PreferencesState
 import io.github.onlinemo.meloxwatch.data.preferences.PreferencesWriteResult
@@ -66,6 +69,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -132,6 +136,8 @@ class Media3GaplessPcmTest {
             onRoundChanged = { rounds += it.queueEntryId },
             onContinuousRoundChanged = { entry, _ -> rounds += entry.queueEntryId }, onFailure = failures::add)
         var peakWindow = 0
+        var session: MediaSession? = null
+        var controllerConnection: ListenableFuture<MediaController>? = null
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 diagnostics.captureMain(player)
@@ -177,7 +183,29 @@ class Media3GaplessPcmTest {
             assertTrue(peakWindow in 2..3)
             assertFalse(player.shuffleModeEnabled)
             assertEquals(Player.REPEAT_MODE_OFF, player.repeatMode)
+
+            shadowOf(application).grantPermissions(application.packageName + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+            val playbackSession = MediaSession.Builder(application, coordinator.sessionPlayer).build().also { session = it }
+            val connection = MediaController.Builder(application, playbackSession.token).buildAsync().also { controllerConnection = it }
+            until { connection.isDone }
+            val connected = connection.get()
+            until { connected.playbackState == Player.STATE_ENDED }
+            assertTrue(connected.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))
+            // One standard controller action must restart the completed instance as a new round.
+            connected.play()
+            until { player.isPlaying && player.currentPosition in 1L until player.duration && !coordinator.state.value.preparing }
+            assertEquals("entry-3", connected.currentMediaItem?.mediaId)
+            assertEquals(List(trackCount) { "entry-$it" } + "entry-3", rounds)
+            assertSame(coordinator.sessionPlayer, playbackSession.player)
+            assertTrue(provider.tracks.sumOf { it.bytes().size } > actual.size)
+            connected.pause()
+            until { !player.playWhenReady && !connected.playWhenReady }
+            assertFalse(player.isPlaying)
+            assertEquals(0, sinkErrors.get())
+            assertTrue(failures.isEmpty())
         } finally {
+            controllerConnection?.let { MediaController.releaseFuture(it) }
+            session?.release()
             coordinator.detach()
             player.release()
             try {

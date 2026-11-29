@@ -6,10 +6,12 @@ import json
 import os
 from pathlib import Path
 import stat
+import ssl
 import tempfile
 import traceback
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
+import http.client
 import urllib.error
 import zipfile
 
@@ -96,6 +98,157 @@ class ArtifactDownloadTests(unittest.TestCase):
                 else:
                     self.fail('Non302 response was accepted')
                 signed_open.assert_not_called()
+
+
+class ArtifactDownloadRetryTests(unittest.TestCase):
+    PATH = '/repos/OnlineMo/MeloX-Watch/actions/artifacts/456/zip'
+
+    def http_error(self, code, location=None):
+        return urllib.error.HTTPError('https://api.github.com' + self.PATH + '?fixture-sensitive-marker',
+                                      code, 'fixture-sensitive-marker', {'Location': location or ''}, None)
+
+    def test_temporary_api_failures_retry_only_the_same_authenticated_get(self):
+        for code in (502, 503, 504):
+            with self.subTest(code=code), patch('artifact_io.urllib.request.build_opener') as make_opener, \
+                    patch('artifact_io.urllib.request.urlopen') as signed_open, \
+                    patch('artifact_io.time.sleep') as sleep:
+                make_opener.return_value.open.side_effect = [self.http_error(code), io.BytesIO(b'complete original')]
+                self.assertEqual(GitHub(token='fixture-token').download(self.PATH), b'complete original')
+                requests = [item.args[0] for item in make_opener.return_value.open.call_args_list]
+                self.assertEqual(len(requests), 2)
+                self.assertEqual([request.full_url for request in requests], ['https://api.github.com' + self.PATH] * 2)
+                self.assertTrue(all(request.get_method() == 'GET' for request in requests))
+                self.assertTrue(all(request.get_header('Authorization') == 'Bearer fixture-token' for request in requests))
+                sleep.assert_called_once_with(1)
+                signed_open.assert_not_called()
+
+    def test_redirected_failure_discards_the_old_url_and_keeps_authorization_on_api_only(self):
+        first_url = 'https://artifact.example.invalid/archive?signature=old-fixture'
+        fresh_url = 'https://artifact.example.invalid/archive?signature=fresh-fixture'
+        with patch('artifact_io.urllib.request.build_opener') as make_opener, \
+                patch('artifact_io.urllib.request.urlopen') as signed_open, patch('artifact_io.time.sleep') as sleep:
+            make_opener.return_value.open.side_effect = [self.http_error(302, first_url), self.http_error(302, fresh_url)]
+            signed_open.side_effect = [self.http_error(502), io.BytesIO(b'fresh complete bytes')]
+            self.assertEqual(GitHub(token='fixture-token').download(self.PATH), b'fresh complete bytes')
+            self.assertEqual(make_opener.return_value.open.call_count, 2)
+            self.assertEqual(signed_open.call_args_list, [call(first_url, timeout=60), call(fresh_url, timeout=60)])
+            self.assertTrue(all(isinstance(item.args[0], str) for item in signed_open.call_args_list))
+            sleep.assert_called_once_with(1)
+
+    def test_exhaustion_has_three_gets_two_delays_and_a_sanitized_terminal_error(self):
+        with patch('artifact_io.urllib.request.build_opener') as make_opener, \
+                patch('artifact_io.urllib.request.urlopen') as signed_open, patch('artifact_io.time.sleep') as sleep:
+            make_opener.return_value.open.side_effect = self.http_error(503)
+            try:
+                GitHub(token='fixture-token').download(self.PATH)
+            except ValueError as caught:
+                self.assertEqual(str(caught), 'Artifact download failed: HTTP 503')
+                self.assertNotIn('fixture-sensitive-marker', ''.join(traceback.format_exception(caught)))
+            else:
+                self.fail('Exhausted transmission was accepted')
+            self.assertEqual(make_opener.return_value.open.call_count, 3)
+            self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+            signed_open.assert_not_called()
+
+    def test_timeout_reset_and_incomplete_read_retry_without_returning_partial_bytes(self):
+        failures = [urllib.error.URLError(TimeoutError('fixture-sensitive-marker')),
+                    urllib.error.URLError(ConnectionResetError('fixture-sensitive-marker')),
+                    TimeoutError('fixture-sensitive-marker'), ConnectionResetError('fixture-sensitive-marker'),
+                    http.client.RemoteDisconnected('fixture-sensitive-marker'),
+                    http.client.IncompleteRead(b'partial fixture', 64)]
+        for failure in failures:
+            broken = MagicMock()
+            broken.__enter__.return_value = broken
+            broken.read.side_effect = failure
+            with self.subTest(failure=type(failure).__name__), patch('artifact_io.urllib.request.build_opener') as make_opener, \
+                    patch('artifact_io.time.sleep') as sleep:
+                make_opener.return_value.open.side_effect = [broken, io.BytesIO(b'complete original')]
+                self.assertEqual(GitHub(token='fixture-token').download(self.PATH), b'complete original')
+                self.assertEqual(make_opener.return_value.open.call_count, 2)
+                broken.__exit__.assert_called_once()
+                sleep.assert_called_once_with(1)
+
+    def test_permanent_redirected_http_and_nontransport_url_errors_do_not_retry(self):
+        for failure in (self.http_error(403), urllib.error.URLError('fixture-sensitive-marker'),
+                        urllib.error.URLError(ssl.SSLCertVerificationError('fixture-sensitive-marker'))):
+            with self.subTest(failure=type(failure).__name__), patch('artifact_io.urllib.request.build_opener') as make_opener, \
+                    patch('artifact_io.urllib.request.urlopen') as signed_open, patch('artifact_io.time.sleep') as sleep:
+                make_opener.return_value.open.side_effect = self.http_error(302, 'https://artifact.example.invalid/fixture')
+                signed_open.side_effect = failure
+                try:
+                    GitHub(token='fixture-token').download(self.PATH)
+                except ValueError as caught:
+                    self.assertNotIn('fixture-sensitive-marker', ''.join(traceback.format_exception(caught)))
+                else:
+                    self.fail('Permanent transmission error was accepted')
+                self.assertEqual(make_opener.return_value.open.call_count, 1)
+                self.assertEqual(signed_open.call_count, 1)
+                sleep.assert_not_called()
+
+    def test_budget_expiry_prevents_another_attempt_and_rejects_late_success(self):
+        for failed in (True, False):
+            now = [0.0]
+
+            def expired_response(request, timeout):
+                self.assertEqual(timeout, 60)
+                now[0] = 181.0
+                if failed:
+                    raise self.http_error(502)
+                return io.BytesIO(b'late bytes')
+
+            with self.subTest(failed=failed), patch('artifact_io.time.monotonic', side_effect=lambda: now[0]), \
+                    patch('artifact_io.urllib.request.build_opener') as make_opener, patch('artifact_io.time.sleep') as sleep:
+                make_opener.return_value.open.side_effect = expired_response
+                with self.assertRaisesRegex(ValueError, 'exceeded retry budget'):
+                    GitHub(token='fixture-token').download(self.PATH)
+                self.assertEqual(make_opener.return_value.open.call_count, 1)
+                sleep.assert_not_called()
+
+    def test_redirected_request_consumes_the_same_budget(self):
+        now = [0.0]
+
+        def redirect_after_delay(request, timeout):
+            self.assertEqual(timeout, 60)
+            now[0] = 150.0
+            raise self.http_error(302, 'https://artifact.example.invalid/fixture')
+
+        with patch('artifact_io.time.monotonic', side_effect=lambda: now[0]), \
+                patch('artifact_io.urllib.request.build_opener') as make_opener, \
+                patch('artifact_io.urllib.request.urlopen', return_value=io.BytesIO(b'complete')) as signed_open:
+            make_opener.return_value.open.side_effect = redirect_after_delay
+            self.assertEqual(GitHub(token='fixture-token').download(self.PATH), b'complete')
+            signed_open.assert_called_once_with('https://artifact.example.invalid/fixture', timeout=30)
+
+    def test_hash_or_checksum_rejection_does_not_repeat_the_download(self):
+        payload = b'original fixture'
+        expected = hashlib.sha256(payload).hexdigest()
+        data = archive_bytes({'payload': b'changed fixture', 'SHA256SUMS': expected + '  payload\n'})
+        for wrong_archive_hash in (True, False):
+            artifact = {'workflow_run': {'id': 123, 'head_sha': SOURCE}, 'name': 'unsigned-debug-123-2',
+                        'expired': False, 'size_in_bytes': len(data),
+                        'digest': 'sha256:' + ('a' * 64 if wrong_archive_hash else hashlib.sha256(data).hexdigest())}
+            client = GitHub(token='fixture-token')
+            client.get = MagicMock(side_effect=[RUN, artifact])
+            client.pages = MagicMock(return_value=[{'name': 'android-compile', 'conclusion': 'success'}])
+            with self.subTest(wrong_archive_hash=wrong_archive_hash), tempfile.TemporaryDirectory() as temporary, \
+                    patch('artifact_io.urllib.request.build_opener') as make_opener, patch('artifact_io.time.sleep') as sleep:
+                make_opener.return_value.open.return_value = io.BytesIO(data)
+                message = 'artifact digest mismatch' if wrong_archive_hash else 'checksum mismatch'
+                with self.assertRaisesRegex(ValueError, message):
+                    fetch_artifact(client, 456, run_id=123, attempt=2, source_sha=SOURCE, workflow_path=RUN['path'],
+                        event='push', branch='contribution', job='android-compile', name='unsigned-debug-123-2',
+                        destination=Path(temporary) / 'downloaded', allowed={'payload', 'SHA256SUMS'})
+                make_opener.return_value.open.assert_called_once()
+                sleep.assert_not_called()
+
+    def test_write_api_transient_error_is_not_retried(self):
+        with patch('artifact_io.urllib.request.build_opener') as make_opener, patch('artifact_io.time.sleep') as sleep:
+            make_opener.return_value.open.side_effect = self.http_error(503)
+            with self.assertRaisesRegex(ValueError, 'GitHub POST failed: HTTP 503'):
+                GitHub(token='fixture-token').request('POST', '/repos/OnlineMo/MeloX-Watch/releases', {'tag_name': 'fixture'})
+            make_opener.return_value.open.assert_called_once()
+            self.assertEqual(make_opener.return_value.open.call_args.args[0].get_method(), 'POST')
+            sleep.assert_not_called()
 
 
 class ReleaseAssetDownloadTests(unittest.TestCase):

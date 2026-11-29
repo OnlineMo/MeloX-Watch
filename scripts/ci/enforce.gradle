@@ -251,11 +251,20 @@ gradle.projectsEvaluated {
         }
         def fullDebugTests = [':app:testWatchAndroidDebugUnitTest', ':companion:testPhoneAndroidDebugUnitTest']
         if (packagePhase == 'package-test-debug') {
+            def fullDebugCompileTasks = new LinkedHashSet()
             fullDebugTests.each { id ->
                 def selected = gradle.rootProject.tasks.getByPath(id)
                 if (!(selected instanceof org.gradle.api.tasks.testing.Test)) {
                     throw new GradleException('The complete package Debug test scope is unavailable')
                 }
+                // Gradle 8.13 requires the owning project lock for both input producer queries.
+                def inputProducers = (selected.project as org.gradle.api.internal.project.ProjectInternal).owner.fromMutableState({ project ->
+                    def producers = new LinkedHashSet()
+                    producers.addAll(selected.testClassesDirs.buildDependencies.getDependencies(selected))
+                    producers.addAll(selected.classpath.buildDependencies.getDependencies(selected))
+                    producers
+                } as java.util.function.Function)
+                fullDebugCompileTasks.addAll(inputProducers)
                 // Current-run JUnit evidence is required; compilation still uses its normal cache.
                 selected.outputs.upToDateWhen { false }
                 selected.outputs.doNotCacheIf('The full Debug scope needs current-run evidence') { true }
@@ -325,6 +334,11 @@ gradle.projectsEvaluated {
                             java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS)
                     }
                 }
+            }
+
+            // 双端输入生产任务先完成；编译失败时两侧 Test 保持未执行。
+            fullDebugTests.each { id ->
+                gradle.rootProject.tasks.getByPath(id).dependsOn(fullDebugCompileTasks)
             }
         }
         if (freshPackageSchema) {

@@ -79,10 +79,13 @@ internal class QueueSessionPlayer private constructor(
             for (command in READ_COMMANDS) if (available.contains(command)) commands.add(command)
             if (coordinator.acceptsSessionCommands()) {
                 commands.addAll(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP, Player.COMMAND_PREPARE)
-                if (coordinator.canSeekFromSession()) commands.addAll(
-                    Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
-                    Player.COMMAND_SEEK_TO_MEDIA_ITEM, Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD,
-                )
+                if (coordinator.canSeekFromSession()) {
+                    commands.addAll(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_TO_MEDIA_ITEM, Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD)
+                    // MediaSession Play seeks first at ENDED; the queue owner must restart and play
+                    // in one operation so an asynchronous checkpoint cannot consume that intent.
+                    if (backend.playbackState != Player.STATE_ENDED) commands.add(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
+                }
                 if (coordinator.canNavigate(-1)) commands.addAll(Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                 if (coordinator.canNavigate(1)) commands.addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
             }

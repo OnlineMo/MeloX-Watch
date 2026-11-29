@@ -1,0 +1,11 @@
+# 产物传输重试
+
+根据CI-01和09第3节，签名前读取产物仍只取得同一run、attempt、source及固定artifact ID的数据。main source `899efb84c1fc44d72560c2c5b431fbf6e082dfc7` 的run46269192046/1已完成编译，签名前下载收到HTTP502后失败；没有证书失败或重新签名结论。现有attempt字段合同不支持用旧attempt的编译产物冒充新attempt。
+
+artifact_io.GitHub只为产物及Release原资产的下载GET补充最多三次完整尝试，重试等待依次为1、2秒。暂时HTTP502/503/504、连接重置、超时和IncompleteRead允许重试。每次都从相同认证API重新取得临时URL；跨主机请求仍只传HTTPS URL字符串，不复制GitHub Authorization。失败响应关闭，部分字节丢弃，不进行Range拼接或换用其他产物。
+
+一次下载共享180秒monotonic重试预算，每次网络调用的timeout不高于60秒或剩余预算。预算在每次请求、跳转、重试等待前和完整读取后复核，超出预算的成功响应也拒绝。urllib的timeout约束阻塞操作，并不是整个响应的严格wall-clock截止：正在进行的底层解析或读取可能在控制权返回时才被预算复核。因此该预算不替代独立签名job原10分钟硬超时，也不宣称180秒内一定返回。没有后台下载线程或放宽工作流期限。
+
+永久HTTP错误、非HTTPS跳转、证书校验类URLError和其他非连接错误均立即失败；写API及普通metadata/GraphQL读取接线保持。对外传输错误只包含固定类别或HTTP状态，重试通知只含次数。仓库/所有者、producing job、source/run/attempt、过期及大小、GitHub摘要、成员/校验和、APK/测试证明和密钥前复核继续使用原校验，不重试完整性拒绝。
+
+九项新增纯Python传输政策回归覆盖两跳暂时错误与新URL、三次耗尽、断开/读中断、永久错误与证书拒绝、共享预算、hash/校验和拒绝和写API单次失败。独审另以真实urllib handler模拟复核六项行为，共36项成功，收据 `6fc7f0017a504569d621a4f893fcc3d7c4e9f37a19b91f550821a493ad62fe9a`；源码已接入后继话题。没有改动workflow/action、版本、签名证书或应用测试，没有Android/Gradle执行。后继真实云端签名仍待验证，不据mock成功追认原失败或设备验收。
