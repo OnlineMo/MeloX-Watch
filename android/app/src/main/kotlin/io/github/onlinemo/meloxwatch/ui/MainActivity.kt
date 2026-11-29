@@ -713,7 +713,7 @@ private fun ProbeApp(
         if (activityBinding.isCurrent) playlistEntryViewModel.onVisible(when (state.page) {
             ProbePage.PLAYLISTS -> PlaylistEntrySurface.PLAYLISTS
             ProbePage.LIBRARY -> PlaylistEntrySurface.LIBRARY
-            ProbePage.PLAYBACK -> PlaylistEntrySurface.PLAYBACK
+            ProbePage.PLAYBACK, ProbePage.PLAYBACK_ACTIONS, ProbePage.PLAYBACK_DETAILS -> PlaylistEntrySurface.PLAYBACK
             else -> PlaylistEntrySurface.OTHER
         })
         onStopOrDispose {
@@ -850,6 +850,7 @@ private fun ProbeApp(
         if (state.page in setOf(ProbePage.SETTINGS, ProbePage.SLEEP_TIMER_NOTIFICATIONS)) preferencesViewModel.clearDraft()
         viewModel.showPage(ProbePage.HOME)
     }
+    val openMenu = { viewModel.openMenu() }
     val openPlaylists = {
         playlistsViewModel.showCatalog()
         viewModel.showPage(ProbePage.PLAYLISTS)
@@ -895,7 +896,7 @@ private fun ProbeApp(
                 entryState.associationPreview?.let { lyricsEntryViewModel.cancelAssociation(it.previewId) }
                 viewModel.showPage(ProbePage.LYRICS_OPTIONS)
             }
-            state.page == ProbePage.LYRICS_OPTIONS -> viewModel.showPage(ProbePage.LYRICS)
+            state.page == ProbePage.LYRICS_OPTIONS -> viewModel.returnFromPage()
             state.page == ProbePage.LYRICS -> viewModel.showPage(ProbePage.PLAYBACK)
             state.page == ProbePage.LYRICS_SETTINGS && displayState.working -> Unit
             state.page == ProbePage.LYRICS_SETTINGS -> {
@@ -903,10 +904,10 @@ private fun ProbeApp(
                 viewModel.showPage(ProbePage.LYRICS_OPTIONS)
             }
             state.page == ProbePage.LYRICS_FONTS -> viewModel.showPage(ProbePage.LYRICS_OPTIONS)
-            state.page == ProbePage.LOCAL_LYRICS_LOOKUP -> viewModel.showPage(ProbePage.LYRICS_OPTIONS)
-            state.page == ProbePage.LOCAL_ARTWORK_LOOKUP -> viewModel.showPage(ProbePage.PLAYBACK)
+            state.page == ProbePage.LOCAL_LYRICS_LOOKUP -> viewModel.returnFromPage()
+            state.page == ProbePage.LOCAL_ARTWORK_LOOKUP -> viewModel.returnFromPage()
             state.page == ProbePage.APPEARANCE && appearance.busy -> Unit
-            state.page == ProbePage.DSP -> viewModel.showPage(ProbePage.SETTINGS)
+            state.page in setOf(ProbePage.DSP, ProbePage.APPEARANCE, ProbePage.METING) -> viewModel.returnFromPage()
             state.page == ProbePage.PLAYLISTS && playlistEntryViewModel.back() -> Unit
             state.page == ProbePage.PLAYLISTS && playlists.playDraft != null -> {
                 if (playlists.playPending) viewModel.pause() else playlistsViewModel.cancelPlay()
@@ -922,12 +923,14 @@ private fun ProbeApp(
                 preferencesViewModel.clearDraft()
                 viewModel.showPage(ProbePage.SLEEP_TIMER)
             }
-            state.page in setOf(ProbePage.SEEK, ProbePage.VOLUME, ProbePage.SLEEP_TIMER) -> viewModel.showPage(ProbePage.PLAYBACK)
+            state.page in setOf(ProbePage.SEEK, ProbePage.VOLUME, ProbePage.SLEEP_TIMER,
+                ProbePage.PLAYBACK_ACTIONS, ProbePage.PLAYBACK_DETAILS, ProbePage.QUEUE, ProbePage.HOME) -> viewModel.returnFromPage()
             state.page == ProbePage.LIBRARY && libraryViewModel.back() -> Unit
             else -> returnHome()
         }
     }
-    BackHandler(enabled = state.page != ProbePage.HOME, onBack = back)
+    // 聆听主页交还系统返回；菜单消费返回恢复来源页，避免主页与菜单循环。
+    BackHandler(enabled = state.page != ProbePage.PLAYBACK, onBack = back)
     val renderPage: @Composable (ProbePage, Boolean, ProbePageRuntime.SelectionBinding?) -> Unit = { page, active, selection ->
         val exactPage = rememberProbePresentedPage(pageRuntime, page.presentationKind(), selection, active && presented)
         val visiblePage = exactPage?.visibleNow == true
@@ -1046,10 +1049,9 @@ private fun ProbeApp(
                 PlaybackBackgroundSurface(playbackBackgroundViewModel, appearance.theme, appearance.background.effective,
                     appearance.customImageKey(useDraft = false), playlistEntry.playingTrack,
                     preferences.effective.artworkReadPath, library.artworkRevision, exactPage, physicalCircle) {
-                NowPlayingContent(screenShape, state, viewModel, playlistEntry, playlistEntryViewModel,
+                NowPlayingContent(screenShape, state, viewModel, playlistEntry,
                     preferences.effective.artworkReadPath, library.artworkRevision, visiblePage,
-                    onMenu = returnHome, openDocument = openDocument,
-                    onAddPlaying = { playlistEntryViewModel.addPlaying(showAddTargets) }, onPlaylists = openPlaylists)
+                    onMenu = openMenu)
                 }
             } else {
                 val listContent: @Composable () -> Unit = {
@@ -1062,7 +1064,7 @@ private fun ProbeApp(
                         if (page == ProbePage.QUEUE) {
                             item(key = "player:menu") {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-                                    WatchCircleButton(stringResource(R.string.watch_open_menu), WatchGlyph.MENU, onClick = returnHome)
+                                    WatchCircleButton(stringResource(R.string.watch_open_menu), WatchGlyph.MENU, onClick = openMenu)
                                 }
                             }
                             item { PageTitle(stringResource(R.string.playback_queue)) }
@@ -1089,7 +1091,7 @@ private fun ProbeApp(
                                         }
                                     }
                                 }
-                                homeContent(state, viewModel, openDocument, openTree, openMedia, openSettings)
+                                homeContent(state, viewModel, openDocument, openTree, openMedia, openSettings, openLibrarySources)
                             }
                             ProbePage.HELP -> watchHelpContent(about, aboutViewModel, onBack = returnHome,
                                 onLibrary = { viewModel.showPage(ProbePage.LIBRARY) }, onExternal = activity::openProjectPage,
@@ -1110,10 +1112,20 @@ private fun ProbeApp(
                             ProbePage.MEDIA -> mediaContent(state, viewModel, openMedia, openSettings)
                             ProbePage.TREE -> treeContent(state, viewModel, openTree)
                             ProbePage.INPUT -> item { InputCheck() }
+                            ProbePage.PLAYBACK_ACTIONS -> item(key = "playback:actions") {
+                                PlaybackActionMenu(state, viewModel, playlistEntry, playlistEntryViewModel,
+                                    visiblePage, visibleNow = { exactPage?.visibleNow == true }, openDocument = openDocument,
+                                    onAddPlaying = { playlistEntryViewModel.addPlaying(showAddTargets) }, onPlaylists = openPlaylists)
+                            }
+                            ProbePage.PLAYBACK_DETAILS -> item(key = "playback:details") {
+                                PlaybackDetails(state, playbackMetadataLabels(state, playlistEntry), playlistEntry.playingTrack,
+                                    viewModel, visiblePage, visibleNow = { exactPage?.visibleNow == true })
+                            }
                             ProbePage.PLAYBACK -> Unit // Dedicated viewport above; business actions keep the same owners.
                             ProbePage.LYRICS -> Unit
                             ProbePage.BACKUP -> Unit
                             ProbePage.LYRICS_OPTIONS -> item {
+                                ProbeButton(stringResource(R.string.watch_open_menu), onClick = openMenu)
                                 var encodingName by rememberSaveable { mutableStateOf(LyricsEncodingChoice.AUTO_BOM_OR_UTF8.name) }
                                 val encoding = LyricsEncodingChoice.entries.firstOrNull { it.name == encodingName }
                                     ?: LyricsEncodingChoice.AUTO_BOM_OR_UTF8
@@ -1236,16 +1248,19 @@ private fun ProbeApp(
                                 SleepTimerSummaryPreferences(preferencesViewModel) { viewModel.showPage(ProbePage.SLEEP_TIMER) }
                             }
                             ProbePage.SETTINGS -> {
-                                item {
-                                    ProbeButton(stringResource(R.string.dsp_title), onClick = { viewModel.showPage(ProbePage.DSP) })
-                                }
-                                item {
-                                    PreferencesControls(preferencesViewModel, onCancel = { viewModel.showPage(ProbePage.HOME) },
+                                item(key = "settings:seek") { ProbeButton(stringResource(R.string.playback_seek_open)) { viewModel.showPage(ProbePage.SEEK) } }
+                                item(key = "settings:volume") { ProbeButton(stringResource(R.string.input_media_volume_title)) { viewModel.showPage(ProbePage.VOLUME) } }
+                                item(key = "settings:dsp") { ProbeButton(stringResource(R.string.dsp_title)) { viewModel.showPage(ProbePage.DSP) } }
+                                item(key = "settings:appearance") { ProbeButton(stringResource(R.string.appearance_title)) { viewModel.showPage(ProbePage.APPEARANCE) } }
+                                item(key = "settings:lyrics") { ProbeButton(stringResource(R.string.lyrics_settings)) { viewModel.showPage(ProbePage.LYRICS_OPTIONS) } }
+                                item(key = "settings:timer") { ProbeButton(stringResource(R.string.sleep_timer_title)) { viewModel.showPage(ProbePage.SLEEP_TIMER) } }
+                                item(key = "settings:meting") { ProbeButton(stringResource(R.string.online_meting)) { viewModel.showPage(ProbePage.METING) } }
+                                item(key = "settings:preferences") {
+                                    BodyText(stringResource(R.string.watch_settings_general), isPrimary = true)
+                                    PreferencesControls(preferencesViewModel, onCancel = returnHome,
                                         onBluetoothLyrics = {
                                             activity.startActivity(Intent(activity, BluetoothLyricsSettingsActivity::class.java))
                                         })
-                                    ProbeButton(stringResource(R.string.help_title)) { viewModel.showPage(ProbePage.HELP) }
-                                    ProbeButton(stringResource(R.string.backup_ui_title)) { viewModel.showPage(ProbePage.BACKUP) }
                                 }
                             }
                             ProbePage.DSP -> item(key = "dsp:settings") {
@@ -1416,22 +1431,20 @@ private fun LazyListScope.homeContent(
     openTree: () -> Unit,
     openMedia: () -> Unit,
     openSettings: () -> Unit,
+    openSources: () -> Unit,
 ) {
+    item(key = "menu:close") { ProbeButton(stringResource(R.string.watch_close_menu), primary = true, onClick = viewModel::closeMenu) }
     homeSection("menu:group:listen", R.string.watch_menu_listen)
-    item { ProbeButton(stringResource(R.string.probe_playback), primary = true) { viewModel.showPage(ProbePage.PLAYBACK) } }
+    item { ProbeButton(stringResource(R.string.probe_playback)) { viewModel.showPage(ProbePage.PLAYBACK) } }
     item { ProbeButton(stringResource(R.string.playback_queue), onClick = { viewModel.showPage(ProbePage.QUEUE) }) }
+    item { ProbeButton(stringResource(R.string.watch_listening_lyrics)) { viewModel.showPage(ProbePage.LYRICS) } }
     homeSection("menu:group:library", R.string.watch_menu_library)
     item { ProbeButton(stringResource(R.string.library_title), primary = true) { viewModel.showPage(ProbePage.LIBRARY) } }
     item { ProbeButton(stringResource(R.string.playlist_heading)) { viewModel.showPage(ProbePage.PLAYLISTS) } }
+    item { ProbeButton(stringResource(R.string.library_sources), onClick = openSources) }
     item { ProbeButton(stringResource(R.string.online_title)) { viewModel.showPage(ProbePage.ONLINE) } }
-    item { ProbeButton(stringResource(R.string.online_meting)) { viewModel.showPage(ProbePage.METING) } }
     homeSection("menu:group:preferences", R.string.watch_menu_preferences)
     item { ProbeButton(stringResource(R.string.playback_settings), onClick = { viewModel.showPage(ProbePage.SETTINGS) }) }
-    item { ProbeButton(stringResource(R.string.dsp_title), onClick = { viewModel.showPage(ProbePage.DSP) }) }
-    item { ProbeButton(stringResource(R.string.appearance_title), onClick = { viewModel.showPage(ProbePage.APPEARANCE) }) }
-    item { ProbeButton(stringResource(R.string.lyrics_settings), onClick = { viewModel.showPage(ProbePage.LYRICS_OPTIONS) }) }
-    item { ProbeButton(stringResource(R.string.sleep_timer_title), onClick = { viewModel.showPage(ProbePage.SLEEP_TIMER) }) }
-    homeSection("menu:group:tools", R.string.watch_menu_tools)
     item { ProbeButton(stringResource(R.string.transfer_title), onClick = { viewModel.showPage(ProbePage.TRANSFER) }) }
     item { ProbeButton(stringResource(R.string.backup_ui_title), onClick = { viewModel.showPage(ProbePage.BACKUP) }) }
     item { ProbeButton(stringResource(R.string.help_title), onClick = { viewModel.showPage(ProbePage.HELP) }) }
@@ -1511,31 +1524,40 @@ private fun LazyListScope.treeContent(state: ProbeUiState, viewModel: ProbeViewM
     }
 }
 
+private data class PlaybackMetadataLabels(val title: String, val artist: String, val album: String, val localTrack: Boolean)
+
+@Composable
+private fun playbackMetadataLabels(state: ProbeUiState, entry: PlaylistEntryUiState): PlaybackMetadataLabels {
+    val playback = state.playback
+    val track = entry.playingTrack
+    val title = if (!playback.hasMedia) stringResource(R.string.watch_choose_music) else
+        playback.title?.takeIf(String::isNotBlank) ?: track?.title ?: stringResource(R.string.probe_unnamed_audio)
+    val artist = (if (track != null) track.displayArtist else playback.artist)?.takeIf(String::isNotBlank)
+        ?: stringResource(R.string.library_unknown_artist)
+    val album = (if (track != null) track.displayAlbum else playback.album)?.takeIf(String::isNotBlank)
+        ?: stringResource(R.string.library_unknown_album)
+    return PlaybackMetadataLabels(title, artist, album,
+        track?.trackKey?.providerId == TrackKey.LOCAL_PROVIDER ||
+            state.selectedQueueEntry?.takeIf { it.queueEntryId == playback.mediaId }?.trackKey?.providerId == TrackKey.LOCAL_PROVIDER)
+}
+
 @Composable
 private fun NowPlayingContent(
     screenShape: ScreenShape,
     state: ProbeUiState,
     viewModel: ProbeViewModel,
     entry: PlaylistEntryUiState,
-    entryModel: PlaylistEntryViewModel,
     artworkPath: ArtworkReadPath,
     artworkRevision: Long,
     visible: Boolean,
     onMenu: () -> Unit,
-    openDocument: () -> Unit,
-    onAddPlaying: () -> Unit,
-    onPlaylists: () -> Unit,
 ) {
     val playback = state.playback
     val rotaryAxis = rememberRotaryAxisSteps()
     val track = entry.playingTrack
-    val title = playback.title?.takeIf(String::isNotBlank) ?: track?.title ?: stringResource(R.string.probe_unnamed_audio)
-    val artist = (if (track != null) track.displayArtist else playback.artist)?.takeIf(String::isNotBlank)
-        ?: stringResource(R.string.library_unknown_artist)
-    val album = (if (track != null) track.displayAlbum else playback.album)?.takeIf(String::isNotBlank)
-        ?: stringResource(R.string.library_unknown_album)
-    val heroTitle = compactPlaybackTitle(title, LocalWatchAppearance.current.compactPlaybackTitle)
-    WatchNowPlayingPage(screenShape, heroTitle, artist.takeIf { playback.hasMedia },
+    val labels = playbackMetadataLabels(state, entry)
+    val heroTitle = compactPlaybackTitle(labels.title, LocalWatchAppearance.current.compactPlaybackTitle)
+    WatchNowPlayingPage(screenShape, heroTitle, labels.artist.takeIf { playback.hasMedia },
         stringResource(R.string.watch_open_menu), onMenu,
         artwork = { size ->
             if (track == null && playback.mediaId != null) OnlineNowPlayingArtwork(playback.mediaId, visible, size)
@@ -1549,75 +1571,115 @@ private fun NowPlayingContent(
             viewModel.playbackInput.rotary(SystemClock.elapsedRealtime(), it)
         } ?: false }) {
         OperationStatus(state, onCancel = viewModel::cancelFileRead, onRetryQueue = viewModel::retryQueueRestore)
-        PlaybackDetails(state, viewModel, openDocument, title, artist, album,
-            localTrack = track?.trackKey?.providerId == TrackKey.LOCAL_PROVIDER ||
-                state.selectedQueueEntry?.takeIf { it.queueEntryId == playback.mediaId }?.trackKey?.providerId == TrackKey.LOCAL_PROVIDER)
-        if (playback.hasMedia) {
-            PlaylistEntryStatus(entry, entryModel)
-            PlaylistTrackControls(entry, entryModel, onAdd = onAddPlaying, onPlaylists = onPlaylists)
+        PlaybackStatus(state, viewModel)
+        if (!playback.hasMedia) {
+            BodyText(stringResource(R.string.watch_playback_empty))
+            ProbeButton(stringResource(R.string.library_title), primary = true) { viewModel.showPage(ProbePage.LIBRARY) }
         }
+        if (state.inputControls.showMainProgress) PlaybackProgressControl(state, viewModel, SeekGestureSurface.MAIN_PROGRESS)
+        ProbeButton(stringResource(R.string.watch_playback_actions)) { viewModel.showPage(ProbePage.PLAYBACK_ACTIONS) }
+        ProbeButton(stringResource(R.string.watch_playback_details)) { viewModel.showPage(ProbePage.PLAYBACK_DETAILS) }
     }
 }
 
 @Composable
-private fun PlaybackDetails(state: ProbeUiState, viewModel: ProbeViewModel, openDocument: () -> Unit,
-    title: String, artist: String, album: String, localTrack: Boolean) {
+private fun PlaybackStatus(state: ProbeUiState, viewModel: ProbeViewModel, visibleNow: () -> Boolean = { true }) {
+    val playback = state.playback
+    BodyText(stringResource(playbackText(playback)))
+    if (!playback.isConnected) ProbeButton(stringResource(R.string.probe_reconnect), enabled = !state.isReading) {
+        if (visibleNow()) viewModel.reconnectPlayback()
+    }
+    if (playback.hasError) BodyText(stringResource(R.string.probe_playback_error), isError = true)
+    if (state.playbackCommandPending) {
+        BodyText(stringResource(R.string.playback_preparing_queue))
+        ProbeButton(stringResource(R.string.playback_cancel_prepare)) { if (visibleNow()) viewModel.pause() }
+    }
+}
+
+@Composable
+private fun PlaybackActionMenu(state: ProbeUiState, viewModel: ProbeViewModel,
+    entry: PlaylistEntryUiState, entryModel: PlaylistEntryViewModel, visible: Boolean, visibleNow: () -> Boolean,
+    openDocument: () -> Unit, onAddPlaying: () -> Unit, onPlaylists: () -> Unit) {
+    val playback = state.playback
+    val labels = playbackMetadataLabels(state, entry)
+    val navigate: (ProbePage) -> Unit = { if (visibleNow()) viewModel.showPage(it) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BodyText(labels.title, isPrimary = true)
+        PlaybackStatus(state, viewModel, visibleNow)
+        if (!playback.hasMedia) BodyText(stringResource(R.string.watch_playback_empty))
+        if (!playback.canSeek) BodyText(stringResource(R.string.watch_seek_unavailable))
+        ProbeButton(stringResource(R.string.playback_seek_open), enabled = visible && playback.canSeek && !state.playbackCommandPending) {
+            navigate(ProbePage.SEEK)
+        }
+        ProbeButton(stringResource(R.string.input_media_volume_title), enabled = visible) { navigate(ProbePage.VOLUME) }
+        ProbeButton(stringResource(R.string.sleep_timer_title), enabled = visible) { navigate(ProbePage.SLEEP_TIMER) }
+        ProbeButton(stringResource(R.string.watch_listening_lyrics), enabled = visible && playback.hasMedia) { navigate(ProbePage.LYRICS) }
+        ProbeButton(stringResource(R.string.lyrics_settings), enabled = visible) { navigate(ProbePage.LYRICS_OPTIONS) }
+        ProbeButton(stringResource(R.string.playback_queue), enabled = visible) { navigate(ProbePage.QUEUE) }
+        if (labels.localTrack) {
+            ProbeButton(stringResource(R.string.metadata_lookup_artwork_title), enabled = visible) { navigate(ProbePage.LOCAL_ARTWORK_LOOKUP) }
+            ProbeButton(stringResource(R.string.metadata_lookup_lyrics_title), enabled = visible) { navigate(ProbePage.LOCAL_LYRICS_LOOKUP) }
+        }
+        if (playback.hasMedia) {
+            PlaylistEntryStatus(entry, entryModel)
+            PlaylistTrackControls(entry, entryModel,
+                onAdd = onAddPlaying, onPlaylists = onPlaylists, canAdd = visible, isPresented = visibleNow)
+        }
+        SelectedDocumentActions(state, viewModel, visible, visibleNow, openDocument)
+        ProbeButton(stringResource(R.string.watch_playback_details), enabled = visible) { navigate(ProbePage.PLAYBACK_DETAILS) }
+        ProbeButton(stringResource(R.string.playback_settings), enabled = visible) { navigate(ProbePage.SETTINGS) }
+    }
+}
+
+/** 另选文档保留独立对象及明确播放动作，不把其元数据当作当前会话。 */
+@Composable
+private fun SelectedDocumentActions(state: ProbeUiState, viewModel: ProbeViewModel, visible: Boolean,
+    visibleNow: () -> Boolean, openDocument: () -> Unit) {
     val selected = state.selectedAudio
+    if (selected != null && state.selectedQueueEntry?.queueEntryId != state.playback.mediaId) {
+        BodyText(stringResource(R.string.probe_selected_audio))
+        BodyText(selected.displayName.ifBlank { stringResource(R.string.probe_unnamed_audio) }, isPrimary = true)
+        ProbeButton(stringResource(R.string.playback_replace_with_selection), visible && state.playback.isConnected &&
+            !state.isReading && !state.playbackCommandPending) { if (visibleNow()) viewModel.playSelection() }
+    }
+    if (selected != null && selected.access != ProbeAccess.MEDIA_PERMISSION && selected.access != ProbeAccess.PERSISTED) {
+        BodyText(stringResource(accessText(selected.access)))
+        ProbeButton(stringResource(R.string.probe_keep_access), visible && !state.isReading) {
+            if (visibleNow()) viewModel.persistSelectedAccess()
+        }
+    }
+    ProbeButton(stringResource(R.string.probe_choose_another), enabled = visible && !state.isReading) {
+        if (visibleNow()) openDocument()
+    }
+}
+
+@Composable
+private fun PlaybackDetails(state: ProbeUiState, labels: PlaybackMetadataLabels, track: LibraryTrack?,
+    viewModel: ProbeViewModel, visible: Boolean, visibleNow: () -> Boolean) {
     val playback = state.playback
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BodyText(stringResource(R.string.probe_current_audio))
+        BodyText(labels.title, isPrimary = true)
         BodyText(stringResource(playbackText(playback)))
-        if (!playback.isConnected) {
-            ProbeButton(
-                stringResource(R.string.probe_reconnect),
-                enabled = !state.isReading,
-                onClick = viewModel::reconnectPlayback,
-            )
-        }
-        if (playback.hasError) BodyText(stringResource(R.string.probe_playback_error), isError = true)
-        if (state.playbackCommandPending) {
-            BodyText(stringResource(R.string.playback_preparing_queue))
-            ProbeButton(stringResource(R.string.playback_cancel_prepare), onClick = viewModel::pause)
-        }
-        if (state.inputControls.showMainProgress) PlaybackProgressControl(state, viewModel, SeekGestureSurface.MAIN_PROGRESS)
-        ProbeButton(stringResource(R.string.playback_seek_open)) { viewModel.showPage(ProbePage.SEEK) }
-        ProbeButton(stringResource(R.string.input_media_volume_title)) { viewModel.showPage(ProbePage.VOLUME) }
-        ProbeButton(stringResource(R.string.sleep_timer_title)) { viewModel.showPage(ProbePage.SLEEP_TIMER) }
-        ProbeButton(stringResource(R.string.lyrics_settings)) { viewModel.showPage(ProbePage.LYRICS_OPTIONS) }
-        if (localTrack) ProbeButton(stringResource(R.string.metadata_lookup_artwork_title)) {
-            viewModel.showPage(ProbePage.LOCAL_ARTWORK_LOOKUP)
-        }
-        if (localTrack) ProbeButton(stringResource(R.string.metadata_lookup_lyrics_title)) {
-            viewModel.showPage(ProbePage.LOCAL_LYRICS_LOOKUP)
-        }
-        BodyText(stringResource(R.string.watch_swipe_queue))
-        ProbeButton(stringResource(R.string.playback_queue), onClick = { viewModel.showPage(ProbePage.QUEUE) })
-        if (selected != null && state.selectedQueueEntry?.queueEntryId != playback.mediaId) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                BodyText(stringResource(R.string.probe_selected_audio))
-                BodyText(selected.displayName.ifBlank { stringResource(R.string.probe_unnamed_audio) }, isPrimary = true)
-                ProbeButton(stringResource(R.string.playback_replace_with_selection), playback.isConnected &&
-                    !state.isReading && !state.playbackCommandPending, onClick = viewModel::playSelection)
+        if (playback.hasMedia) {
+            BodyText(labels.artist)
+            BodyText(stringResource(R.string.watch_playback_album, labels.album))
+            BodyText(stringResource(R.string.library_duration_value,
+                playback.durationMs?.takeIf { it > 0L }?.let(::elapsedTime)
+                    ?: stringResource(R.string.probe_unknown_duration)))
+            track?.let {
+                BodyText(stringResource(R.string.library_file_value, it.filename))
+                BodyText(stringResource(R.string.library_format_value, it.metadata.mimeType ?: stringResource(R.string.library_unknown)))
             }
-        }
-        if (selected != null && selected.access != ProbeAccess.MEDIA_PERMISSION && selected.access != ProbeAccess.PERSISTED) {
-            BodyText(stringResource(accessText(selected.access)))
-            ProbeButton(stringResource(R.string.probe_keep_access), !state.isReading, onClick = viewModel::persistSelectedAccess)
-        }
-        ProbeButton(stringResource(R.string.probe_choose_another), enabled = !state.isReading, onClick = openDocument)
-        var expanded by rememberSaveable { mutableStateOf(false) }
-        ProbeButton(stringResource(R.string.watch_playback_details)) { expanded = !expanded }
-        if (expanded) {
-            BodyText(stringResource(R.string.probe_current_audio))
-            // The selected document may differ from the active session; use the hero's exact resolved metadata.
-            BodyText(title, isPrimary = true)
-            if (playback.hasMedia) {
-                BodyText(artist)
-                BodyText(stringResource(R.string.watch_playback_album, album))
-                BodyText(stringResource(R.string.library_duration_value,
-                    playback.durationMs?.takeIf { it > 0L }?.let(::elapsedTime)
-                        ?: stringResource(R.string.probe_unknown_duration)))
+        } else BodyText(stringResource(R.string.watch_playback_empty))
+        BackendStatus(state.backend)
+        if (labels.localTrack) {
+            ProbeButton(stringResource(R.string.metadata_lookup_artwork_title), enabled = visible) {
+                if (visibleNow()) viewModel.showPage(ProbePage.LOCAL_ARTWORK_LOOKUP)
             }
-            BackendStatus(state.backend)
+            ProbeButton(stringResource(R.string.metadata_lookup_lyrics_title), enabled = visible) {
+                if (visibleNow()) viewModel.showPage(ProbePage.LOCAL_LYRICS_LOOKUP)
+            }
         }
     }
 }
@@ -2007,13 +2069,15 @@ private fun ProbeButton(
 }
 
 private fun pageTitle(page: ProbePage): Int = when (page) {
-    ProbePage.HOME -> R.string.app_name
+    ProbePage.HOME -> R.string.watch_menu_title
     ProbePage.ONLINE -> R.string.online_title
     ProbePage.METING -> R.string.meting_title
     ProbePage.MEDIA -> R.string.probe_media_title
     ProbePage.TREE -> R.string.probe_tree_title
     ProbePage.INPUT -> R.string.probe_input
     ProbePage.PLAYBACK -> R.string.probe_playback
+    ProbePage.PLAYBACK_ACTIONS -> R.string.watch_playback_actions
+    ProbePage.PLAYBACK_DETAILS -> R.string.watch_playback_details
     ProbePage.DEVICE -> R.string.probe_device
     ProbePage.SETTINGS -> R.string.playback_settings
     ProbePage.DSP -> R.string.dsp_title

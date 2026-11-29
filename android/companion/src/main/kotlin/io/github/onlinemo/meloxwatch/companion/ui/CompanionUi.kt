@@ -2,12 +2,17 @@ package io.github.onlinemo.meloxwatch.companion.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -18,7 +23,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -54,64 +63,113 @@ internal fun CompanionUi(
         }
     }
     BackHandler(enabled = state.screen != CompanionScreen.CONNECTION, onBack = back)
-    val scroll = rememberLazyListState()
-    LaunchedEffect(state.screen, licenseState.selected?.id) {
-        if (state.screen == CompanionScreen.LICENSES) scroll.scrollToItem(0)
+    // 六入口同时保留独立布局索引/偏移；不恢复被业务围栏清理的库窗口或选择。
+    val connectionScroll = rememberLazyListState()
+    val libraryScroll = rememberLazyListState()
+    val playlistScroll = rememberLazyListState()
+    val displayScroll = rememberLazyListState()
+    val themeScroll = rememberLazyListState()
+    val licensesScroll = rememberLazyListState()
+    val licenseDetailScroll = rememberLazyListState()
+    // 打包许可的布局 key 保存新选择边界，配置重建不覆盖已恢复的正文位置。
+    var lastLicenseLayoutId by rememberSaveable { mutableStateOf<String?>(null) }
+    val scroll = when (state.screen) {
+        CompanionScreen.CONNECTION -> connectionScroll
+        CompanionScreen.LIBRARY -> libraryScroll
+        CompanionScreen.PLAYLIST -> playlistScroll
+        CompanionScreen.DISPLAY -> displayScroll
+        CompanionScreen.THEME -> themeScroll
+        CompanionScreen.LICENSES -> if (licenseState.selected == null) licensesScroll else licenseDetailScroll
+    }
+    // 返回目录不重置目录位置；新的许可选择从完整正文起点开始。
+    val selectedLicenseId = licenseState.selected?.id
+    LaunchedEffect(state.screen, selectedLicenseId) {
+        if (state.screen == CompanionScreen.LICENSES && selectedLicenseId != null && selectedLicenseId != lastLicenseLayoutId) {
+            licenseDetailScroll.scrollToItem(0)
+        }
+        lastLicenseLayoutId = if (state.screen == CompanionScreen.LICENSES) selectedLicenseId else null
+    }
+    val chromeScroll = rememberScrollState()
+    LaunchedEffect(state.screen) { chromeScroll.scrollTo(0) }
+    var navigationOpen by remember { mutableStateOf(false) }
+    val selectPage: (CompanionScreen) -> Unit = { screen ->
+        if (state.screen == CompanionScreen.LICENSES && screen != CompanionScreen.LICENSES) licenses.hide()
+        model.navigate(screen)
     }
     Column(Modifier.fillMaxSize().background(CompanionInk.background).windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        MeloXBack(stringResource(R.string.back), back,
-            modifier = Modifier.widthIn(max = 720.dp).padding(horizontal = 16.dp, vertical = 8.dp))
-        LazyColumn(Modifier.widthIn(max = 720.dp).fillMaxWidth().weight(1f), contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp), state = scroll) {
-            item(key = "screen-heading") { MeloXPageTitle(screenName(state.screen)) }
-            item(key = "screen-navigation") {
-                MeloXNavigation(state.screen) { screen ->
-                    if (state.screen == CompanionScreen.LICENSES && screen != CompanionScreen.LICENSES) licenses.hide()
-                    model.navigate(screen)
-                }
-            }
-            if (state.screen != CompanionScreen.LICENSES) {
-                item(key = "session-status") {
-                    MeloXCard {
-                        val target = state.connection.target ?: state.local?.target
-                        MeloXText(connectionPhaseName(state.connection.phase))
-                        if (target != null) MeloXText(stringResource(R.string.target_label, target.label), secondary = true)
-                        if (state.busy || state.stopping || state.recovering) {
-                            MeloXText(stringResource(if (state.stopping || state.recovering) R.string.retiring else R.string.working), secondary = true)
-                            if (state.busy && !state.stopping) MeloXAction(stringResource(R.string.cancel_work), { model.stop() })
-                        }
-                        if (state.local == null) {
-                            MeloXText(stringResource(R.string.loading_local), secondary = true)
-                            MeloXAction(stringResource(R.string.reload_local), model::reloadLocal, enabled = !state.busy && !state.stopping && !state.recovering && state.documentIssue != TransferIssue.RECOVERY_REQUIRED)
-                        }
+        Row(
+            Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MeloXBack(stringResource(R.string.back), back, modifier = Modifier.weight(1f))
+            MeloXNavigationMenuButton(stringResource(R.string.page_navigation), screenName(state.screen), { navigationOpen = true })
+        }
+        BoxWithConstraints(Modifier.widthIn(max = 720.dp).fillMaxWidth().weight(1f)) {
+            Column(Modifier.fillMaxSize()) {
+                // 剩余高度不足两块 48dp 时由返回栏打开独立导航，正文使用全部余高。
+                if (maxHeight >= 96.dp) {
+                    // 标题/入口与业务独立滚动；头区预算留出剩余空间给长内容。
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = maxHeight / 2)
+                            .verticalScroll(chromeScroll).padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        MeloXPageTitle(screenName(state.screen))
+                        MeloXNavigation(state.screen, onSelected = selectPage)
                     }
                 }
-                val issue = state.issue ?: state.documentIssue ?: state.connection.issue
-                if (issue != null || state.pickerUnavailable) item(key = "fixed-error") {
-                    MeloXCard {
-                        MeloXText(if (state.pickerUnavailable) stringResource(R.string.error_picker) else transferIssueText(checkNotNull(issue)))
-                        if (issue == TransferIssue.RECOVERY_REQUIRED || state.documentIssue == TransferIssue.RECOVERY_REQUIRED || state.connection.phase == CompanionConnectionPhase.RECOVERY_REQUIRED) {
-                            MeloXAction(stringResource(R.string.retry_retirement), model::retryRecovery, enabled = !state.stopping && !state.recovering)
+                LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp), state = scroll) {
+                    if (state.screen != CompanionScreen.LICENSES) {
+                        item(key = "session-status") {
+                            MeloXCard {
+                                val target = state.connection.target ?: state.local?.target
+                                MeloXText(connectionPhaseName(state.connection.phase))
+                                if (target != null) MeloXText(stringResource(R.string.target_label, target.label), secondary = true)
+                                if (state.busy || state.stopping || state.recovering) {
+                                    MeloXText(stringResource(if (state.stopping || state.recovering) R.string.retiring else R.string.working), secondary = true)
+                                    if (state.busy && !state.stopping) MeloXAction(stringResource(R.string.cancel_work), { model.stop() })
+                                }
+                                if (state.local == null) {
+                                    MeloXText(stringResource(R.string.loading_local), secondary = true)
+                                    MeloXAction(stringResource(R.string.reload_local), model::reloadLocal, enabled = !state.busy && !state.stopping && !state.recovering && state.documentIssue != TransferIssue.RECOVERY_REQUIRED)
+                                }
+                            }
                         }
-                        if (issue != TransferIssue.RECOVERY_REQUIRED) MeloXAction(stringResource(R.string.dismiss), model::dismissIssue)
+                        val issue = state.issue ?: state.documentIssue ?: state.connection.issue
+                        if (issue != null || state.pickerUnavailable) item(key = "fixed-error") {
+                            MeloXCard {
+                                MeloXText(if (state.pickerUnavailable) stringResource(R.string.error_picker) else transferIssueText(checkNotNull(issue)))
+                                if (issue == TransferIssue.RECOVERY_REQUIRED || state.documentIssue == TransferIssue.RECOVERY_REQUIRED || state.connection.phase == CompanionConnectionPhase.RECOVERY_REQUIRED) {
+                                    MeloXAction(stringResource(R.string.retry_retirement), model::retryRecovery, enabled = !state.stopping && !state.recovering)
+                                }
+                                if (issue != TransferIssue.RECOVERY_REQUIRED) MeloXAction(stringResource(R.string.dismiss), model::dismissIssue)
+                            }
+                        }
+                    }
+                    when (state.screen) {
+                        CompanionScreen.CONNECTION -> {
+                            item(key = "bluetooth-lyrics-receiver") {
+                                MeloXAction(stringResource(R.string.bluetooth_lyrics_receiver_title), onBluetoothLyrics)
+                            }
+                            connectionItems(state, model, selectAudio)
+                        }
+                        CompanionScreen.LIBRARY -> libraryItems(state, model)
+                        CompanionScreen.PLAYLIST -> playlistItems(state, model)
+                        CompanionScreen.DISPLAY -> displayItems(state, model)
+                        CompanionScreen.THEME -> themeItems(state, model, checkNotNull(themeUi), selectIcon)
+                        CompanionScreen.LICENSES -> companionLicenseItems(licenseState, licenses)
                     }
                 }
-            }
-            when (state.screen) {
-                CompanionScreen.CONNECTION -> {
-                    item(key = "bluetooth-lyrics-receiver") {
-                        MeloXAction(stringResource(R.string.bluetooth_lyrics_receiver_title), onBluetoothLyrics)
-                    }
-                    connectionItems(state, model, selectAudio)
-                }
-                CompanionScreen.LIBRARY -> libraryItems(state, model)
-                CompanionScreen.PLAYLIST -> playlistItems(state, model)
-                CompanionScreen.DISPLAY -> displayItems(state, model)
-                CompanionScreen.THEME -> themeItems(state, model, checkNotNull(themeUi), selectIcon)
-                CompanionScreen.LICENSES -> companionLicenseItems(licenseState, licenses)
             }
         }
+    }
+    if (navigationOpen) {
+        MeloXNavigationDialog(state.screen, onSelected = { screen ->
+            navigationOpen = false
+            selectPage(screen)
+        }, onDismiss = { navigationOpen = false })
     }
 }
 

@@ -145,19 +145,20 @@ fun PlaylistEntryStatus(state: PlaylistEntryUiState, model: PlaylistEntryViewMod
     }
 }
 
+/** 快捷页以实际页面身份阻止旧点击；收藏和添加仍交给原对象与事务所有者。 */
 @Composable
 fun PlaylistTrackControls(state: PlaylistEntryUiState, model: PlaylistEntryViewModel,
-    onAdd: () -> Unit, onPlaylists: () -> Unit, canAdd: Boolean = true) {
+    onAdd: () -> Unit, onPlaylists: () -> Unit, canAdd: Boolean = true, isPresented: () -> Boolean = { true }) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         state.favoriteIssue?.let { EntryText(stringResource(entryIssueText(it)), error = true) }
         if (state.favoriteIssue != null && (state.favoriteReference == null || state.favorite == null)) {
-            EntryButton(stringResource(R.string.playlist_entry_retry), !state.favoritePending, model::retryFavoriteRead)
+            EntryButton(stringResource(R.string.playlist_entry_retry), !state.favoritePending, { if (isPresented()) model.retryFavoriteRead() })
         }
         if (state.favoriteReference == null) EntryText(stringResource(R.string.playlist_entry_identity_required))
         EntryButton(stringResource(if (state.favorite == true) R.string.playlist_unfavorite else R.string.playlist_favorite),
-            state.favorite != null && !state.favoritePending, model::toggleFavorite)
-        EntryButton(stringResource(R.string.playlist_add_to_playlist), canAdd && state.favoriteReference != null && !state.addPreparing, onAdd)
-        EntryButton(stringResource(R.string.playlist_entry_browse), true, onPlaylists)
+            state.favorite != null && !state.favoritePending, { if (isPresented()) model.toggleFavorite() })
+        EntryButton(stringResource(R.string.playlist_add_to_playlist), canAdd && state.favoriteReference != null && !state.addPreparing, { if (isPresented()) onAdd() })
+        EntryButton(stringResource(R.string.playlist_entry_browse), true, { if (isPresented()) onPlaylists() })
     }
 }
 

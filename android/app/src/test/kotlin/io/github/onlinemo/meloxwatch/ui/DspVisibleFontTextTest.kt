@@ -210,6 +210,26 @@ class DspVisibleFontTextTest {
             R.string.dsp_output_unsupported, R.string.dsp_name_conflict, R.string.dsp_save)) {
             assertTrue(text.original.contains(resources.getString(id)))
         }
+        for (id in intArrayOf(
+            R.string.watch_choose_music,
+            R.string.watch_close_menu,
+            R.string.watch_device_checks,
+            R.string.watch_listening_lyrics,
+            R.string.watch_menu_library,
+            R.string.watch_menu_listen,
+            R.string.watch_menu_preferences,
+            R.string.watch_menu_title,
+            R.string.watch_open_menu,
+            R.string.watch_playback_actions,
+            R.string.watch_playback_album,
+            R.string.watch_playback_details,
+            R.string.watch_playback_empty,
+            R.string.watch_seek_unavailable,
+            R.string.watch_settings_general,
+            R.string.watch_swipe_queue,
+        )) {
+            assertTrue(text.original.contains(resources.getString(id)))
+        }
         assertTrue(text.original.contains("Private 乐 curve"))
         assertTrue(text.original.contains("Current 永 draft"))
         val rejected = ThemeUiFontText.capture(listOf("Private rejected"), LyricsFontIssue.INVALID_INPUT)
