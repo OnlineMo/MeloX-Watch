@@ -315,8 +315,13 @@ class LibraryStartupRetryTest {
 
     private suspend fun failFirstStartup(issue: BackupIssue = BackupIssue.IO): Deferred<BackupStartupState> {
         startApplication {
-            if (issue == BackupIssue.IO) throw ErrnoException("open", OsConstants.EIO)
-            throw BackupException(issue)
+            // 系统调用故障使用真实 errno，领域异常不作为 POSIX 输入。
+            val errno = when (issue) {
+                BackupIssue.IO -> OsConstants.EIO
+                BackupIssue.STORAGE_FULL -> OsConstants.ENOSPC
+                else -> error("Unsupported startup fault")
+            }
+            throw ErrnoException("open", errno)
         }
         val first = firstStartup()
         assertEquals(BackupStartupState.Unavailable(issue), fromIo { first.await() })

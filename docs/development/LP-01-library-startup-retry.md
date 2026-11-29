@@ -6,7 +6,9 @@
 
 页面停止后保留仍未退出的原观察任务。后继等待者被取消或等待超时，不替换仍持有实际读取或子任务的原 owner；再次进入和明确重试仍等待这个精确 owner。存储成功前的导航、搜索与筛选不越过视图准入。
 
-新增七个回归定义使用真实 Application、共享存储及 native Room，覆盖一次系统调用失败后的成功重试、原初始化尚未退出、忽略取消的物理读取、被动等待超时、原 Deferred 取消、空间失败分类，以及多次可见性变化后的精确退休。[PR #53/run46203771820/1](https://github.com/OnlineMo/MeloX-Watch/actions/runs/46203771820)在JUnit初始化时拒绝其中返回页面状态的表达式体方法，报`InvalidTestClassError`；七个业务方法均未执行。后继为该方法明确标注`Unit`，正文、断言和期限保持原字节，等待完整新云验。这是重试入口修复；当前资料库失败的底层原因仍待真实异常类型与调用证据，AC-003-N/E 和全部首版门槛保持待验收。
+新增七个回归定义使用真实 Application、共享存储及 native Room，覆盖一次系统调用失败后的成功重试、原初始化尚未退出、忽略取消的物理读取、被动等待超时、原 Deferred 取消、空间失败分类，以及多次可见性变化后的精确退休。[PR #53/run46203771820/1](https://github.com/OnlineMo/MeloX-Watch/actions/runs/46203771820)在JUnit初始化时拒绝其中返回页面状态的表达式体方法，报`InvalidTestClassError`；该轮七个业务方法均未执行。明确标注`Unit`后的[run46211755021/1](https://github.com/OnlineMo/MeloX-Watch/actions/runs/46211755021)实际执行全部七个方法，六个成功，仅空间错误分类失败。这是重试入口修复；当前资料库失败的底层原因仍待真实异常类型与调用证据，AC-003-N/E 和全部首版门槛保持待验收。
+
+空间失败用例原先向系统调用故障门抛出业务 `BackupException`；它继承 `IOException`，固定主机 POSIX 桥按其合同转换成 `EIO`，实际输入已经不是空间耗尽。后继改用真实 `ENOSPC` 输入；共享 coordinator 在原领域异常优先规则后，把直接到达的 `ENOSPC/EDQUOT` 转为 `STORAGE_FULL`，其他 errno 保持普通 IO。预检后的真实写入也可能耗尽空间，因此分类不能只依赖容量预检。原七个方法、断言、SDK、期限和物理退休边界保持，桥接规则不改；这两路径窄修已独立静审，完整新云验及新 APK 实测待取得。
 
 同批修复 LP-11 的平台容量查询。固定 Android 32 对应的 [libcore源码](https://android.googlesource.com/platform/libcore/+/7703bd780d49a24057487a9e89a2905ea26b7ff6/ojluni/src/main/java/sun/nio/fs/UnixFileSystemProvider.java)中，`Files.getFileStore` 经 provider 无条件抛出 `SecurityException`；合法私有目录也会被拒绝。根据固定 SDK26/32 的公共签名和同版 native 实现，改用 `File.usableSpace` 查询非root可用字节。原查询错误或零值仍为 IO，512MiB 预留、Long减法、空间不足分类、私有目录身份和实际写入失败路径均保持。此修复依据平台契约，不追认旧 APK 的实际异常类型；新 APK 的恢复和播放仍须实测。
 

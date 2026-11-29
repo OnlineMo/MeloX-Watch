@@ -9,6 +9,8 @@ import android.content.Context
 import io.github.onlinemo.meloxwatch.BuildConfig
 import android.os.CancellationSignal
 import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.OsConstants
 import io.github.onlinemo.meloxwatch.data.cue.CueReferenceCodec
 import io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationsRuntime
 import io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationException
@@ -866,6 +868,11 @@ class BackupCoordinator internal constructor(
         }
         return when (failure) {
         is BackupException -> failure.issue
+        // POSIX空间或配额耗尽可在预检后发生，保留可重试的空间不足分类。
+        is ErrnoException -> when (failure.errno) {
+            OsConstants.ENOSPC, OsConstants.EDQUOT -> BackupIssue.STORAGE_FULL
+            else -> BackupIssue.IO
+        }
         is SourceReadException -> when (failure.issue) {
             SourceReadIssue.BUSY -> BackupIssue.BUSY
             SourceReadIssue.PERMISSION_DENIED, SourceReadIssue.PERMISSION_REVOKED -> BackupIssue.PERMISSION_DENIED
