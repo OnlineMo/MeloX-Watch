@@ -3,10 +3,6 @@ package io.github.onlinemo.meloxwatch.companion.ui
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import io.github.onlinemo.meloxwatch.companion.R
 import io.github.onlinemo.meloxwatch.companion.data.CompanionConnectionPhase
@@ -17,24 +13,26 @@ import io.github.onlinemo.meloxwatch.data.transfer.TransferCatalogRow
 import java.text.DateFormat
 import java.util.Date
 
-internal fun LazyListScope.libraryItems(state: CompanionUiState, model: CompanionViewModel) {
+internal fun LazyListScope.libraryItems(state: CompanionUiState, model: CompanionViewModel, ui: CompanionFormUiLease?) {
     item(key = "library-query") {
-        var search by remember(state.pageWindow.kind, state.pageWindow.search) { mutableStateOf(state.pageWindow.search) }
+        val slot = CompanionFormSlot.LIBRARY_SEARCH
+        val search = state.formInputs[slot]
         MeloXCard {
             MeloXText(stringResource(R.string.library_read_only), secondary = true)
             if (!state.allowed(TransferCapability.READ_LIBRARY)) MeloXText(stringResource(R.string.read_permission_needed), secondary = true)
             if (state.trackSelection == CompanionTrackSelection.NONE) {
                 listOf(TransferCatalogKind.TRACKS, TransferCatalogKind.ALBUMS, TransferCatalogKind.ARTISTS).forEach { kind ->
-                    MeloXChoice(catalogName(kind), state.pageWindow.kind == kind, { model.refresh(kind, "", null) }, enabled = state.available && state.allowed(TransferCapability.READ_LIBRARY))
+                    MeloXChoice(catalogName(kind), state.pageWindow.kind == kind, { model.formUiAction(ui) { model.refresh(kind, "", null) } }, enabled = state.available && state.allowed(TransferCapability.READ_LIBRARY))
                 }
             } else {
                 MeloXText(stringResource(R.string.selection_batch_limit), secondary = true)
                 MeloXAction(stringResource(R.string.return_without_selection), model::cancelTrackSelection)
             }
             if (state.pageWindow.kind != TransferCatalogKind.PLAYLIST_MEMBERS) {
-                MeloXField(stringResource(R.string.search), search, { search = it })
-                MeloXAction(stringResource(R.string.search_on_watch), { model.refresh(state.pageWindow.kind, search, state.pageWindow.parentId) },
-                    enabled = state.available && state.allowed(TransferCapability.READ_LIBRARY))
+                MeloXField(stringResource(R.string.search), search?.value.orEmpty(), { model.editForm(slot, search, ui, it) },
+                    enabled = companionInputEditable(state, slot, ui))
+                MeloXAction(stringResource(R.string.search_on_watch), { model.searchForm(slot, search, ui) },
+                    enabled = companionInputEditable(state, slot, ui) && state.allowed(TransferCapability.READ_LIBRARY))
             }
             if (state.pageWindow.kind in setOf(TransferCatalogKind.ALBUM_TRACKS, TransferCatalogKind.ARTIST_TRACKS)) {
                 val group = state.group

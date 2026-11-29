@@ -18,7 +18,7 @@ import io.github.onlinemo.meloxwatch.data.transfer.TransferCatalogRow
 import io.github.onlinemo.meloxwatch.data.transfer.TransferDisplayKind
 import io.github.onlinemo.meloxwatch.data.transfer.TransferDisplayPatch
 
-internal fun LazyListScope.displayItems(state: CompanionUiState, model: CompanionViewModel) {
+internal fun LazyListScope.displayItems(state: CompanionUiState, model: CompanionViewModel, ui: CompanionFormUiLease?) {
     item(key = "display-scope") {
         MeloXCard {
             MeloXText(stringResource(R.string.display_info), heading = true)
@@ -29,35 +29,43 @@ internal fun LazyListScope.displayItems(state: CompanionUiState, model: Companio
     val selected = state.group
     if (selected == null) {
         item(key = "display-explicit-target") {
-            var kind by remember { mutableStateOf(TransferDisplayKind.ALBUM) }
-            var entityId by remember { mutableStateOf("") }
+            val kindSlot = CompanionFormSlot.DISPLAY_KIND
+            val idSlot = CompanionFormSlot.DISPLAY_ID
+            val kind = state.formInputs[kindSlot]
+            val entityId = state.formInputs[idSlot]
             MeloXCard {
                 MeloXText(stringResource(R.string.read_display_target), heading = true)
                 MeloXText(stringResource(R.string.display_minimum_context), secondary = true)
                 TransferDisplayKind.entries.forEach { candidate ->
-                    MeloXChoice(displayKindName(candidate), candidate == kind, { kind = candidate })
+                    MeloXChoice(displayKindName(candidate), candidate.name == kind?.value,
+                        { model.editForm(kindSlot, kind, ui, candidate.name) }, enabled = companionInputEditable(state, kindSlot, ui))
                 }
-                MeloXField(stringResource(R.string.display_target_id), entityId, { entityId = it }, maximum = 128)
-                MeloXAction(stringResource(R.string.read_display_target), { model.loadDisplayTarget(kind, entityId) },
-                    enabled = state.available && state.allowed(TransferCapability.WRITE_DISPLAY_METADATA) && entityId.isNotBlank(), prominent = true)
+                MeloXField(stringResource(R.string.display_target_id), entityId?.value.orEmpty(), { model.editForm(idSlot, entityId, ui, it) },
+                    enabled = companionInputEditable(state, idSlot, ui), maximum = 128)
+                MeloXAction(stringResource(R.string.read_display_target), { model.readFormDisplay(entityId, kind, ui) },
+                    enabled = companionInputEditable(state, idSlot, ui) && companionInputEditable(state, kindSlot, ui) &&
+                        state.allowed(TransferCapability.WRITE_DISPLAY_METADATA) && entityId?.value?.isNotBlank() == true, prominent = true)
             }
         }
         item(key = "display-library-query") {
-            var search by remember(state.pageWindow.kind, state.pageWindow.search) { mutableStateOf(state.pageWindow.search) }
+            val slot = CompanionFormSlot.DISPLAY_SEARCH
+            val search = state.formInputs[slot]
             MeloXCard {
                 MeloXText(stringResource(R.string.choose_display_from_library))
                 listOf(TransferCatalogKind.ALBUMS, TransferCatalogKind.ARTISTS).forEach { kind ->
-                    MeloXChoice(catalogName(kind), kind == state.pageWindow.kind, { model.refresh(kind, "", null) },
+                    MeloXChoice(catalogName(kind), kind == state.pageWindow.kind, { model.formUiAction(ui) { model.refresh(kind, "", null) } },
                         enabled = state.available && state.allowed(TransferCapability.READ_LIBRARY))
                 }
-                MeloXField(stringResource(R.string.search), search, { search = it })
-                MeloXAction(stringResource(R.string.search_on_watch), { model.refresh(state.pageWindow.kind, search, null) },
-                    enabled = state.available && state.allowed(TransferCapability.READ_LIBRARY) && state.pageWindow.kind in setOf(TransferCatalogKind.ALBUMS, TransferCatalogKind.ARTISTS))
+                MeloXField(stringResource(R.string.search), search?.value.orEmpty(), { model.editForm(slot, search, ui, it) },
+                    enabled = companionInputEditable(state, slot, ui))
+                MeloXAction(stringResource(R.string.search_on_watch), { model.searchForm(slot, search, ui) },
+                    enabled = companionInputEditable(state, slot, ui) && state.allowed(TransferCapability.READ_LIBRARY) && state.pageWindow.kind in setOf(TransferCatalogKind.ALBUMS, TransferCatalogKind.ARTISTS))
             }
         }
     } else item(key = "display-current-target") {
         val context = selected.state
-        var name by remember(selected.target, context.kind, context.entityId, context.revision) { mutableStateOf(context.currentName) }
+        val slot = CompanionFormSlot.DISPLAY_RENAME
+        val name = state.formInputs[slot]
         MeloXCard {
             MeloXText(context.currentName.ifBlank { stringResource(R.string.unnamed_group) }, heading = true)
             MeloXText(displayKindName(context.kind), secondary = true)
@@ -66,8 +74,9 @@ internal fun LazyListScope.displayItems(state: CompanionUiState, model: Companio
             MeloXText(stringResource(R.string.library_fence, context.libraryRevision.catalogRevision, context.libraryRevision.rulesRevision), secondary = true)
             MeloXText(stringResource(R.string.track_count, context.trackCount), secondary = true)
             val canEdit = state.available && state.allowed(TransferCapability.WRITE_DISPLAY_METADATA) && state.connection.target?.fingerprint == selected.target
-            MeloXField(stringResource(R.string.proposed_display_name), name, { name = it }, enabled = canEdit)
-            MeloXAction(stringResource(R.string.save_display_rename_draft), { model.renameDisplay(name) }, enabled = canEdit && name.isNotBlank())
+            MeloXField(stringResource(R.string.proposed_display_name), name?.value.orEmpty(), { model.editForm(slot, name, ui, it) },
+                enabled = canEdit && companionInputEditable(state, slot, ui), maximum = slot.maximum)
+            MeloXAction(stringResource(R.string.save_display_rename_draft), { model.prepareFormDisplay(name, ui) }, enabled = canEdit && companionInputEditable(state, slot, ui) && name?.value?.isNotBlank() == true)
             MeloXAction(stringResource(R.string.select_display_add), { model.chooseDisplayTracks(remove = false) }, enabled = canEdit && state.allowed(TransferCapability.READ_LIBRARY))
             MeloXAction(stringResource(R.string.select_display_remove), { model.chooseDisplayTracks(remove = true) }, enabled = canEdit && state.allowed(TransferCapability.READ_LIBRARY))
             MeloXAction(stringResource(R.string.open_group_members), model::showGroupMembers, enabled = state.available && state.allowed(TransferCapability.READ_LIBRARY))

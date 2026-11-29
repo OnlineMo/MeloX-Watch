@@ -115,6 +115,8 @@ internal data class CompanionUiState(
     val themePreview: CompanionThemePreview? = null,
     val themeEditor: CompanionThemeEditor? = null,
     val themeUiGeneration: Long = 0L,
+    val formInputs: CompanionFormInputs = CompanionFormInputs(),
+    val formUiGeneration: Long = 0L,
 ) {
     fun allowed(capability: TransferCapability): Boolean = connection.phase == CompanionConnectionPhase.READY && capability in connection.capabilities
     val available: Boolean get() = local != null && !busy && !stopping && !recovering && !pickerPending && documentIssue != TransferIssue.RECOVERY_REQUIRED && connection.phase != CompanionConnectionPhase.RECOVERY_REQUIRED
@@ -144,6 +146,7 @@ internal class CompanionViewModel(
     @Volatile private var foreground = false
     @Volatile private var cleared = false
     @Volatile private var themeUi: CompanionThemeUiLease? = null
+    @Volatile private var formUi: CompanionFormUiLease? = null
     private var localRefreshPending = false
     private var picker: PendingPicker? = null
 
@@ -157,12 +160,12 @@ internal class CompanionViewModel(
 
     init {
         viewModelScope.launch { transfer.state.collect { connection ->
-            mutableState.update { reconcileCompanionThemeEditor(it.copy(connection = connection)) }
+            updateState { reconcileCompanionThemeEditor(it.copy(connection = connection)) }
             drainLocalRefresh()
             drainPicker()
         } }
         viewModelScope.launch { documents.issue.collect { issue ->
-            mutableState.update { it.copy(documentIssue = issue) }
+            updateState { it.copy(documentIssue = issue) }
             drainLocalRefresh()
             drainPicker()
         } }
@@ -180,6 +183,7 @@ internal class CompanionViewModel(
         if (!foreground) {
             foreground = true
             retireThemeUi()
+            retireFormUi()
         }
         reloadLocal()
         drainPicker()
@@ -204,13 +208,164 @@ internal class CompanionViewModel(
 
     private fun retireThemeUi() {
         themeUi = null
-        mutableState.update { it.copy(themeUiGeneration = Math.addExact(it.themeUiGeneration, 1L)) }
+        updateState { it.copy(themeUiGeneration = Math.addExact(it.themeUiGeneration, 1L)) }
     }
 
     private fun themeUiActive(ui: CompanionThemeUiLease): Boolean {
         val current = state.value
         return !cleared && viewModelScope.isActive && foreground && current.screen == CompanionScreen.THEME &&
             current.themeUiGeneration == ui.generation && themeUi === ui
+    }
+
+    private fun updateState(change: (CompanionUiState) -> CompanionUiState) {
+        mutableState.update { old ->
+            val changed = change(old)
+            val generation = if (companionFormControlContext(old) != companionFormControlContext(changed))
+                Math.addExact(changed.formUiGeneration, 1L) else changed.formUiGeneration
+            val current = changed.copy(formUiGeneration = generation)
+            current.copy(formInputs = current.formInputs.reconcile(current))
+        }
+    }
+
+    fun activateFormUi(ui: CompanionFormUiLease): Boolean {
+        val current = state.value
+        if (cleared || !viewModelScope.isActive || !foreground || current.formUiGeneration != ui.generation ||
+            current.screen !in setOf(CompanionScreen.LIBRARY, CompanionScreen.PLAYLIST, CompanionScreen.DISPLAY) ||
+            formUi?.let { it !== ui && formUiActive(it) } == true) return false
+        formUi = ui
+        return true
+    }
+
+    fun disposeFormUi(ui: CompanionFormUiLease) {
+        if (formUi !== ui) return
+        val wasActive = formUiActive(ui)
+        formUi = null
+        // An old context's delayed disposal cannot stop work admitted by its successor.
+        if (!wasActive) return
+        retireFormUi()
+        if (work != null) retireWork()
+    }
+
+    private fun retireFormUi() {
+        formUi = null
+        updateState { it.copy(formUiGeneration = Math.addExact(it.formUiGeneration, 1L)) }
+    }
+
+    private fun formUiActive(ui: CompanionFormUiLease): Boolean = !cleared && viewModelScope.isActive && foreground &&
+        formUi === ui && state.value.formUiGeneration == ui.generation
+
+    fun formUiAction(ui: CompanionFormUiLease?, action: () -> Unit) {
+        if (ui != null && formUiActive(ui) && state.value.available) action()
+    }
+
+    private fun formCurrent(slot: CompanionFormSlot, input: CompanionTextInput, ui: CompanionFormUiLease,
+        ready: Boolean = false): Boolean {
+        val current = state.value
+        return formUiActive(ui) && current.screen == slot.screen && (!ready || current.available) &&
+            current.formInputs[slot]?.sameBinding(input) == true && input.key == companionFormKey(current, slot)
+    }
+
+    fun editForm(slot: CompanionFormSlot, input: CompanionTextInput?, ui: CompanionFormUiLease?, value: String) {
+        if (input == null || ui == null || !formCurrent(slot, input, ui, ready = true)) return
+        if (value.length > slot.maximum) return
+        updateState { old -> old.copy(formInputs = old.formInputs.replace(slot,
+            checkNotNull(old.formInputs[slot]).edited(value, slot.maximum)), issue = null) }
+    }
+
+    fun discardForm(slot: CompanionFormSlot, input: CompanionTextInput, ui: CompanionFormUiLease?) {
+        if (ui == null || !formUiActive(ui) || !state.value.available || state.value.screen != slot.screen ||
+            state.value.formInputs[slot]?.sameBinding(input) != true) return
+        updateState { old ->
+            val empty = old.formInputs.replace(slot, null)
+            old.copy(formInputs = empty, issue = null)
+        }
+    }
+
+    private fun requireForm(slot: CompanionFormSlot, input: CompanionTextInput, ui: CompanionFormUiLease) {
+        if (!formUiActive(ui)) throw CancellationException("Companion form UI retired")
+        if (state.value.formInputs[slot] !== input || !formCurrent(slot, input, ui))
+            throw TransferException(TransferIssue.CONFLICT)
+    }
+
+    private fun commitForm(slot: CompanionFormSlot, input: CompanionTextInput) {
+        updateState { old -> if (old.formInputs[slot] !== input) old else
+            old.copy(formInputs = old.formInputs.replace(slot, input.committed())) }
+    }
+
+    fun searchForm(slot: CompanionFormSlot, input: CompanionTextInput?, ui: CompanionFormUiLease?) {
+        if (input == null || ui == null || !formCurrent(slot, input, ui, ready = true)) return
+        val allowed = when (slot) {
+            CompanionFormSlot.LIBRARY_SEARCH, CompanionFormSlot.PLAYLIST_SEARCH, CompanionFormSlot.DISPLAY_SEARCH -> true
+            else -> false
+        }
+        if (!allowed) return
+        launchWork {
+            requireForm(slot, input, ui)
+            val window = state.value.pageWindow
+            performRead(window.kind, input.value, window.parentId, previous = false)
+            commitForm(slot, input)
+        }
+    }
+
+    fun prepareFormPlaylist(slot: CompanionFormSlot, input: CompanionTextInput?, ui: CompanionFormUiLease?) {
+        if (input == null || ui == null || !formCurrent(slot, input, ui, ready = true)) return
+        if (slot !in setOf(CompanionFormSlot.PLAYLIST_CREATE, CompanionFormSlot.PLAYLIST_RENAME, CompanionFormSlot.PLAYLIST_MOVE)) return
+        launchWork {
+            requireForm(slot, input, ui)
+            val edit = when (slot) {
+                CompanionFormSlot.PLAYLIST_CREATE -> TransferPlaylistEdit.Create(input.value)
+                CompanionFormSlot.PLAYLIST_RENAME -> TransferPlaylistEdit.Rename(input.value)
+                else -> {
+                    val ordinal = input.value.toLongOrNull() ?: throw TransferException(TransferIssue.INVALID_INPUT)
+                    val count = state.value.playlist?.row?.memberCount ?: throw TransferException(TransferIssue.NOT_FOUND)
+                    if (ordinal !in 1..count) throw TransferException(TransferIssue.INVALID_INPUT)
+                    TransferPlaylistEdit.Move(checkNotNull(input.key.memberId), ordinal - 1L)
+                }
+            }
+            preparePlaylistDraft(edit) { requireForm(slot, input, ui) }
+            commitForm(slot, input)
+        }
+    }
+
+    fun editMoveForm(row: TransferCatalogRow.Member, ui: CompanionFormUiLease?, value: String) {
+        if (ui == null || !formUiActive(ui) || !state.value.available || state.value.screen != CompanionScreen.PLAYLIST ||
+            value.length > CompanionFormSlot.PLAYLIST_MOVE.maximum) return
+        try {
+            val page = currentPage(TransferCatalogKind.PLAYLIST_MEMBERS)
+            if (page.page.rows.none { it === row }) throw TransferException(TransferIssue.CONFLICT)
+            val key = companionFormKey(state.value, CompanionFormSlot.PLAYLIST_MOVE)?.copy(memberId = row.memberId)
+                ?: throw TransferException(TransferIssue.NOT_FOUND)
+            val existing = state.value.formInputs[CompanionFormSlot.PLAYLIST_MOVE]
+            if (existing != null && existing.dirty && existing.key != key) throw TransferException(TransferIssue.CONFLICT)
+            val input = existing?.takeIf { it.key == key } ?: CompanionTextInput.start(key, (row.ordinal + 1L).toString())
+            updateState { it.copy(formInputs = it.formInputs.replace(CompanionFormSlot.PLAYLIST_MOVE,
+                input.edited(value, CompanionFormSlot.PLAYLIST_MOVE.maximum)), issue = null) }
+        } catch (error: Exception) { show(error) }
+    }
+
+    fun readFormDisplay(id: CompanionTextInput?, kind: CompanionTextInput?, ui: CompanionFormUiLease?) {
+        if (id == null || kind == null || ui == null || !formCurrent(CompanionFormSlot.DISPLAY_ID, id, ui, ready = true) ||
+            !formCurrent(CompanionFormSlot.DISPLAY_KIND, kind, ui, ready = true)) return
+        launchWork {
+            requireForm(CompanionFormSlot.DISPLAY_ID, id, ui)
+            requireForm(CompanionFormSlot.DISPLAY_KIND, kind, ui)
+            val selected = TransferDisplayKind.entries.firstOrNull { it.name == kind.value }
+                ?: throw TransferException(TransferIssue.INVALID_INPUT)
+            openDisplay(selected, id.value)
+            commitForm(CompanionFormSlot.DISPLAY_ID, id)
+            commitForm(CompanionFormSlot.DISPLAY_KIND, kind)
+        }
+    }
+
+    fun prepareFormDisplay(input: CompanionTextInput?, ui: CompanionFormUiLease?) {
+        if (input == null || ui == null || !formCurrent(CompanionFormSlot.DISPLAY_RENAME, input, ui, ready = true)) return
+        launchWork {
+            requireForm(CompanionFormSlot.DISPLAY_RENAME, input, ui)
+            prepareDisplayDraft(TransferDisplayPatch.Rename(input.value), validate = {
+                requireForm(CompanionFormSlot.DISPLAY_RENAME, input, ui)
+            })
+            commitForm(CompanionFormSlot.DISPLAY_RENAME, input)
+        }
     }
 
     fun requestAudioPicker(): CompanionPickerTicket? = requestPicker(CompanionPickerKind.AUDIO)
@@ -240,7 +395,7 @@ internal class CompanionViewModel(
         val ticket = CompanionPickerTicket(kind, viewGeneration, current.screen, current.local?.target?.fingerprint,
             current.local?.theme?.revision.takeIf { kind == CompanionPickerKind.ICON }, role, licenseName, licenseText)
         picker = PendingPicker(ticket)
-        mutableState.update { it.copy(pickerPending = true, pickerUnavailable = false, issue = null) }
+        updateState { it.copy(pickerPending = true, pickerUnavailable = false, issue = null) }
         return ticket
     }
 
@@ -292,7 +447,7 @@ internal class CompanionViewModel(
 
     private fun publishPickerState() {
         val pending = picker
-        mutableState.update { it.copy(pickerPending = pending != null,
+        updateState { it.copy(pickerPending = pending != null,
             busy = work != null || pending?.let { item -> item.returned && !item.cancelled } == true) }
     }
 
@@ -337,7 +492,7 @@ internal class CompanionViewModel(
         launchWork(clearIssue = false) {
             val initial = state.value.local == null
             val record = if (initial) documents.initialize() else documents.read()
-            mutableState.update { old ->
+            updateState { old ->
                 val form = if (initial && old.local == null) old.form.edited(
                     label = record.target?.label.orEmpty(), fingerprint = record.target?.fingerprint?.forLocalDisplay().orEmpty())
                 else old.form
@@ -350,20 +505,21 @@ internal class CompanionViewModel(
         val old = state.value.form
         val edited = change(old)
         if (edited.fingerprint != old.fingerprint) cancelPicker()
-        mutableState.update { it.copy(form = edited, issue = null) }
+        updateState { it.copy(form = edited, issue = null) }
     }
 
     fun navigate(screen: CompanionScreen) {
         cancelPicker()
         viewGeneration = Math.addExact(viewGeneration, 1L)
         retireThemeUi()
+        retireFormUi()
         if (work != null || recoveryWork != null) stop()
         val kind = when (screen) {
             CompanionScreen.PLAYLIST -> TransferCatalogKind.PLAYLISTS
             CompanionScreen.DISPLAY -> TransferCatalogKind.ALBUMS
             else -> TransferCatalogKind.TRACKS
         }
-        mutableState.update { it.copy(screen = screen, pageWindow = emptyWindow(kind), playlist = null, group = null, trackSelection = CompanionTrackSelection.NONE,
+        updateState { it.copy(screen = screen, pageWindow = emptyWindow(kind), playlist = null, group = null, trackSelection = CompanionTrackSelection.NONE,
             selectedTracks = emptySet(), selectedTrackRevision = null, themePreview = null, issue = null, pickerUnavailable = false) }
     }
 
@@ -379,11 +535,11 @@ internal class CompanionViewModel(
 
     fun dismissIssue() {
         transfer.clearIssue()
-        mutableState.update {
+        updateState {
             it.copy(issue = null, pickerUnavailable = false)
         }
     }
-    fun pickerUnavailable() { mutableState.update { it.copy(pickerUnavailable = true) } }
+    fun pickerUnavailable() { updateState { it.copy(pickerUnavailable = true) } }
 
     fun pair() = launchWork {
         val form = state.value.form
@@ -393,7 +549,7 @@ internal class CompanionViewModel(
         clearCatalog()
         transfer.pair(address, target, form.code, form.requested)
         local(documents.update { it.copy(target = target) })
-        mutableState.update { it.copy(form = it.form.edited(code = "")) }
+        updateState { it.copy(form = it.form.edited(code = "")) }
     }
 
     fun authenticate() = launchWork {
@@ -406,12 +562,13 @@ internal class CompanionViewModel(
     fun stop(forget: Boolean = false) {
         if (cleared) return
         cancelPicker()
+        retireFormUi()
         retireWork(forget)
     }
 
     private fun retireWork(forget: Boolean = false) {
         // 先关闭准入，再取消可能同步触发完成回调的旧业务任务。
-        mutableState.update { it.copy(stopping = true, form = it.form.edited(code = "")) }
+        updateState { it.copy(stopping = true, form = it.form.edited(code = "")) }
         forgetAfterStop = forgetAfterStop || forget
         if (forget) clearCatalog()
         recoveryWork?.cancel(CancellationException("Companion recovery stopped"))
@@ -446,7 +603,7 @@ internal class CompanionViewModel(
               catch (error: CancellationException) { throw error }
               catch (error: Exception) { show(error) }
             finally {
-                mutableState.update { it.copy(stopping = false, form = it.form.edited(address = "", port = "", code = "")) }
+                updateState { it.copy(stopping = false, form = it.form.edited(address = "", port = "", code = "")) }
             }
         }
         stopWork = control
@@ -464,7 +621,8 @@ internal class CompanionViewModel(
     fun background() {
         foreground = false
         retireThemeUi()
-        mutableState.update {
+        retireFormUi()
+        updateState {
             it.copy(themePreview = null)
         }
         // A system picker temporarily stops the Activity; its result is still an explicit local intent.
@@ -476,7 +634,7 @@ internal class CompanionViewModel(
             show(TransferException(TransferIssue.BUSY))
             return
         }
-        mutableState.update { it.copy(recovering = true, issue = null) }
+        updateState { it.copy(recovering = true, issue = null) }
         val control = controlScope.launch(start = CoroutineStart.LAZY) {
             try {
                 withTimeout(CompanionLimits.RETIREMENT_WAIT_MS) {
@@ -494,7 +652,7 @@ internal class CompanionViewModel(
               catch (error: CancellationException) { throw error }
               catch (error: Exception) { show(error) }
             finally {
-                mutableState.update {
+                updateState {
                     it.copy(recovering = false)
                 }
             }
@@ -517,13 +675,13 @@ internal class CompanionViewModel(
             old -> if (old.upload?.operationId != draft.operationId) throw TransferException(TransferIssue.CONFLICT)
             old
         })
-        mutableState.update { it.copy(uploadProgress = null, pickerUnavailable = false) }
+        updateState { it.copy(uploadProgress = null, pickerUnavailable = false) }
     }
 
     private suspend fun prepareIcon(uri: Uri, role: CompanionIconRole, licenseName: String, licenseText: String) {
         documents.prepareIcon(uri, role, licenseName, licenseText)
         local(documents.update { it })
-        mutableState.update { it.copy(pickerUnavailable = false, themePreview = null) }
+        updateState { it.copy(pickerUnavailable = false, themePreview = null) }
     }
 
     /** 编辑仅更新 ViewModel 的一份有界表单；字段变化不触发写入或发送。 */
@@ -531,7 +689,7 @@ internal class CompanionViewModel(
         change: (CompanionThemeEditor) -> CompanionThemeEditor) {
         if (!acceptThemeEditor(expected, ui)) return
         try {
-            mutableState.update { old ->
+            updateState { old ->
                 val current = old.themeEditor ?: throw TransferException(TransferIssue.NOT_FOUND)
                 if (!themeUiActive(ui) || !current.sameBinding(expected) ||
                     !current.current(checkNotNull(old.local).theme, companionThemeTarget(old))) {
@@ -557,7 +715,7 @@ internal class CompanionViewModel(
         launchWork {
             val record = documents.read()
             coroutineContext.ensureActive()
-            mutableState.update { old ->
+            updateState { old ->
                 if (!themeUiActive(ui) || old.themeEditor?.sameBinding(expected) != true) old
                 else {
                     val updated = old.copy(local = record, themePreview = null, issue = null)
@@ -583,7 +741,7 @@ internal class CompanionViewModel(
                     }
                     old.copy(theme = editor.applyTo(old.theme, target))
                 }
-                mutableState.update { old ->
+                updateState { old ->
                     val updated = old.copy(local = record, themePreview = null)
                     val form = if (themeUiActive(ui) && old.themeEditor === editor) {
                         editor.saved(record.theme, companionThemeTarget(updated))
@@ -611,7 +769,7 @@ internal class CompanionViewModel(
                     old.copy(theme = old.theme.edited(icons = old.theme.icons.filter { it.role != role }))
                 })
                 documents.retryRetirement()
-                mutableState.update { it.copy(themePreview = null) }
+                updateState { it.copy(themePreview = null) }
             } catch (error: Exception) {
                 localRefreshPending = true
                 throw error
@@ -624,7 +782,7 @@ internal class CompanionViewModel(
         launchWork {
             val preview = documents.previewTheme()
             if (!themeUiActive(ui)) throw CancellationException("Theme UI retired")
-            mutableState.update { it.copy(themePreview = preview) }
+            updateState { it.copy(themePreview = preview) }
         }
     }
 
@@ -634,7 +792,7 @@ internal class CompanionViewModel(
             if (!themeUiActive(ui)) throw CancellationException("Theme UI retired")
             documents.prepareTheme()
             local(documents.read())
-            mutableState.update { it.copy(uploadProgress = null) }
+            updateState { it.copy(uploadProgress = null) }
         }
     }
 
@@ -648,21 +806,21 @@ internal class CompanionViewModel(
             record -> if (record.upload?.operationId != draft.operationId) throw TransferException(TransferIssue.CONFLICT)
             record.copy(upload = draft)
         })
-        mutableState.update { it.copy(uploadProgress = CompanionUploadProgress(CompanionUploadPhase.SENDING, 0L, checkNotNull(draft.declaration.declaredBytes))) }
+        updateState { it.copy(uploadProgress = CompanionUploadProgress(CompanionUploadPhase.SENDING, 0L, checkNotNull(draft.declaration.declaredBytes))) }
         try {
-            val receipt = transfer.upload(draft, { documents.verifiedFile(draft) }) { progress -> mutableState.update { it.copy(uploadProgress = progress) } }
+            val receipt = transfer.upload(draft, { documents.verifiedFile(draft) }) { progress -> updateState { it.copy(uploadProgress = progress) } }
             local(documents.update {
                 record -> if (record.upload?.operationId != draft.operationId) throw TransferException(TransferIssue.CONFLICT)
                 record.copy(upload = draft.withResult(CompanionUploadPhase.COMPLETED, receipt), lastReceipt = receipt)
             })
-            mutableState.update { it.copy(uploadProgress = CompanionUploadProgress(CompanionUploadPhase.COMPLETED, checkNotNull(draft.declaration.declaredBytes), checkNotNull(draft.declaration.declaredBytes))) }
+            updateState { it.copy(uploadProgress = CompanionUploadProgress(CompanionUploadPhase.COMPLETED, checkNotNull(draft.declaration.declaredBytes), checkNotNull(draft.declaration.declaredBytes))) }
         } catch (error: Exception) {
             preserveAfterFailure { record ->
                 val actual = record.upload
                 if (actual?.operationId != draft.operationId || actual.receipt != null) record
                 else record.copy(upload = actual.withResult(if (uncertain(error)) CompanionUploadPhase.UNCERTAIN else CompanionUploadPhase.FAILED))
             }
-            mutableState.update { current -> current.copy(uploadProgress = current.uploadProgress?.let { progress ->
+            updateState { current -> current.copy(uploadProgress = current.uploadProgress?.let { progress ->
                     CompanionUploadProgress(if (uncertain(error)) CompanionUploadPhase.UNCERTAIN else CompanionUploadPhase.FAILED, progress.sentBytes, progress.totalBytes,
                     when (error) {
                         is CancellationException -> null
@@ -676,7 +834,7 @@ internal class CompanionViewModel(
 
     fun discardUpload() = launchWork {
         local(documents.discardPreparedCopy())
-        mutableState.update {
+        updateState {
             it.copy(uploadProgress = null)
         }
     }
@@ -688,7 +846,7 @@ internal class CompanionViewModel(
     fun nextPage() {
         val window = state.value.pageWindow
         window.cachedNext()?.let {
-            next -> mutableState.update {
+            next -> updateState {
                 it.copy(pageWindow = next)
             }
             return
@@ -697,7 +855,7 @@ internal class CompanionViewModel(
         launchWork { performRead(window.kind, window.search, window.parentId, previous = true) }
     }
 
-    fun previousPage() { mutableState.update { it.copy(pageWindow = it.pageWindow.previous()) } }
+    fun previousPage() { updateState { it.copy(pageWindow = it.pageWindow.previous()) } }
 
     private suspend fun performRead(kind: TransferCatalogKind, search: String, parentId: String?, previous: Boolean) {
         val connection = state.value.connection
@@ -710,14 +868,14 @@ internal class CompanionViewModel(
         if (generation != viewGeneration) throw CancellationException("Catalog view changed")
         val cached = CompanionCachedPage(target, session, page, System.currentTimeMillis())
         val window = if (previous) old.append(cached) else emptyWindow(kind, search, parentId).append(cached)
-        mutableState.update { it.copy(pageWindow = window, issue = null) }
+        updateState { it.copy(pageWindow = window, issue = null) }
     }
 
     fun selectPlaylist(row: TransferCatalogRow.Playlist) = launchWork {
         val cached = currentPage(TransferCatalogKind.PLAYLISTS)
         if (cached.page.rows.none { it === row }) throw TransferException(TransferIssue.CONFLICT)
         endTrackSelection()
-        mutableState.update { it.copy(screen = CompanionScreen.PLAYLIST, playlist = CompanionPlaylistSelection(cached.target, row, cached.page.libraryRevision, cached.sessionId), group = null) }
+        updateState { it.copy(screen = CompanionScreen.PLAYLIST, playlist = CompanionPlaylistSelection(cached.target, row, cached.page.libraryRevision, cached.sessionId), group = null) }
         performRead(TransferCatalogKind.PLAYLIST_MEMBERS, "", row.playlistId, previous = false)
     }
 
@@ -725,7 +883,7 @@ internal class CompanionViewModel(
         viewGeneration = Math.addExact(viewGeneration, 1L)
         if (work != null) stop()
         endTrackSelection()
-        mutableState.update { it.copy(screen = CompanionScreen.PLAYLIST, playlist = null, pageWindow = emptyWindow(TransferCatalogKind.PLAYLISTS)) }
+        updateState { it.copy(screen = CompanionScreen.PLAYLIST, playlist = null, pageWindow = emptyWindow(TransferCatalogKind.PLAYLISTS)) }
         if (state.value.available && state.value.allowed(TransferCapability.READ_LIBRARY)) refresh(TransferCatalogKind.PLAYLISTS, "", null)
     }
 
@@ -740,7 +898,7 @@ internal class CompanionViewModel(
             return
         }
         endTrackSelection()
-        mutableState.update { it.copy(screen = CompanionScreen.LIBRARY, trackSelection = CompanionTrackSelection.PLAYLIST_ADD, pageWindow = emptyWindow(TransferCatalogKind.TRACKS)) }
+        updateState { it.copy(screen = CompanionScreen.LIBRARY, trackSelection = CompanionTrackSelection.PLAYLIST_ADD, pageWindow = emptyWindow(TransferCatalogKind.TRACKS)) }
         refresh(TransferCatalogKind.TRACKS, "", null)
     }
 
@@ -757,7 +915,7 @@ internal class CompanionViewModel(
         endTrackSelection()
         val kind = if (remove) membersKind(selected.state.kind) else TransferCatalogKind.TRACKS
         val parent = if (remove) selected.state.entityId else null
-        mutableState.update { it.copy(screen = CompanionScreen.LIBRARY,
+        updateState { it.copy(screen = CompanionScreen.LIBRARY,
             trackSelection = if (remove) CompanionTrackSelection.DISPLAY_REMOVE else CompanionTrackSelection.DISPLAY_ADD, pageWindow = emptyWindow(kind, parentId = parent)) }
         refresh(kind, "", parent)
     }
@@ -770,40 +928,34 @@ internal class CompanionViewModel(
         endTrackSelection()
         viewGeneration = Math.addExact(viewGeneration, 1L)
         if (work != null) stop()
-        mutableState.update { it.copy(screen = screen, pageWindow = if (parent == null) emptyWindow(if (screen == CompanionScreen.PLAYLIST) TransferCatalogKind.PLAYLISTS else TransferCatalogKind.ALBUMS) else emptyWindow(kind, parentId = parent)) }
+        updateState { it.copy(screen = screen, pageWindow = if (parent == null) emptyWindow(if (screen == CompanionScreen.PLAYLIST) TransferCatalogKind.PLAYLISTS else TransferCatalogKind.ALBUMS) else emptyWindow(kind, parentId = parent)) }
     }
 
     fun toggleTrack(row: TransferCatalogRow.Track) {
         try {
             if (!state.value.available) throw TransferException(TransferIssue.BUSY)
             val selected = toggleCompanionTrack(state.value, row)
-            mutableState.update { it.copy(selectedTracks = selected.selectedTracks, selectedTrackRevision = selected.selectedTrackRevision) }
+            updateState { it.copy(selectedTracks = selected.selectedTracks, selectedTrackRevision = selected.selectedTrackRevision) }
         } catch (error: Exception) { show(error) }
     }
 
-    fun clearTrackSelection() { mutableState.update { it.copy(selectedTracks = emptySet(), selectedTrackRevision = null) } }
-    private fun endTrackSelection() { mutableState.update { it.copy(selectedTracks = emptySet(), selectedTrackRevision = null, trackSelection = CompanionTrackSelection.NONE) } }
+    fun clearTrackSelection() { updateState { it.copy(selectedTracks = emptySet(), selectedTrackRevision = null) } }
+    private fun endTrackSelection() { updateState { it.copy(selectedTracks = emptySet(), selectedTrackRevision = null, trackSelection = CompanionTrackSelection.NONE) } }
 
-    fun createPlaylist(name: String) = launchWork { preparePlaylistDraft(TransferPlaylistEdit.Create(name)) }
-    fun renamePlaylist(name: String) = launchWork { preparePlaylistDraft(TransferPlaylistEdit.Rename(name)) }
     fun deletePlaylist() = launchWork { preparePlaylistDraft(TransferPlaylistEdit.Delete(confirmed = true)) }
     fun removeMember(memberId: String) = launchWork { preparePlaylistDraft(TransferPlaylistEdit.Remove(memberId, confirmed = true)) }
-    fun moveMember(memberId: String, destination: String) = launchWork {
-        val count = state.value.playlist?.row?.memberCount ?: throw TransferException(TransferIssue.NOT_FOUND)
-        val displayedOrdinal = destination.toLongOrNull() ?: throw TransferException(TransferIssue.INVALID_INPUT)
-        if (displayedOrdinal !in 1..count) throw TransferException(TransferIssue.INVALID_INPUT)
-        preparePlaylistDraft(TransferPlaylistEdit.Move(memberId, displayedOrdinal - 1L))
-    }
 
-    private suspend fun preparePlaylistDraft(edit: TransferPlaylistEdit) {
+    private suspend fun preparePlaylistDraft(edit: TransferPlaylistEdit, validate: () -> Unit = {}) {
+        validate()
         val selected = state.value.playlist
         val draft = prepareCompanionPlaylistDraft(state.value, edit)
         local(documents.update {
-            old -> if (old.playlist?.phase in setOf(CompanionEditPhase.SUBMITTING, CompanionEditPhase.UNCERTAIN)) throw TransferException(TransferIssue.BUSY)
+            old -> validate()
+            if (old.playlist?.phase in setOf(CompanionEditPhase.SUBMITTING, CompanionEditPhase.UNCERTAIN)) throw TransferException(TransferIssue.BUSY)
             old.copy(playlist = draft)
         })
         endTrackSelection()
-        mutableState.update { it.copy(screen = CompanionScreen.PLAYLIST, playlist = if (edit is TransferPlaylistEdit.Create) null else selected,
+        updateState { it.copy(screen = CompanionScreen.PLAYLIST, playlist = if (edit is TransferPlaylistEdit.Create) null else selected,
             pageWindow = if (selected == null || edit is TransferPlaylistEdit.Create) emptyWindow(TransferCatalogKind.PLAYLISTS) else emptyWindow(TransferCatalogKind.PLAYLIST_MEMBERS, parentId = selected.row.playlistId)) }
     }
 
@@ -835,7 +987,7 @@ internal class CompanionViewModel(
                 record.copy(playlist = draft.withPhase(CompanionEditPhase.COMPLETED, receipt), lastReceipt = receipt)
             })
             endTrackSelection()
-            mutableState.update { it.copy(playlist = null, pageWindow = emptyWindow(TransferCatalogKind.PLAYLISTS)) }
+            updateState { it.copy(playlist = null, pageWindow = emptyWindow(TransferCatalogKind.PLAYLISTS)) }
             if (state.value.allowed(TransferCapability.READ_LIBRARY)) performRead(TransferCatalogKind.PLAYLISTS, "", null, previous = false)
         } catch (error: Exception) {
             preserveAfterFailure {
@@ -852,7 +1004,7 @@ internal class CompanionViewModel(
         val draft = state.value.local?.playlist ?: throw TransferException(TransferIssue.NOT_FOUND)
         if (ready(TransferCapability.READ_LIBRARY) != draft.target) throw TransferException(TransferIssue.WRONG_TARGET)
         endTrackSelection()
-        mutableState.update { it.copy(screen = CompanionScreen.PLAYLIST, playlist = null) }
+        updateState { it.copy(screen = CompanionScreen.PLAYLIST, playlist = null) }
         performRead(TransferCatalogKind.PLAYLISTS, "", null, previous = false)
     }
 
@@ -862,14 +1014,13 @@ internal class CompanionViewModel(
         openDisplay(kind, row.entityId)
     }
 
-    fun loadDisplayTarget(kind: TransferDisplayKind, entityId: String) = launchWork { openDisplay(kind, entityId) }
 
     private suspend fun openDisplay(kind: TransferDisplayKind, entityId: String) {
         val target = ready(TransferCapability.WRITE_DISPLAY_METADATA)
         val context = transfer.readDisplay(kind, entityId)
         endTrackSelection()
         val sessionId = state.value.connection.sessionId ?: throw TransferException(TransferIssue.EXPIRED)
-        mutableState.update { it.copy(screen = CompanionScreen.DISPLAY, group = CompanionGroupSelection(target, context, sessionId), playlist = null,
+        updateState { it.copy(screen = CompanionScreen.DISPLAY, group = CompanionGroupSelection(target, context, sessionId), playlist = null,
             pageWindow = emptyWindow(membersKind(kind), parentId = entityId)) }
     }
 
@@ -878,14 +1029,14 @@ internal class CompanionViewModel(
         val kind = displayKind(cached.page.kind)
         val context = TransferDisplayState(kind, row.entityId, row.revision, cached.page.libraryRevision, row.title, row.trackCount)
         endTrackSelection()
-        mutableState.update { it.copy(screen = CompanionScreen.LIBRARY, group = CompanionGroupSelection(cached.target, context, cached.sessionId), playlist = null) }
+        updateState { it.copy(screen = CompanionScreen.LIBRARY, group = CompanionGroupSelection(cached.target, context, cached.sessionId), playlist = null) }
         performRead(membersKind(kind), "", row.entityId, previous = false)
     }
 
     fun showGroupMembers() = launchWork {
         val selected = state.value.group ?: throw TransferException(TransferIssue.NOT_FOUND)
         if (selected.target != ready(TransferCapability.READ_LIBRARY)) throw TransferException(TransferIssue.WRONG_TARGET)
-        mutableState.update { it.copy(screen = CompanionScreen.DISPLAY) }
+        updateState { it.copy(screen = CompanionScreen.DISPLAY) }
         performRead(membersKind(selected.state.kind), "", selected.state.entityId, previous = false)
     }
 
@@ -894,7 +1045,7 @@ internal class CompanionViewModel(
         if (work != null) stop()
         endTrackSelection()
         val catalog = if (kind == TransferDisplayKind.ALBUM) TransferCatalogKind.ALBUMS else TransferCatalogKind.ARTISTS
-        mutableState.update { it.copy(screen = CompanionScreen.DISPLAY, group = null, pageWindow = emptyWindow(catalog)) }
+        updateState { it.copy(screen = CompanionScreen.DISPLAY, group = null, pageWindow = emptyWindow(catalog)) }
         if (state.value.available && state.value.allowed(TransferCapability.READ_LIBRARY)) refresh(catalog, "", null)
     }
 
@@ -904,16 +1055,18 @@ internal class CompanionViewModel(
         openDisplay(draft.kind, draft.entityId)
     }
 
-    fun renameDisplay(name: String) = launchWork { prepareDisplayDraft(TransferDisplayPatch.Rename(name)) }
 
-    private suspend fun prepareDisplayDraft(patch: TransferDisplayPatch, selectedFence: TransferLibraryRevision? = null) {
+    private suspend fun prepareDisplayDraft(patch: TransferDisplayPatch, selectedFence: TransferLibraryRevision? = null,
+        validate: () -> Unit = {}) {
+        validate()
         val draft = prepareCompanionDisplayDraft(state.value, patch, selectedFence)
         local(documents.update {
-            old -> if (old.display?.phase in setOf(CompanionEditPhase.SUBMITTING, CompanionEditPhase.UNCERTAIN)) throw TransferException(TransferIssue.BUSY)
+            old -> validate()
+            if (old.display?.phase in setOf(CompanionEditPhase.SUBMITTING, CompanionEditPhase.UNCERTAIN)) throw TransferException(TransferIssue.BUSY)
             old.copy(display = draft)
         })
         endTrackSelection()
-        mutableState.update { it.copy(screen = CompanionScreen.DISPLAY, pageWindow = emptyWindow(membersKind(draft.kind), parentId = draft.entityId)) }
+        updateState { it.copy(screen = CompanionScreen.DISPLAY, pageWindow = emptyWindow(membersKind(draft.kind), parentId = draft.entityId)) }
     }
 
     fun previewDisplay() = launchWork {
@@ -947,7 +1100,7 @@ internal class CompanionViewModel(
                 record -> if (record.display?.operationId != draft.operationId) throw TransferException(TransferIssue.CONFLICT)
                 record.copy(display = draft.withPhase(CompanionEditPhase.COMPLETED, receipt), lastReceipt = receipt)
             })
-            mutableState.update { it.copy(group = null) }
+            updateState { it.copy(group = null) }
             if (state.value.allowed(TransferCapability.READ_LIBRARY)) performRead(if (draft.kind == TransferDisplayKind.ALBUM) TransferCatalogKind.ALBUMS else TransferCatalogKind.ARTISTS, "", null, previous = false)
         } catch (error: Exception) {
             preserveAfterFailure {
@@ -984,7 +1137,7 @@ internal class CompanionViewModel(
         }
         catch (_: Exception) {
             documents.markRecoveryRequired()
-            mutableState.update {
+            updateState {
                 it.copy(issue = TransferIssue.RECOVERY_REQUIRED)
             }
         }
@@ -1001,11 +1154,11 @@ internal class CompanionViewModel(
         display = record.display?.let { if (it.phase == CompanionEditPhase.SUBMITTING) it.withPhase(CompanionEditPhase.UNCERTAIN) else it },
     )
 
-    private fun clearCatalog() { mutableState.update { it.copy(pageWindow = emptyWindow(TransferCatalogKind.TRACKS), playlist = null, group = null, selectedTracks = emptySet(), selectedTrackRevision = null, trackSelection = CompanionTrackSelection.NONE) } }
-    private fun local(record: CompanionLocalState) { mutableState.update { reconcileCompanionThemeEditor(it.copy(local = record)) } }
+    private fun clearCatalog() { updateState { it.copy(pageWindow = emptyWindow(TransferCatalogKind.TRACKS), playlist = null, group = null, selectedTracks = emptySet(), selectedTrackRevision = null, trackSelection = CompanionTrackSelection.NONE) } }
+    private fun local(record: CompanionLocalState) { updateState { reconcileCompanionThemeEditor(it.copy(local = record)) } }
     private fun show(error: Exception) {
         val issue = companionVisibleIssue(error)
-        mutableState.update { it.copy(issue = issue) }
+        updateState { it.copy(issue = issue) }
     }
 
     private fun launchWork(pickerOwner: PendingPicker? = null, clearIssue: Boolean = true, action: suspend () -> Unit) {
@@ -1016,7 +1169,7 @@ internal class CompanionViewModel(
             if (pickerOwner == null) show(TransferException(TransferIssue.BUSY))
             return
         }
-        mutableState.update { it.copy(busy = true, issue = if (clearIssue) null else it.issue) }
+        updateState { it.copy(busy = true, issue = if (clearIssue) null else it.issue) }
         val generation = viewGeneration
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try { action() }
