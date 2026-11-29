@@ -483,7 +483,7 @@ class CompanionSessionViewInteropTest {
     /** Observe the production lock and exact retained receipt; no state or Deferred is injected. */
     @Suppress("UNCHECKED_CAST")
     private fun viewRetirementSnapshot(server: LocalTransferServer): ViewRetirementSnapshot {
-        val lock = server.javaClass.getDeclaredField("lock").apply { isAccessible = true }.get(server)
+        val lock = checkNotNull(server.javaClass.getDeclaredField("lock").apply { isAccessible = true }.get(server))
         return synchronized(lock) {
             val current = checkNotNull(server.javaClass.getDeclaredField("resources").apply { isAccessible = true }.get(server))
             fun field(name: String): Any? = current.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(current)
