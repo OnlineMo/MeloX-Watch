@@ -1,0 +1,13 @@
+# 双端编译失败依赖
+
+根据CI-01、09第8节和完整双端Debug契约，保留同一次Gradle调用及两个原JUnit4 Test，在测试输入生产任务之间补充共享失败前驱。
+
+PR #56首轮source `2f7bec104f942eb833f6257982b8d1b5248ac651` / run46254528564/1 的Phone Kotlin编译在原日志1770行已失败，之后仍出现Watch编译和3338条成功测试结束事件，原package-test-debug进程在525.683917秒后自然exit1。延迟来自`--continue`继续执行独立Watch Test，不能表述为Phone编译开始得晚。完整原日志SHA256 `03bdc45d368217b9a6042c41ca775bfb5ab118c8ca86d69f81a9256c34dbd8bf`；既有失败原件保留。
+
+enforce.gradle在package-test-debug的原类型校验后，读取两个Test的testClassesDirs与classpath的buildDependencies，并在各自project的ProjectInternal.owner.fromMutableState(Function)内同步物化普通Task集合。去重后，两个原Test共同dependsOn所收集的生产任务。输入生产任务原本属于两端正常依赖图，没有新任务、独立编译调用或重复Test。所收集的编译/输入生产任务失败时，两Test均未执行；准备任务若只通过Test.dependsOn声明，不保证属于该跨端集合。
+
+两个Test彼此没有执行依赖。生产任务成功后，纯测试断言失败仍通过原--continue收集另一端结果，最后失败并停止lint/build/seal/签名。完整class扫描、无过滤范围、当前run的原JUnit与TestResult、原期限、heap/C1准入、正常编译缓存、无秘密编译和新runner数据型签名全部保持。没有修改workflow/action、工具链、依赖锁或版本。
+
+首版静态提案遗漏全局projectsEvaluated中的project状态锁，独审明确阻断后修订；未应用被阻断版本。修订沿用锁定Gradle8.13的既有acquire-variants查询方式，独审收据SHA256 `708d0a8f308a6f9ba6e2ba5e6f5868aec563d5ced9783156656700d281d652a0`，实际后像SHA256 `3539fdd5ecf016669a59df048731fa2d543d68bb20d753f9618042e7f0494e30`。当前源码未见输入producer到Test的显式反向边。
+
+当前只完成独立静审、前后像和文本核对，没有执行本地Gradle、Kotlin/Java、Android测试或lint。下一次完整云验须核实际AGP8.11.1/Kotlin2.2.21任务图、两端原Test范围与结果、后续lint/build和签名隔离。插件更晚补充的producer、真实失败提前停止、资源准入分支及耗时变化仍未测；普通成功日志的先后关系不能单独证明失败行为或提速。
