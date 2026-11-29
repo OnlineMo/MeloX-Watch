@@ -212,7 +212,10 @@ class CompanionPickerHandoffTest {
         val fixture = fixture(icon = true)
         val first = fixture.model
         first.navigate(CompanionScreen.THEME)
-        val ticket = checkNotNull(first.requestIconPicker(CompanionIconRole.PAUSE, "Fixture license", "Fixture artwork only."))
+        val firstUi = CompanionThemeUiLease(first.state.value.themeUiGeneration)
+        assertTrue(first.activateThemeUi(firstUi))
+        val ticket = checkNotNull(first.requestIconPicker(CompanionIconRole.PAUSE, "Fixture license", "Fixture artwork only.",
+            checkNotNull(first.state.value.themeEditor), firstUi))
         first.background()
         val recreated = ViewModelProvider(fixture.models, viewModelFactory {
             initializer<CompanionViewModel> { error("A retained Activity owner must reuse its ViewModel") }
@@ -220,6 +223,8 @@ class CompanionPickerHandoffTest {
         assertSame(first, recreated)
         assertSame(ticket, recreated.pickerTicket(CompanionPickerKind.ICON))
         recreated.foreground()
+        val currentUi = CompanionThemeUiLease(recreated.state.value.themeUiGeneration)
+        assertTrue(recreated.activateThemeUi(currentUi))
         assertTrue(recreated.pickerReturned(ticket, fixture.uri))
         assertEquals(0, fixture.provider.opens.get())
         fixture.factory.release()

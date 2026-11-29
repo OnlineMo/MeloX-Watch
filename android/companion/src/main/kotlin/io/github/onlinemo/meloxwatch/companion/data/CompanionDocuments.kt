@@ -392,6 +392,12 @@ class CompanionDocuments(
         store.update { it }
     }
 
+    /** 通过同一有界 worker 读取存储所有者的当前记录，不安装新记录。 */
+    suspend fun read(): CompanionLocalState = onWorker { operation ->
+        operation.check()
+        store.read()
+    }
+
     suspend fun update(change: (CompanionLocalState) -> CompanionLocalState): CompanionLocalState = onWorker { operation ->
         operation.check()
         store.update(change)

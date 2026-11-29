@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -38,9 +39,10 @@ internal fun CompanionUi(
     state: CompanionUiState, model: CompanionViewModel,
     licenseState: CompanionLicensesState, licenses: CompanionLicensesViewModel,
     onExit: () -> Unit, selectAudio: () -> Unit,
-    selectIcon: (CompanionIconRole, String, String) -> Unit,
+    selectIcon: (CompanionIconRole, String, String, CompanionThemeEditor, CompanionThemeUiLease) -> Unit,
     onBluetoothLyrics: () -> Unit = {},
 ) {
+    val themeUi = rememberCompanionThemeUiLease(state, model)
     DisposableEffect(state.screen, licenses) {
         if (state.screen == CompanionScreen.LICENSES) licenses.show() else licenses.hide()
         onDispose { licenses.hide() }
@@ -106,11 +108,24 @@ internal fun CompanionUi(
                 CompanionScreen.LIBRARY -> libraryItems(state, model)
                 CompanionScreen.PLAYLIST -> playlistItems(state, model)
                 CompanionScreen.DISPLAY -> displayItems(state, model)
-                CompanionScreen.THEME -> themeItems(state, model, selectIcon)
+                CompanionScreen.THEME -> themeItems(state, model, checkNotNull(themeUi), selectIcon)
                 CompanionScreen.LICENSES -> companionLicenseItems(licenseState, licenses)
             }
         }
     }
+}
+
+/** 列表项回收保留输入；页面销毁使其回调失效并停止活动任务。 */
+@Composable
+internal fun rememberCompanionThemeUiLease(state: CompanionUiState, model: CompanionViewModel): CompanionThemeUiLease? {
+    val ui = remember(model, state.screen, state.themeUiGeneration) {
+        if (state.screen == CompanionScreen.THEME) CompanionThemeUiLease(state.themeUiGeneration) else null
+    }
+    DisposableEffect(model, ui) {
+        ui?.let(model::activateThemeUi)
+        onDispose { ui?.let(model::disposeThemeUi) }
+    }
+    return ui
 }
 
 @Composable

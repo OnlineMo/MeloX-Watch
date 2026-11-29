@@ -54,8 +54,8 @@ class CompanionActivity : ComponentActivity() {
                 }
             }, onBluetoothLyrics = {
                 startActivity(Intent(this, BluetoothLyricsReceiverActivity::class.java))
-            }, selectIcon = { role, licenseName, licenseText ->
-                model.requestIconPicker(role, licenseName, licenseText)?.let { ticket ->
+            }, selectIcon = { role, licenseName, licenseText, editor, ui ->
+                model.requestIconPicker(role, licenseName, licenseText, editor, ui)?.let { ticket ->
                     try { selectIcon.launch(arrayOf("image/*")) }
                     catch (_: ActivityNotFoundException) { model.pickerLaunchFailed(ticket) }
                     catch (_: SecurityException) { model.pickerLaunchFailed(ticket) }

@@ -142,11 +142,12 @@ internal fun probePageVisibleText(
     if (page == ProbePage.DSP && "dsp:settings" in keys && dspText != null) addAll(dspText.parts)
     if (page == ProbePage.PLAYBACK) {
         state.playback.title?.let(::add)
-        state.playback.artist?.let(::add)
-        entry.playingTrack?.let { track ->
-            add(track.title)
-            track.metadata.artist?.let(::add)
-        }
+        val track = entry.playingTrack
+        val artist = if (track != null) track.displayArtist else state.playback.artist
+        val album = if (track != null) track.displayAlbum else state.playback.album
+        artist?.takeIf(String::isNotBlank)?.let(::add)
+        album?.takeIf(String::isNotBlank)?.let(::add)
+        track?.let { add(it.title) }
         state.selectedAudio?.displayName?.let(::add)
     }
     if (page == ProbePage.QUEUE) queue.entries.forEach { row ->
@@ -211,8 +212,7 @@ internal fun probePageVisibleText(
             val gridKey = "pair:${tracks[index - index % 2].trackKey.trackId}"
             if ("track:${track.trackKey.providerId}:${track.trackKey.trackId}" in keys || gridKey in keys) {
                 add(track.title)
-                track.metadata.artist?.let(::add)
-                track.metadata.album?.let(::add)
+                track.displayArtist?.let(::add)
             }
         }
         library.groupPage?.groups.orEmpty().forEach { group ->
@@ -227,6 +227,8 @@ internal fun probePageVisibleText(
         library.detail?.let { track ->
             add(track.title)
             add(track.filename)
+            track.displayArtist?.let(::add)
+            track.displayAlbum?.let(::add)
             track.metadata.artist?.let(::add)
             addAll(track.metadata.artists)
             track.metadata.album?.let(::add)

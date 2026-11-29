@@ -5,6 +5,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import io.github.onlinemo.meloxwatch.MeloXApplication
+import io.github.onlinemo.meloxwatch.data.backup.BackupException
+import io.github.onlinemo.meloxwatch.data.backup.BackupIssue
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkRefreshController
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkRefreshPhase
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkRefreshRequest
@@ -56,6 +58,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class LibraryScreen { ALL, SEARCH, ALBUMS, ARTISTS, FOLDERS, RECENT, DETAIL, SOURCES, HISTORY, STATISTICS }
 
@@ -150,6 +153,8 @@ class LibraryViewModel internal constructor(
     private val leaseMutex = Mutex()
     private var pageJob: Job? = null
     private var observers: Job? = null
+    private var retiringObservers: Job? = null
+    private var initializationComplete = false
     private var sortJob: Job? = null
     private var artworkJob: Job? = null
     private var playJob: Job? = null
@@ -164,11 +169,26 @@ class LibraryViewModel internal constructor(
     fun onVisible() {
         if (visible) return
         visible = true
-        val visibilityToken = ++visibilityRevision
         refresh.onForeground()
+        startObservers(retryStorage = false)
+    }
+
+    private fun startObservers(retryStorage: Boolean) {
+        val previous = retiringObservers?.takeUnless { it.isCompleted } ?: observers
+        val visibilityToken = ++visibilityRevision
+        initializationComplete = false
+        mutableState.update { it.copy(loading = true, issue = null,
+            preferencesWritable = false, showingPreviousData = it.page != null) }
         observers = viewModelScope.launch {
             try {
-                app.requireBackupStorageReady()
+                // 停止的初始化仍可能持有物理读取或尚未退出的子观察者。
+                if (retryStorage) app.retryBackupStorageReady(previous)
+                else {
+                    val retired = withTimeoutOrNull(8_000L) { previous?.join(); true }
+                    if (retired != true) throw LibraryException(LibraryIssue.BUSY)
+                    app.requireBackupStorageReady()
+                }
+                if (retiringObservers === previous) retiringObservers = null
                 library.initialize()
                 val initial = app.preferences.state.first { it !is PreferencesState.Loading }
                 val initialPreferences = when (initial) {
@@ -177,6 +197,7 @@ class LibraryViewModel internal constructor(
                     PreferencesState.Loading -> null
                 }
                 if (!isVisible(visibilityToken)) return@launch
+                initializationComplete = true
                 mutableState.update { it.copy(preferences = initialPreferences ?: it.preferences,
                     preferencesWritable = initial is PreferencesState.Ready && initial.canWrite) }
                 launch {
@@ -239,7 +260,11 @@ class LibraryViewModel internal constructor(
         visible = false
         visibilityRevision += 1L
         generation += 1L
-        observers?.cancel(); observers = null
+        val stoppingObservers = observers
+        stoppingObservers?.cancel()
+        // 取消新的等待者不能替换仍持有物理读取的原初始化任务。
+        if (retiringObservers?.isCompleted != false) retiringObservers = stoppingObservers
+        observers = null
         pageJob?.cancel(); pageJob = null
         leaseJob?.cancel()
         view = null
@@ -399,7 +424,15 @@ class LibraryViewModel internal constructor(
         return false
     }
 
-    fun reload() = openView(anchor = mutableState.value.page?.tracks?.firstOrNull()?.trackKey)
+    fun reload() {
+        if (!visible) return
+        if (!initializationComplete) {
+            if (observers?.isActive == true) return
+            startObservers(retryStorage = true)
+            return
+        }
+        openView(anchor = mutableState.value.page?.tracks?.firstOrNull()?.trackKey)
+    }
 
     @androidx.annotation.MainThread
     private fun selectScreen(change: (LibraryUiState) -> LibraryUiState) {
@@ -648,7 +681,7 @@ class LibraryViewModel internal constructor(
         cancelPlay()
         retireView()
         val token = generation
-        if (!visible) return
+        if (!visible || !initializationComplete) return
         val requested = mutableState.value
         if (requested.searchIdle) {
             mutableState.update { it.copy(loading = false, showingPreviousData = false) }
@@ -716,7 +749,17 @@ class LibraryViewModel internal constructor(
     }
 
     private fun fail(error: Exception) {
-        val issue = (error as? LibraryException)?.issue ?: LibraryIssue.STORAGE_UNAVAILABLE
+        val issue = when (error) {
+            is LibraryException -> error.issue
+            is BackupException -> when (error.issue) {
+                BackupIssue.BUSY -> LibraryIssue.BUSY
+                BackupIssue.STORAGE_FULL -> LibraryIssue.STORAGE_FULL
+                BackupIssue.RECOVERY_REQUIRED, BackupIssue.INTEGRITY_MISMATCH,
+                BackupIssue.PATH_ESCAPE, BackupIssue.PENDING_FILE_OPERATION -> LibraryIssue.RECOVERY_REQUIRED
+                else -> LibraryIssue.STORAGE_UNAVAILABLE
+            }
+            else -> LibraryIssue.STORAGE_UNAVAILABLE
+        }
         mutableState.update { it.copy(loading = false, issue = issue, showingPreviousData = it.page != null) }
     }
 

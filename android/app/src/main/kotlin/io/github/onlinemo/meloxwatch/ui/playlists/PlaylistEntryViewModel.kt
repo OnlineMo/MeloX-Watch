@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -146,7 +147,8 @@ class PlaylistEntryViewModel(
     private var playingEntryId: String? = null
     private var latestQueue: QueueSnapshot? = null
     private var playingResolution: Job? = null
-    private var resolvedPlaying: Triple<String, Long, String>? = null
+    private var resolvedPlaying: PlayingMetadataBinding? = null
+    private var playingLibraryRevision: PlaylistPreviewRevision? = null
     private var retiredPlayingView: LibraryViewToken? = null
     private val playingLeaseMutex = Mutex()
     private var documentJob: Job? = null
@@ -200,6 +202,7 @@ class PlaylistEntryViewModel(
                 }
             }
         }
+        if (surface == PlaylistEntrySurface.PLAYBACK) startPlayingLibraryObserver(generation)
         if (surface in setOf(PlaylistEntrySurface.PLAYLISTS, PlaylistEntrySurface.PLAYBACK)) {
             startQueueObserver(generation)
         }
@@ -238,6 +241,30 @@ class PlaylistEntryViewModel(
         }
     }
 
+    private fun startPlayingLibraryObserver(generation: Long) {
+        observer = scope.launch {
+            try {
+                // 显示别名不改变队列意图；仅可见播放页按库版本退休当前元数据。
+                library.observeOverview().map { PlaylistPreviewRevision(it.revision, it.rulesRevision) }
+                    .distinctUntilChanged().collect { revision ->
+                        if (!currentVisibility(generation) || surface != PlaylistEntrySurface.PLAYBACK) return@collect
+                        playingLibraryRevision = revision
+                        resolvedPlaying = null
+                        resolvePlayingFavorite()
+                    }
+            } catch (error: CancellationException) { throw error }
+            catch (error: Exception) {
+                if (currentVisibility(generation) && surface == PlaylistEntrySurface.PLAYBACK) {
+                    playingLibraryRevision = null
+                    playingResolution?.cancel()
+                    resolvedPlaying = null
+                    watchFavorite(null)
+                    mutableState.update { it.copy(playingTrack = null, favoriteIssue = entryIssue(error)) }
+                }
+            }
+        }
+    }
+
     fun onHidden() {
         visible = false
         visibleSurface.value = null
@@ -247,6 +274,7 @@ class PlaylistEntryViewModel(
         playingResolution?.cancel()
         latestQueue = null
         resolvedPlaying = null
+        playingLibraryRevision = null
         stopFavorite()
         closePicker()
         if (pendingAdd == null) addJob?.cancel()
@@ -330,6 +358,7 @@ class PlaylistEntryViewModel(
         if (surface == PlaylistEntrySurface.LIBRARY) watchFavorite(libraryFavorite)
         if (surface == PlaylistEntrySurface.PLAYBACK) {
             resolvedPlaying = null
+            if (observer?.isActive != true) startPlayingLibraryObserver(visibilityGeneration)
             resolvePlayingFavorite()
         }
     }
@@ -353,7 +382,8 @@ class PlaylistEntryViewModel(
             watchFavorite(null)
             return
         }
-        val binding = Triple(snapshot.generationId, snapshot.queueRevision, instance)
+        val libraryRevision = playingLibraryRevision ?: return
+        val binding = PlayingMetadataBinding(snapshot.generationId, snapshot.queueRevision, instance, libraryRevision)
         if (resolvedPlaying == binding && mutableState.value.favoriteReference != null) return
         mutableState.update { it.copy(playingTrack = null) }
         watchFavorite(null)
@@ -376,12 +406,14 @@ class PlaylistEntryViewModel(
                     if (key.providerId != TrackKey.LOCAL_PROVIDER) return@withLock
                     // The short DB acquisition must return its token before cancellation can discard ownership.
                     view = withContext(NonCancellable) { library.openView(LibraryQuery(includeHidden = true)) }
-                    val found = library.locate(checkNotNull(view), key)?.track ?: return@withLock
+                    val opened = checkNotNull(view)
+                    if (opened.revision != libraryRevision.catalogRevision || opened.rulesRevision != libraryRevision.rulesRevision) return@withLock
+                    val found = library.locate(opened, key)?.track ?: return@withLock
                     if (found.trackKey != key) throw PlaylistException(PlaylistIssue.SOURCE_CHANGED)
                     currentCoroutineContext().ensureActive()
                     if (currentVisibility(generation) && surface == PlaylistEntrySurface.PLAYBACK && playingEntryId == instance &&
                         latestQueue?.generationId == snapshot.generationId && latestQueue?.queueRevision == snapshot.queueRevision &&
-                        latestQueue?.currentEntryId == instance) {
+                        latestQueue?.currentEntryId == instance && playingLibraryRevision == libraryRevision) {
                         resolvedPlaying = binding
                         mutableState.update { it.copy(playingTrack = found) }
                         watchFavorite(found.playlistReference())
@@ -389,7 +421,8 @@ class PlaylistEntryViewModel(
                 } catch (error: CancellationException) { throw error }
                 catch (error: Exception) {
                     if (currentVisibility(generation) && surface == PlaylistEntrySurface.PLAYBACK && playingEntryId == instance &&
-                        latestQueue?.generationId == snapshot.generationId && latestQueue?.queueRevision == snapshot.queueRevision) {
+                        latestQueue?.generationId == snapshot.generationId && latestQueue?.queueRevision == snapshot.queueRevision &&
+                        latestQueue?.currentEntryId == instance && playingLibraryRevision == libraryRevision) {
                         watchFavorite(null)
                         mutableState.update { it.copy(playingTrack = null, favoriteIssue = entryIssue(error)) }
                     }
@@ -1054,6 +1087,13 @@ class PlaylistEntryViewModel(
             } == true
         }
     }
+
+    private data class PlayingMetadataBinding(
+        val generationId: String,
+        val queueRevision: Long,
+        val entryId: String,
+        val libraryRevision: PlaylistPreviewRevision,
+    )
 
     private data class DocumentFlight(val request: PlaylistDocumentRequest, val anchor: DocumentAnchor)
     private data class ChooserIntent(val anchor: ChooserAnchor, val screen: PlaylistPickerScreen, val search: String)
