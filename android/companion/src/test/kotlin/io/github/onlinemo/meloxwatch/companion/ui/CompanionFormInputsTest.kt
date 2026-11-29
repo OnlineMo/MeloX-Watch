@@ -394,7 +394,7 @@ class CompanionFormInputLifecycleTest {
         model.foreground()
         awaitUi { model.state.value.local != null && !model.state.value.busy }
         if (connected) {
-            model.editConnection { it.edited(address = "127.0.0.1", port = "443", label = "Fixture watch",
+            model.editConnection { it.edited(address = "127.0.0.1", port = "8443", label = "Fixture watch",
                 fingerprint = target.forLocalDisplay(), code = "12345678", requested = WireFactory.permissions) }
             model.pair()
             awaitUi { !model.state.value.busy && model.state.value.connection.phase == CompanionConnectionPhase.WAITING_FOR_WATCH }
