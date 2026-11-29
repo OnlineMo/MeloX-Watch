@@ -1,0 +1,586 @@
+package io.github.onlinemo.meloxwatch.ui
+
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Bundle
+import android.os.Looper
+import android.os.Process
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.SimpleBasePlayer
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionCommands
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import io.github.onlinemo.meloxwatch.MeloXApplication
+import io.github.onlinemo.meloxwatch.R
+import io.github.onlinemo.meloxwatch.data.ProbeFileIssue
+import io.github.onlinemo.meloxwatch.data.backup.BackupStartupState
+import io.github.onlinemo.meloxwatch.data.local.FixtureAudioProvider
+import io.github.onlinemo.meloxwatch.data.local.fixtureAudioProvider
+import io.github.onlinemo.meloxwatch.model.ScreenShape
+import io.github.onlinemo.meloxwatch.playback.PlaybackCommands
+import io.github.onlinemo.meloxwatch.ui.watch.WatchNowPlayingPage
+import io.github.onlinemo.meloxwatch.ui.watch.WatchText
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+import org.robolectric.annotation.SQLiteMode
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
+import org.robolectric.util.ReflectionHelpers
+
+/** Actual selection reads and Actions viewport; decoder facts and session replies are controlled boundaries. */
+@UnstableApi
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30], manifest = Config.NONE, application = MeloXApplication::class,
+    qualifiers = "en-rUS-w192dp-h192dp-round-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class WatchPickedAudioFlowTest {
+    @get:Rule val compose = createEmptyComposeRule()
+    private lateinit var app: MeloXApplication
+    private val store = ViewModelStore()
+    private lateinit var model: ProbeViewModel
+    private lateinit var player: ReplyPlayer
+    private lateinit var session: MediaSession
+    private lateinit var controller: MediaController
+    private var host: ActivityController<ComponentActivity>? = null
+    private var visible by mutableStateOf(true)
+    private var pending: PendingReply? = null
+    private var commandCount = 0
+    private val releases = mutableListOf<CountDownLatch>()
+
+    @Before fun createActualOwners() {
+        app = RuntimeEnvironment.getApplication() as MeloXApplication
+        Shadows.shadowOf(app).grantPermissions(app.packageName + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        await { app.backups.startup.value !is BackupStartupState.Loading }
+        assertTrue(app.backups.startup.value is BackupStartupState.Ready)
+        var connection: ListenableFuture<MediaController>? = null
+        compose.runOnUiThread {
+            model = ViewModelProvider(store, viewModelFactory {
+                initializer { ProbeViewModel(app, SavedStateHandle()) }
+            })[ProbeViewModel::class.java]
+            player = ReplyPlayer()
+            session = MediaSession.Builder(app, player).setCallback(object : MediaSession.Callback {
+                override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
+                    MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                        .setAvailableSessionCommands(SessionCommands.Builder().add(PlaybackCommands.replaceLocal).build())
+                        .setAvailablePlayerCommands(player.availableCommands).build()
+
+                override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
+                    customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
+                    check(customCommand == PlaybackCommands.replaceLocal && pending == null)
+                    commandCount++
+                    return SettableFuture.create<SessionResult>().also { pending = PendingReply(Bundle(args), it) }
+                }
+            }).build()
+            connection = MediaController.Builder(app, session.token).buildAsync()
+        }
+        await { checkNotNull(connection).isDone }
+        compose.runOnUiThread {
+            controller = checkNotNull(connection).get()
+            // Connect the actual VM to this explicit in-process session, avoiding a second Service owner.
+            ReflectionHelpers.setField(model, "controller", controller)
+            ReflectionHelpers.setField(model, "isForeground", true)
+            controller.addListener(ReflectionHelpers.getField<Player.Listener>(model, "playerListener"))
+            model.setWindowPresented(true)
+            model.setWindowFocused(true)
+            captureCurrent()
+            model.showPage(ProbePage.PLAYBACK_ACTIONS)
+            host = Robolectric.buildActivity(ComponentActivity::class.java).also { it.setup() }
+            checkNotNull(host).get().setContent {
+                val state by model.uiState.collectAsStateWithLifecycle()
+                val pages = rememberSaveableStateHolder()
+                ProbeTheme {
+                    pages.SaveableStateProvider(state.page.name) {
+                        if (state.page == ProbePage.PLAYBACK_ACTIONS) {
+                            PlaybackActionsPage(ScreenShape.ROUND, state, model, visible, { visible }, null,
+                                onBack = model::returnFromPage) {
+                                Column { repeat(24) { WatchText("Ordinary action $it") } }
+                            }
+                        } else if (state.page == ProbePage.PLAYBACK) {
+                            WatchNowPlayingPage(ScreenShape.ROUND,
+                                state.playback.title ?: app.getString(R.string.watch_choose_music), null,
+                                app.getString(R.string.watch_open_menu), model::openMenu,
+                                artwork = { size -> Box(Modifier.size(size)) },
+                                transport = { size, horizontal -> WatchTransport(state, model, size, horizontal) },
+                                visible = visible, scrollRequest = state.nowPlayingScrollRequest,
+                                isScrollRequestCurrent = model::isNowPlayingScrollRequestCurrent) {
+                                repeat(24) { WatchText("Ordinary hero action $it") }
+                            }
+                        } else WatchText(state.page.name)
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    @After fun closeActualOwners(): Unit = runBlocking {
+        releases.forEach(CountDownLatch::countDown)
+        compose.runOnUiThread {
+            host?.close()
+            host = null
+            store.clear()
+            controller.release()
+            session.release()
+            player.release()
+        }
+        await { !physicalReadOccupied() }
+        val closingScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val closing = closingScope.async { app.backups.closeForOwner(); app.fileOperations.closeForOwner() }
+            await { closing.isCompleted }
+            closing.await()
+        } finally {
+            closingScope.cancel()
+            ShadowMediaMetadataRetriever.reset()
+        }
+    }
+
+    @Test(timeout = 40_000L)
+    fun aSuccessfulSelectionIsVisibleBeforeRetainedActionsAndDoesNotChangeTheCurrentSession() {
+        for (existing in listOf(false, true)) {
+            compose.runOnIdle {
+                player.current(if (existing) "old-entry" else null, "Old current track", existing)
+                captureCurrent()
+            }
+            await { model.uiState.value.playback.mediaId == if (existing) "old-entry" else null }
+            val oldPlayback = model.uiState.value.playback
+            val oldCommands = commandCount
+            val oldGrants = app.contentResolver.persistedUriPermissions.toList()
+            browseOrdinaryActions()
+            val file = audio(if (existing) "picked-existing" else "picked-empty")
+            choose(file)
+            awaitSelection(file)
+            compose.onNodeWithText(file.name).assertIsDisplayed()
+            compose.onNodeWithText(PLAY_SELECTED).assertIsEnabled().performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Keep file read access").assertIsEnabled().performScrollTo().assertIsDisplayed()
+            compose.runOnIdle {
+                assertEquals(ProbePage.PLAYBACK_ACTIONS, model.uiState.value.page)
+                assertEquals(oldPlayback, model.uiState.value.playback)
+                assertEquals(oldCommands, commandCount)
+                assertEquals(0, player.playRequests)
+                assertEquals(oldGrants, app.contentResolver.persistedUriPermissions.toList())
+            }
+            browseOrdinaryActions()
+            compose.runOnIdle { model.persistSelectedAccess() }
+            await { !model.uiState.value.isReading }
+            compose.onNodeWithText(file.name).assertIsNotDisplayed()
+            compose.runOnIdle { visible = false; model.setWindowFocused(false) }
+            compose.waitForIdle()
+            compose.runOnIdle { visible = true; model.setWindowFocused(true); model.pickerCancelled() }
+            compose.waitForIdle()
+            compose.onNodeWithText(file.name).assertIsNotDisplayed()
+            assertEquals(ProbePage.PLAYBACK_ACTIONS, model.uiState.value.page)
+            compose.runOnIdle { model.showPage(ProbePage.HOME) }
+            compose.waitForIdle()
+            compose.runOnIdle { model.showPage(ProbePage.PLAYBACK_ACTIONS) }
+            compose.waitForIdle()
+            compose.onNodeWithText(file.name).assertIsNotDisplayed()
+        }
+    }
+
+    @Test(timeout = 40_000L)
+    fun onlyAnAcceptedExplicitSelectionCommandReturnsToTheHeroAndALaterRouteKeepsItsAuthority() {
+        for (existing in listOf(false, true)) {
+            compose.runOnIdle {
+                player.current(if (existing) "prior-acceptance" else null, "Prior current track", existing)
+                captureCurrent()
+                model.showPage(ProbePage.PLAYBACK_ACTIONS)
+            }
+            await { model.uiState.value.playback.mediaId == if (existing) "prior-acceptance" else null }
+            compose.runOnIdle { model.showPage(ProbePage.PLAYBACK) }
+            compose.waitForIdle()
+            browseHeroDetails()
+            compose.runOnIdle { model.showPage(ProbePage.PLAYBACK_ACTIONS) }
+            compose.waitForIdle()
+            compose.runOnIdle { model.showPage(ProbePage.PLAYBACK) }
+            compose.waitForIdle()
+            assertHeroKeepsDetails()
+            compose.runOnIdle { model.showPage(ProbePage.PLAYBACK_ACTIONS) }
+            val file = audio(if (existing) "picked-acceptance-existing" else "picked-acceptance-empty")
+            choose(file)
+            awaitSelection(file)
+            val oldPlayback = model.uiState.value.playback
+            clickPlaySelection()
+            await { pending != null }
+            assertEquals(ProbePage.PLAYBACK_ACTIONS, model.uiState.value.page)
+            assertEquals(oldPlayback, model.uiState.value.playback)
+            compose.runOnIdle { reply(accepted = false) }
+            await { !model.uiState.value.playbackCommandPending }
+            assertEquals(ProbePage.PLAYBACK_ACTIONS, model.uiState.value.page)
+            assertNull(model.uiState.value.nowPlayingScrollRequest)
+            assertNotNull(model.uiState.value.queueIssue)
+            compose.runOnIdle { model.showPage(ProbePage.PLAYBACK) }
+            compose.waitForIdle()
+            assertHeroKeepsDetails()
+            compose.runOnIdle { model.showPage(ProbePage.PLAYBACK_ACTIONS) }
+            clickPlaySelection()
+            await { pending != null }
+            val expected = checkNotNull(model.uiState.value.selectedQueueEntry).queueEntryId
+            compose.runOnIdle { reply(accepted = true) }
+            await { model.uiState.value.page == ProbePage.PLAYBACK && model.uiState.value.playback.mediaId == expected }
+            assertTrue(model.uiState.value.playback.hasMedia)
+            assertNotNull(model.uiState.value.nowPlayingScrollRequest)
+            compose.waitForIdle()
+            heroTransport().assertIsDisplayed().assertIsEnabled()
+            compose.runOnIdle { assertEquals(expected, controller.currentMediaItem?.mediaId) }
+            browseHeroDetails()
+            compose.runOnIdle { visible = false; model.setWindowFocused(false) }
+            compose.waitForIdle()
+            compose.runOnIdle { visible = true; model.setWindowFocused(true) }
+            compose.waitForIdle()
+            assertHeroKeepsDetails()
+            compose.runOnIdle { model.showPage(ProbePage.PLAYBACK_ACTIONS); model.persistSelectedAccess() }
+            await { !model.uiState.value.isReading }
+            compose.runOnIdle { model.pickerCancelled(); model.showPage(ProbePage.PLAYBACK) }
+            compose.waitForIdle()
+            assertHeroKeepsDetails()
+        }
+
+        val later = audio("picked-later-route")
+        compose.runOnIdle { model.showPage(ProbePage.PLAYBACK_ACTIONS) }
+        choose(later)
+        awaitSelection(later)
+        clickPlaySelection()
+        await { pending != null }
+        compose.runOnIdle { model.showPage(ProbePage.HOME); reply(accepted = true) }
+        await { !model.uiState.value.playbackCommandPending }
+        assertEquals(ProbePage.HOME, model.uiState.value.page)
+        assertNull(model.uiState.value.nowPlayingScrollRequest)
+        compose.runOnIdle { model.showPage(ProbePage.PLAYBACK) }
+        compose.waitForIdle()
+        assertHeroKeepsDetails()
+
+        val reentered = audio("picked-reentered-actions")
+        compose.runOnIdle { model.showPage(ProbePage.PLAYBACK_ACTIONS) }
+        choose(reentered)
+        awaitSelection(reentered)
+        clickPlaySelection()
+        await { pending != null }
+        browseOrdinaryActions()
+        compose.runOnIdle { model.showPage(ProbePage.HOME) }
+        compose.waitForIdle()
+        compose.runOnIdle { model.showPage(ProbePage.PLAYBACK_ACTIONS) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Ordinary action 0").assertIsDisplayed()
+        compose.runOnIdle { reply(accepted = true) }
+        await { !model.uiState.value.playbackCommandPending &&
+            model.uiState.value.playback.mediaId == model.uiState.value.selectedQueueEntry?.queueEntryId }
+        assertEquals(ProbePage.PLAYBACK_ACTIONS, model.uiState.value.page)
+        assertNull(model.uiState.value.nowPlayingScrollRequest)
+        compose.onNodeWithText("Ordinary action 0").assertIsDisplayed()
+        compose.onNodeWithText(reentered.name).assertIsNotDisplayed()
+        compose.runOnIdle {
+            assertEquals(model.uiState.value.selectedQueueEntry?.queueEntryId, controller.currentMediaItem?.mediaId)
+            assertTrue(controller.playWhenReady)
+        }
+
+        for (retirement in listOf("focus-loss", "focus-roundtrip", "runtime-roundtrip")) {
+            val retiredWindow = audio("picked-$retirement")
+            choose(retiredWindow)
+            awaitSelection(retiredWindow)
+            clickPlaySelection()
+            await { pending != null }
+            browseOrdinaryActions()
+            compose.runOnIdle {
+                if (retirement == "runtime-roundtrip") {
+                    model.setWindowPresented(false)
+                    model.setWindowPresented(true)
+                } else {
+                    model.setWindowFocused(false)
+                    if (retirement == "focus-roundtrip") model.setWindowFocused(true)
+                }
+                reply(accepted = true)
+            }
+            await { !model.uiState.value.playbackCommandPending &&
+                model.uiState.value.playback.mediaId == model.uiState.value.selectedQueueEntry?.queueEntryId }
+            compose.runOnIdle { model.setWindowFocused(true) }
+            compose.waitForIdle()
+            assertEquals(ProbePage.PLAYBACK_ACTIONS, model.uiState.value.page)
+            assertNull(model.uiState.value.nowPlayingScrollRequest)
+            compose.onNodeWithText("Ordinary action 0").assertIsDisplayed()
+            compose.onNodeWithText(retiredWindow.name).assertIsNotDisplayed()
+            compose.runOnIdle {
+                assertEquals(model.uiState.value.selectedQueueEntry?.queueEntryId, controller.currentMediaItem?.mediaId)
+                assertTrue(controller.playWhenReady)
+            }
+        }
+
+        for (retirement in listOf("focus", "runtime", "background")) {
+            compose.runOnIdle { model.showPage(ProbePage.PLAYBACK) }
+            compose.waitForIdle()
+            browseHeroDetails()
+            compose.runOnIdle { model.showPage(ProbePage.PLAYBACK_ACTIONS) }
+            val notYetPresented = audio("picked-unconsumed-$retirement")
+            choose(notYetPresented)
+            awaitSelection(notYetPresented)
+            clickPlaySelection()
+            await { pending != null }
+            // Delay only the page renderer; the original window remains valid until the retirement below.
+            compose.runOnIdle { visible = false }
+            compose.waitForIdle()
+            compose.runOnIdle { reply(accepted = true) }
+            await { model.uiState.value.page == ProbePage.PLAYBACK && !model.uiState.value.playbackCommandPending &&
+                model.uiState.value.playback.mediaId == model.uiState.value.selectedQueueEntry?.queueEntryId }
+            val unconsumed = checkNotNull(model.uiState.value.nowPlayingScrollRequest)
+            compose.runOnIdle {
+                assertTrue(model.isNowPlayingScrollRequestCurrent(unconsumed))
+                when (retirement) {
+                    "focus" -> model.setWindowFocused(false)
+                    "runtime" -> model.setWindowPresented(false)
+                    else -> model.onBackground()
+                }
+                assertNull(model.uiState.value.nowPlayingScrollRequest)
+                assertFalse(model.isNowPlayingScrollRequestCurrent(unconsumed))
+                if (retirement == "background") {
+                    assertFalse(ReflectionHelpers.getField<Boolean>(model, "windowPresented"))
+                    ReflectionHelpers.setField(model, "controller", controller)
+                    ReflectionHelpers.setField(model, "isForeground", true)
+                    model.setWindowPresented(true)
+                    captureCurrent()
+                } else if (retirement == "runtime") model.setWindowPresented(true)
+                else model.setWindowFocused(true)
+                visible = true
+            }
+            compose.waitForIdle()
+            assertEquals(ProbePage.PLAYBACK, model.uiState.value.page)
+            assertNull(model.uiState.value.nowPlayingScrollRequest)
+            assertHeroKeepsDetails()
+            compose.runOnIdle {
+                assertFalse(model.isNowPlayingScrollRequestCurrent(unconsumed))
+                assertEquals(model.uiState.value.selectedQueueEntry?.queueEntryId, controller.currentMediaItem?.mediaId)
+                assertTrue(controller.playWhenReady)
+            }
+        }
+    }
+
+    @Test(timeout = 40_000L)
+    fun failuresCancellationAndANewerReadRetireNavigationWithoutResettingOrdinaryActions() {
+        val first = audio("picked-kept")
+        choose(first)
+        awaitSelection(first)
+        browseOrdinaryActions()
+        compose.runOnIdle { model.pickerCancelled() }
+        compose.waitForIdle()
+        compose.onNodeWithText(first.name).assertIsNotDisplayed()
+        val denied = audio("picked-denied").also { it.provider.openDenied = true }
+        choose(denied)
+        await { !model.uiState.value.isReading && model.uiState.value.fileIssue == ProbeFileIssue.PERMISSION_DENIED }
+        assertEquals(ProbePage.PLAYBACK_ACTIONS, model.uiState.value.page)
+        assertEquals(first.uri, model.uiState.value.selectedAudio?.uri)
+        compose.onNodeWithText(first.name).assertIsNotDisplayed()
+
+        compose.runOnIdle { model.playSelection() }
+        await { pending != null }
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1).also(releases::add)
+        val newer = audio("picked-newer").also { file ->
+            file.provider.beforeQuery = { entered.countDown(); check(release.await(8, TimeUnit.SECONDS)) }
+        }
+        choose(newer)
+        await { entered.count == 0L }
+        compose.runOnIdle { reply(accepted = true) }
+        await { !model.uiState.value.playbackCommandPending }
+        assertEquals(ProbePage.PLAYBACK_ACTIONS, model.uiState.value.page)
+        assertNull(model.uiState.value.nowPlayingScrollRequest)
+        assertTrue(model.uiState.value.isReading)
+        release.countDown()
+        awaitSelection(newer)
+        compose.onNodeWithText(newer.name).assertIsDisplayed()
+
+        val finalEntered = CountDownLatch(1)
+        val finalRelease = CountDownLatch(1).also(releases::add)
+        val retired = audio("picked-retired").also { file ->
+            file.provider.beforeQuery = { finalEntered.countDown(); check(finalRelease.await(8, TimeUnit.SECONDS)) }
+        }
+        choose(retired)
+        await { finalEntered.count == 0L }
+        compose.runOnIdle { model.showPage(ProbePage.HOME) }
+        finalRelease.countDown()
+        await { !physicalReadOccupied() }
+        assertEquals(ProbePage.HOME, model.uiState.value.page)
+        assertEquals(newer.uri, model.uiState.value.selectedAudio?.uri)
+        assertNull(pending)
+        assertFalse(model.uiState.value.isReading)
+    }
+
+    private fun browseOrdinaryActions() {
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(if (model.uiState.value.selectedAudio == null) 3 else 4)
+        compose.waitForIdle()
+    }
+
+    private fun heroTransport() = compose.onNodeWithContentDescription(app.getString(
+        if (model.uiState.value.playback.isPlaying) R.string.probe_pause else R.string.probe_play))
+
+    private fun browseHeroDetails() {
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+        compose.waitForIdle()
+        assertHeroKeepsDetails()
+    }
+
+    private fun assertHeroKeepsDetails() {
+        compose.onNodeWithText("Ordinary hero action 0").assertIsDisplayed()
+        heroTransport().assertIsNotDisplayed()
+    }
+
+    private fun choose(file: Audio) = compose.runOnIdle { model.selectDocument(file.uri, READ) }
+
+    private fun awaitSelection(file: Audio) {
+        await { !model.uiState.value.isReading && model.uiState.value.selectedAudio?.uri == file.uri }
+        compose.waitForIdle()
+    }
+
+    private fun clickPlaySelection() {
+        compose.onNodeWithText(PLAY_SELECTED).performScrollTo().assertIsEnabled().performClick()
+    }
+
+    private fun reply(accepted: Boolean) {
+        val request = checkNotNull(pending)
+        val command = PlaybackCommands.readLocal(request.args)
+        val entry = runBlocking { command.source.read(0L, 1).entries.single() }
+        val extras = PlaybackCommands.operationReceiptArguments(command.request.operationId)
+        if (accepted) player.current(entry.queueEntryId, checkNotNull(entry.displayName), true)
+        else extras.putString(PlaybackCommands.FAILURE, "SOURCE_UNAVAILABLE")
+        pending = null
+        request.result.set(SessionResult(if (accepted) SessionResult.RESULT_SUCCESS else SessionError.ERROR_BAD_VALUE, extras))
+    }
+
+    private fun audio(name: String): Audio {
+        val file = File(app.cacheDir, "$name.mp3").apply { writeBytes(ByteArray(64) { 3 }) }
+        val uri = Uri.parse("content://picked-flow.$name/audio")
+        val provider = fixtureAudioProvider(checkNotNull(uri.authority), file)
+        app.grantUriPermission(app.packageName, uri, READ)
+        assertEquals(PackageManager.PERMISSION_GRANTED, app.checkUriPermission(uri, Process.myPid(), Process.myUid(), READ))
+        ShadowMediaMetadataRetriever.addMetadata(uri.toString(), MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO, "yes")
+        ShadowMediaMetadataRetriever.addMetadata(uri.toString(), MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO, "no")
+        ShadowMediaMetadataRetriever.addMetadata(uri.toString(), MediaMetadataRetriever.METADATA_KEY_DURATION, "60000")
+        return Audio(uri, file.name, provider)
+    }
+
+    private fun captureCurrent() {
+        ReflectionHelpers.callInstanceMethod<Void?>(model, "capturePlayback")
+    }
+
+    private fun physicalReadOccupied(): Boolean {
+        val files = ReflectionHelpers.getField<Any>(model, "files")
+        val channel = ReflectionHelpers.getField<Any>(files, "readChannel")
+        return ReflectionHelpers.getField<AtomicBoolean>(channel, "occupied").get()
+    }
+
+    private fun await(done: () -> Boolean) {
+        compose.waitUntil(10_000L) { Shadows.shadowOf(Looper.getMainLooper()).idle(); done() }
+    }
+
+    private data class Audio(val uri: Uri, val name: String, val provider: FixtureAudioProvider)
+    private data class PendingReply(val args: Bundle, val result: SettableFuture<SessionResult>)
+
+    private class ReplyPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
+        private var item: MediaItem? = null
+        private var playing = false
+        private var closed = false
+        var playRequests = 0
+            private set
+
+        override fun getState(): State {
+            val media = item
+            return State.Builder().setAvailableCommands(if (closed) Player.Commands.EMPTY else COMMANDS)
+                .setPlaylist(media?.let { listOf(MediaItemData.Builder(it.mediaId).setMediaItem(it).setDurationUs(60_000_000L).build()) }
+                    ?: emptyList())
+                .setCurrentMediaItemIndex(if (media == null) C.INDEX_UNSET else 0)
+                .setPlaybackState(if (media == null || closed) Player.STATE_IDLE else Player.STATE_READY)
+                .setPlayWhenReady(playing && !closed, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).build()
+        }
+
+        fun current(id: String?, title: String, play: Boolean) {
+            item = id?.let { MediaItem.Builder().setMediaId(it).setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build() }
+            playing = play
+            invalidateState()
+        }
+
+        override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+            playRequests++
+            playing = playWhenReady
+            return Futures.immediateFuture(Unit)
+        }
+
+        override fun handleRelease(): ListenableFuture<*> {
+            closed = true
+            playing = false
+            return Futures.immediateFuture(Unit)
+        }
+
+        companion object {
+            private val COMMANDS = Player.Commands.Builder().addAll(Player.COMMAND_PLAY_PAUSE,
+                Player.COMMAND_GET_CURRENT_MEDIA_ITEM, Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_METADATA).build()
+        }
+    }
+
+    companion object {
+        private const val READ = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        private const val PLAY_SELECTED = "Replace queue with this file and play"
+    }
+}

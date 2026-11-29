@@ -1,10 +1,12 @@
 """只把 Actions 产物当有界数据读取，不执行压缩包内程序。"""
 import hashlib
+import http.client
 import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 import stat
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -14,6 +16,16 @@ from ci_common import OWNER, OWNER_ID, REPOSITORY, require, sha256
 
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 MAX_EXPANDED_BYTES = 768 * 1024 * 1024
+DOWNLOAD_ATTEMPTS = 3
+DOWNLOAD_BUDGET_SECONDS = 180
+DOWNLOAD_TIMEOUT_SECONDS = 60
+DOWNLOAD_RETRY_DELAYS = (1, 2)
+
+
+def download_timeout(deadline):
+    remaining = deadline - time.monotonic()
+    require(remaining > 0, 'Artifact download exceeded retry budget')
+    return min(DOWNLOAD_TIMEOUT_SECONDS, remaining)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -85,19 +97,45 @@ class GitHub:
         request = urllib.request.Request('https://api.github.com' + path,
             headers={'Authorization': 'Bearer ' + self.token, 'Accept': accept,
                      'X-GitHub-Api-Version': '2022-11-28'})
+        deadline = time.monotonic() + DOWNLOAD_BUDGET_SECONDS
+        for attempt in range(DOWNLOAD_ATTEMPTS):
+            try:
+                data = self._download_once(request, deadline)
+                download_timeout(deadline)
+                require(len(data) <= MAX_ARCHIVE_BYTES, 'Artifact archive exceeds size limit')
+                return data
+            except urllib.error.HTTPError as error:
+                retry = error.code in (502, 503, 504)
+                message = f'Artifact download failed: HTTP {error.code}'
+                error.close()
+            except urllib.error.URLError as error:
+                retry = isinstance(error.reason, (TimeoutError, ConnectionError))
+                message = 'Artifact download failed: transport error'
+            except (TimeoutError, ConnectionError, http.client.IncompleteRead):
+                retry = True
+                message = 'Artifact download failed: interrupted transport'
+            if not retry or attempt + 1 == DOWNLOAD_ATTEMPTS:
+                raise ValueError(message) from None
+            delay = DOWNLOAD_RETRY_DELAYS[attempt]
+            require(time.monotonic() + delay < deadline, 'Artifact download exceeded retry budget')
+            # 重试固定 API 以更新临时 URL；失败的部分字节和授权头不会复用到跨主机请求。
+            print(f'Artifact GET retry {attempt + 2}/{DOWNLOAD_ATTEMPTS}', flush=True)
+            time.sleep(delay)
+
+    def _download_once(self, request, deadline):
         try:
-            with urllib.request.build_opener(NoRedirect).open(request, timeout=60) as response:
+            with urllib.request.build_opener(NoRedirect).open(request, timeout=download_timeout(deadline)) as response:
                 data = response.read(MAX_ARCHIVE_BYTES + 1)
         except urllib.error.HTTPError as error:
             if error.code != 302:
-                raise ValueError(f'Artifact download failed: HTTP {error.code}') from None
+                raise
             location = error.headers.get('Location', '')
+            error.close()
             if urllib.parse.urlsplit(location).scheme != 'https':
                 raise ValueError('Artifact redirect must use HTTPS') from None
             # 跨主机的临时下载地址不携带 GitHub Authorization。
-            with urllib.request.urlopen(location, timeout=60) as response:
+            with urllib.request.urlopen(location, timeout=download_timeout(deadline)) as response:
                 data = response.read(MAX_ARCHIVE_BYTES + 1)
-        require(len(data) <= MAX_ARCHIVE_BYTES, 'Artifact archive exceeds size limit')
         return data
 
 

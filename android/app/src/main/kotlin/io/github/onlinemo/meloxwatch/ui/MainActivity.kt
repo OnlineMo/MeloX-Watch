@@ -352,7 +352,11 @@ class MainActivity : ComponentActivity() {
             }
         })[PlaylistEntryViewModel::class.java]
         var exactCallbacks: ProbeActivityUiCallbacks? = null
-        val exactWindow = WatchWindowRuntime(this) {
+        val exactWindow = WatchWindowRuntime(this) { visibility ->
+            if (uiPresentationBinding?.isCurrent == true) {
+                probeViewModel.setWindowFocused(visibility.focused)
+                probeViewModel.setWindowPresented(visibility.visible)
+            }
             exactCallbacks?.onWindowVisibilityChanged()
             transferViewModel.visibilityChanged()
             updateFeatureVisibility()
@@ -406,6 +410,10 @@ class MainActivity : ComponentActivity() {
         callbacks.noteActualRoute(probeViewModel.uiState.value)
         updateFeatureVisibility()
         exactRuntime.attachActivity(exactActivity)
+        // A fresh Activity retires its predecessor's window visit even when both snapshots are visible.
+        probeViewModel.setWindowPresented(false)
+        probeViewModel.setWindowFocused(exactWindow.visibility.value.focused)
+        probeViewModel.setWindowPresented(exactWindow.visibility.value.visible)
         if (savedInstanceState == null) acceptLaunchIntent(intent)
         setContent {
             DebugRoundMaskFrame(debugRoundMask.value) {
@@ -1045,6 +1053,13 @@ private fun ProbeApp(
                             item { ProbeLyricsPlayControls(play, lyricsEntryViewModel, cancel) }
                         }
                     })
+            } else if (page == ProbePage.PLAYBACK_ACTIONS) {
+                PlaybackActionsPage(screenShape, state, viewModel, visiblePage,
+                    visibleNow = { exactPage?.visibleNow == true }, physicalCircle = physicalCircle, onBack = back) {
+                    PlaybackActionMenu(state, viewModel, playlistEntry, playlistEntryViewModel,
+                        visiblePage, visibleNow = { exactPage?.visibleNow == true }, openDocument = openDocument,
+                        onAddPlaying = { playlistEntryViewModel.addPlaying(showAddTargets) }, onPlaylists = openPlaylists)
+                }
             } else if (page == ProbePage.PLAYBACK) {
                 PlaybackBackgroundSurface(playbackBackgroundViewModel, appearance.theme, appearance.background.effective,
                     appearance.customImageKey(useDraft = false), playlistEntry.playingTrack,
@@ -1112,11 +1127,7 @@ private fun ProbeApp(
                             ProbePage.MEDIA -> mediaContent(state, viewModel, openMedia, openSettings)
                             ProbePage.TREE -> treeContent(state, viewModel, openTree)
                             ProbePage.INPUT -> item { InputCheck() }
-                            ProbePage.PLAYBACK_ACTIONS -> item(key = "playback:actions") {
-                                PlaybackActionMenu(state, viewModel, playlistEntry, playlistEntryViewModel,
-                                    visiblePage, visibleNow = { exactPage?.visibleNow == true }, openDocument = openDocument,
-                                    onAddPlaying = { playlistEntryViewModel.addPlaying(showAddTargets) }, onPlaylists = openPlaylists)
-                            }
+                            ProbePage.PLAYBACK_ACTIONS -> Unit // The dedicated page presents a new selection before ordinary actions.
                             ProbePage.PLAYBACK_DETAILS -> item(key = "playback:details") {
                                 PlaybackDetails(state, playbackMetadataLabels(state, playlistEntry), playlistEntry.playingTrack,
                                     viewModel, visiblePage, visibleNow = { exactPage?.visibleNow == true })
@@ -1565,6 +1576,8 @@ private fun NowPlayingContent(
         },
         transport = { centerSize, horizontal -> WatchTransport(state, viewModel, centerSize, horizontal) },
         visible = visible,
+        scrollRequest = state.nowPlayingScrollRequest,
+        isScrollRequestCurrent = viewModel::isNowPlayingScrollRequestCurrent,
         onInputFocus = { within, direct -> viewModel.setPlaybackInputFocused(ProbePage.PLAYBACK, within, direct) },
         onListPriority = { viewModel.setPlaybackListPriority(ProbePage.PLAYBACK, it) },
         onRotaryPlayback = { event -> rotaryAxis(event)?.let {
@@ -1593,6 +1606,26 @@ private fun PlaybackStatus(state: ProbeUiState, viewModel: ProbeViewModel, visib
     if (state.playbackCommandPending) {
         BodyText(stringResource(R.string.playback_preparing_queue))
         ProbeButton(stringResource(R.string.playback_cancel_prepare)) { if (visibleNow()) viewModel.pause() }
+    }
+}
+
+/** A new picked instance opens its review first; revisiting ordinary actions keeps their scroll. */
+@Composable
+internal fun PlaybackActionsPage(screenShape: ScreenShape, state: ProbeUiState, viewModel: ProbeViewModel,
+    visible: Boolean, visibleNow: () -> Boolean, physicalCircle: BackgroundRoundClip?, onBack: () -> Unit,
+    actions: @Composable () -> Unit) {
+    val reviewId = state.selectedQueueEntry?.queueEntryId.takeIf { state.selectedAudio != null }
+    ProbePageContent(screenShape, reviewId?.let { "selected-audio:$it" to 0L }, visible,
+        ownerKey = ProbePage.PLAYBACK_ACTIONS, physicalCircle = physicalCircle) {
+        if (state.selectedAudio != null) item(key = "playback:selected-audio") {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SelectedDocumentActions(state, viewModel, visible, visibleNow)
+            }
+        }
+        item { PageTitle(stringResource(R.string.watch_playback_actions)) }
+        item { ProbeButton(stringResource(R.string.probe_back), onClick = onBack) }
+        item { OperationStatus(state, onCancel = viewModel::cancelFileRead, onRetryQueue = viewModel::retryQueueRestore) }
+        item(key = "playback:actions") { actions() }
     }
 }
 
@@ -1625,7 +1658,9 @@ private fun PlaybackActionMenu(state: ProbeUiState, viewModel: ProbeViewModel,
             PlaylistTrackControls(entry, entryModel,
                 onAdd = onAddPlaying, onPlaylists = onPlaylists, canAdd = visible, isPresented = visibleNow)
         }
-        SelectedDocumentActions(state, viewModel, visible, visibleNow, openDocument)
+        ProbeButton(stringResource(R.string.probe_choose_another), enabled = visible && !state.isReading) {
+            if (visibleNow()) openDocument()
+        }
         ProbeButton(stringResource(R.string.watch_playback_details), enabled = visible) { navigate(ProbePage.PLAYBACK_DETAILS) }
         ProbeButton(stringResource(R.string.playback_settings), enabled = visible) { navigate(ProbePage.SETTINGS) }
     }
@@ -1634,22 +1669,21 @@ private fun PlaybackActionMenu(state: ProbeUiState, viewModel: ProbeViewModel,
 /** 另选文档保留独立对象及明确播放动作，不把其元数据当作当前会话。 */
 @Composable
 private fun SelectedDocumentActions(state: ProbeUiState, viewModel: ProbeViewModel, visible: Boolean,
-    visibleNow: () -> Boolean, openDocument: () -> Unit) {
+    visibleNow: () -> Boolean) {
     val selected = state.selectedAudio
-    if (selected != null && state.selectedQueueEntry?.queueEntryId != state.playback.mediaId) {
+    if (selected != null) {
         BodyText(stringResource(R.string.probe_selected_audio))
         BodyText(selected.displayName.ifBlank { stringResource(R.string.probe_unnamed_audio) }, isPrimary = true)
-        ProbeButton(stringResource(R.string.playback_replace_with_selection), visible && state.playback.isConnected &&
-            !state.isReading && !state.playbackCommandPending) { if (visibleNow()) viewModel.playSelection() }
+        if (state.selectedQueueEntry?.queueEntryId != state.playback.mediaId) {
+            ProbeButton(stringResource(R.string.playback_replace_with_selection), visible && state.playback.isConnected &&
+                !state.isReading && !state.playbackCommandPending) { if (visibleNow()) viewModel.playSelection() }
+        }
     }
     if (selected != null && selected.access != ProbeAccess.MEDIA_PERMISSION && selected.access != ProbeAccess.PERSISTED) {
         BodyText(stringResource(accessText(selected.access)))
         ProbeButton(stringResource(R.string.probe_keep_access), visible && !state.isReading) {
             if (visibleNow()) viewModel.persistSelectedAccess()
         }
-    }
-    ProbeButton(stringResource(R.string.probe_choose_another), enabled = visible && !state.isReading) {
-        if (visibleNow()) openDocument()
     }
 }
 
@@ -1694,7 +1728,7 @@ private fun NowPlayingArtwork(track: LibraryTrack?, path: ArtworkReadPath, artwo
 }
 
 @Composable
-private fun WatchTransport(state: ProbeUiState, viewModel: ProbeViewModel,
+internal fun WatchTransport(state: ProbeUiState, viewModel: ProbeViewModel,
     centerSize: androidx.compose.ui.unit.Dp, horizontal: Boolean) {
     val playback = state.playback
     val previousLabel = stringResource(R.string.playback_previous)
