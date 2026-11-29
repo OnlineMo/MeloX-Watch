@@ -60,6 +60,7 @@ class LibraryCursorCandidateTest {
                     assertEquals(30L, all.single { it.track.displayTitle == "M" }.effectivePlayCount)
                     // 同一冻结视图反复核对相同边界；原窗口 SQL 与实际仓库路径仍逐项执行。
                     val originalExistence = OriginalExistenceOracle(view)
+                    originalExistence.prepareWindows(all)
                     assertWindow(view, null, originalExistence = originalExistence)
                     for (row in all) {
                         val cursor = row.cursor(view)
@@ -243,40 +244,68 @@ class LibraryCursorCandidateTest {
 
     private suspend fun assertWindow(view: LibraryViewToken, cursor: LibraryCursor?,
         before: Boolean = false, limit: Int = 2, originalExistence: OriginalExistenceOracle? = null) {
-        val expected = fixture.library.transferTransaction(view) {
-            val original = fixture.library.dao.rows(LibrarySql.rows(view, cursor, limit, before))
-            val selected = fixture.library.readOrderedRowsUnlocked(view, cursor, limit, before)
-            assertEquals(original, selected)
-            if (cursor != null) {
-                val hasOriginal = originalExistence?.hasBeyond(cursor, before)
-                    ?: (fixture.library.dao.scalar(LibrarySql.hasBeyond(view, cursor, before)) != 0L)
-                assertEquals(hasOriginal, fixture.library.hasRowsBeyondUnlocked(view, cursor, before))
-                if (view.sort.field == LibrarySortField.ARTIST || view.sort.field == LibrarySortField.ALBUM) {
-                    assertNull(LibrarySql.rowsForTrackCursor(view, cursor, limit, before))
-                    assertNull(LibrarySql.hasBeyondForTrackCursor(view, cursor, before))
-                }
+        val expected = originalExistence?.window(cursor, before, limit)
+            ?: fixture.library.transferTransaction(view) {
+                referenceWindowUnlocked(view, cursor, before, limit)
             }
-            val ordered = if (before) original.asReversed() else original
-            val first = ordered.firstOrNull()?.cursor(view)
-            val last = ordered.lastOrNull()?.cursor(view)
-            val next = last?.takeIf {
-                originalExistence?.hasBeyond(it, before = false)
-                    ?: (fixture.library.dao.scalar(LibrarySql.hasBeyond(view, it, before = false)) != 0L)
-            }
-            val previous = first?.takeIf {
-                originalExistence?.hasBeyond(it, before = true)
-                    ?: (fixture.library.dao.scalar(LibrarySql.hasBeyond(view, it, before = true)) != 0L)
-            }
-            LibraryPage(view, ordered.map { it.model() }, next, previous)
-        }
         val actual = if (before) fixture.library.previousPage(view, checkNotNull(cursor), limit)
             else fixture.library.page(view, cursor, limit)
         assertEquals(expected, actual)
     }
 
-    /** 仅复用冻结夹具的原 EXISTS 结果；false 同样保留，实际候选/分页查询不缓存。 */
+    /** 原窗口、实际选窗及原 EXISTS 都在已核 writer 内执行，分页 owner 在事务外逐项核对。 */
+    private suspend fun referenceWindowUnlocked(view: LibraryViewToken, cursor: LibraryCursor?,
+        before: Boolean, limit: Int, originalExistence: OriginalExistenceOracle? = null): LibraryPage {
+        val original = fixture.library.dao.rows(LibrarySql.rows(view, cursor, limit, before))
+        val selected = fixture.library.readOrderedRowsUnlocked(view, cursor, limit, before)
+        assertEquals(original, selected)
+        if (cursor != null) {
+            val hasOriginal = originalExistence?.hasBeyond(cursor, before)
+                ?: (fixture.library.dao.scalar(LibrarySql.hasBeyond(view, cursor, before)) != 0L)
+            assertEquals(hasOriginal, fixture.library.hasRowsBeyondUnlocked(view, cursor, before))
+            if (view.sort.field == LibrarySortField.ARTIST || view.sort.field == LibrarySortField.ALBUM) {
+                assertNull(LibrarySql.rowsForTrackCursor(view, cursor, limit, before))
+                assertNull(LibrarySql.hasBeyondForTrackCursor(view, cursor, before))
+            }
+        }
+        val ordered = if (before) original.asReversed() else original
+        val first = ordered.firstOrNull()?.cursor(view)
+        val last = ordered.lastOrNull()?.cursor(view)
+        val next = last?.takeIf {
+            originalExistence?.hasBeyond(it, before = false)
+                ?: (fixture.library.dao.scalar(LibrarySql.hasBeyond(view, it, before = false)) != 0L)
+        }
+        val previous = first?.takeIf {
+            originalExistence?.hasBeyond(it, before = true)
+                ?: (fixture.library.dao.scalar(LibrarySql.hasBeyond(view, it, before = true)) != 0L)
+        }
+        return LibraryPage(view, ordered.map { it.model() }, next, previous)
+    }
+
+    /** 冻结视图只准备一次原对照；所有原 SQL、实际选窗和实际分页仍逐项执行。 */
     private inner class OriginalExistenceOracle(private val view: LibraryViewToken) {
         private val values = mutableMapOf<Pair<LibraryCursor, Boolean>, Boolean>()
+        private val windows = mutableMapOf<Triple<LibraryCursor?, Boolean, Int>, LibraryPage>()
+
+        suspend fun prepareWindows(rows: List<LibraryRowRecord>) {
+            // 这份夹具在 view 打开后不修改曲库；一次 writer 避免每个参考窗口重复续租和提交。
+            fixture.library.transferTransaction(view) {
+                prepareWindow(null, before = false)
+                for (row in rows) {
+                    val cursor = row.cursor(view)
+                    prepareWindow(cursor, before = false)
+                    prepareWindow(cursor, before = true)
+                }
+            }
+        }
+
+        private suspend fun prepareWindow(cursor: LibraryCursor?, before: Boolean) {
+            val limit = 2
+            windows[Triple(cursor, before, limit)] = referenceWindowUnlocked(view, cursor, before, limit, this)
+        }
+
+        fun window(cursor: LibraryCursor?, before: Boolean, limit: Int): LibraryPage =
+            checkNotNull(windows[Triple(cursor, before, limit)])
 
         suspend fun hasBeyond(cursor: LibraryCursor, before: Boolean): Boolean {
             val key = cursor to before
