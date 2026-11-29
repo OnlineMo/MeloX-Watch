@@ -6,6 +6,7 @@ import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.online.OnlineSearchHistoryIssue
 import io.github.onlinemo.meloxwatch.data.online.OnlineSearchHistoryScope
 import io.github.onlinemo.meloxwatch.ui.ProbePage
+import io.github.onlinemo.meloxwatch.ui.ProbePlaybackState
 import io.github.onlinemo.meloxwatch.ui.ProbeUiState
 import io.github.onlinemo.meloxwatch.ui.fonts.ThemeUiFontText
 import io.github.onlinemo.meloxwatch.ui.fonts.themeUiFontCoverage
@@ -258,6 +259,10 @@ class OnlineViewModelSearchHistoryTest {
         assertTrue(text(ProbePage.ONLINE, emptyList()).isEmpty())
         assertTrue(text(ProbePage.HOME, listOf("online:history:0")).isEmpty())
         val visible = text(ProbePage.ONLINE, listOf("online:search", "online:history:0"))
+        val playbackText = probePageVisibleText(ProbePage.PLAYBACK,
+            ProbeUiState(playback = ProbePlaybackState(artist = "Online 唱 fixture")), LibraryUiState(), QueueViewerState(),
+            PlaylistUiState(), PlaylistEntryUiState(), emptyList())
+        assertEquals(listOf("Online 唱 fixture"), playbackText)
         for (locale in listOf(Locale.US, Locale.SIMPLIFIED_CHINESE)) {
             val configuration = Configuration(fixture.context.resources.configuration).apply { setLocale(locale) }
             val resources = fixture.context.createConfigurationContext(configuration).resources
@@ -266,6 +271,10 @@ class OnlineViewModelSearchHistoryTest {
             assertTrue(coverage.original.contains("Visible 永 fixture"))
             assertTrue(coverage.original.contains("Draft 乐 fixture"))
             assertFalse(coverage.original.contains("Hidden 音 fixture"))
+            val playbackCoverage = themeUiFontCoverage(resources, ThemeUiFontText.capture(playbackText)) { true }
+            assertEquals(playbackCoverage.original, playbackCoverage.translation)
+            assertTrue(playbackCoverage.original.contains("Online 唱 fixture"))
+            assertTrue(playbackCoverage.original.contains(resources.getString(R.string.library_unknown_artist)))
             for (id in intArrayOf(R.string.online_search_clear_input, R.string.online_search_history,
                 R.string.online_search_history_empty, R.string.online_search_history_local, R.string.online_search_history_clear,
                 R.string.online_search_history_clear_damaged, R.string.online_search_history_retry,

@@ -198,7 +198,7 @@ class LibraryStartupRetryTest {
     }
 
     @Test(timeout = 30_000L)
-    fun passiveRetryTimeoutReportsBusyWithoutChangingTheFirstFailureOrPhysicalOwner() = runBlocking {
+    fun passiveRetryTimeoutReportsBusyWithoutChangingTheFirstFailureOrPhysicalOwner(): Unit = runBlocking {
         failFirstStartup()
         val counted = CountedLibrary(application.library)
         val model = model(counted)

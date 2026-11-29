@@ -1530,7 +1530,7 @@ private fun NowPlayingContent(
     val rotaryAxis = rememberRotaryAxisSteps()
     val track = entry.playingTrack
     val title = playback.title?.takeIf(String::isNotBlank) ?: track?.title ?: stringResource(R.string.probe_unnamed_audio)
-    val artist = track?.metadata?.artist?.takeIf(String::isNotBlank) ?: playback.artist?.takeIf(String::isNotBlank)
+    val artist = (if (track != null) track.displayArtist else playback.artist)?.takeIf(String::isNotBlank)
         ?: stringResource(R.string.library_unknown_artist)
     val heroTitle = compactPlaybackTitle(title, LocalWatchAppearance.current.compactPlaybackTitle)
     WatchNowPlayingPage(screenShape, heroTitle, artist.takeIf { playback.hasMedia },

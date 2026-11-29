@@ -7,6 +7,15 @@ import io.github.onlinemo.meloxwatch.data.library.LibraryQuery
 import io.github.onlinemo.meloxwatch.data.library.LibrarySort
 import io.github.onlinemo.meloxwatch.data.library.LibrarySortField
 import io.github.onlinemo.meloxwatch.data.library.LocalAudioMetadata
+import io.github.onlinemo.meloxwatch.ui.ProbePage
+import io.github.onlinemo.meloxwatch.ui.ProbePlaybackState
+import io.github.onlinemo.meloxwatch.ui.ProbeUiState
+import io.github.onlinemo.meloxwatch.ui.library.LibraryScreen
+import io.github.onlinemo.meloxwatch.ui.library.LibraryUiState
+import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryUiState
+import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistUiState
+import io.github.onlinemo.meloxwatch.ui.probePageVisibleText
+import io.github.onlinemo.meloxwatch.ui.queue.QueueViewerState
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
@@ -84,7 +93,23 @@ class RoomCompanionDisplayTest {
         fixture.library.closeView(oldView.viewId)
         val alpha = fixture.group(TransferDisplayKind.ARTIST, "Alpha")
         fixture.apply(fixture.preview(fixture.state(TransferDisplayKind.ARTIST, alpha.entityId), TransferDisplayPatch.Rename("Zulu")))
-        assertEquals("Zulu", fixture.tracks().single { it.title == "Before" }.displayArtist)
+        val renamedView = fixture.library.openView()
+        val renamedPage = fixture.library.page(renamedView)
+        fixture.library.closeView(renamedView.viewId)
+        val renamedArtist = renamedPage.tracks.single { it.title == "Before" }
+        assertEquals("Zulu", renamedArtist.displayArtist)
+        val renamedText = probePageVisibleText(ProbePage.PLAYBACK,
+            ProbeUiState(playback = ProbePlaybackState(artist = original.artist)), LibraryUiState(), QueueViewerState(),
+            PlaylistUiState(), PlaylistEntryUiState(playingTrack = renamedArtist), emptyList())
+        assertEquals(setOf("Before", "Zulu"), renamedText.toSet())
+        val libraryText = probePageVisibleText(ProbePage.LIBRARY, ProbeUiState(), LibraryUiState(page = renamedPage),
+            QueueViewerState(), PlaylistUiState(), PlaylistEntryUiState(),
+            listOf("track:${renamedArtist.trackKey.providerId}:${renamedArtist.trackKey.trackId}"))
+        assertEquals(setOf("Before", "Zulu"), libraryText.toSet())
+        val detailText = probePageVisibleText(ProbePage.LIBRARY, ProbeUiState(),
+            LibraryUiState(screen = LibraryScreen.DETAIL, detail = renamedArtist), QueueViewerState(), PlaylistUiState(),
+            PlaylistEntryUiState(), emptyList())
+        assertTrue(detailText.containsAll(listOf("Zulu", "Favorite album", "Alpha", "Guest", "Same", "Credit A")))
         assertEquals(1L, fixture.group(TransferDisplayKind.ARTIST, "Guest").trackCount)
         fixture.append(source, listOf("a" to original.copy(title = "Rescanned")))
         val rescanned = fixture.tracks().single { it.title == "Rescanned" }
@@ -136,6 +161,11 @@ class RoomCompanionDisplayTest {
         fixture.append(source, listOf("multi" to LocalAudioMetadata(title = "Multi", artists = listOf("Alpha", "Beta")),
             "anchor" to LocalAudioMetadata(title = "Anchor", artist = "Gamma")))
         val multi = fixture.tracks().single { it.title == "Multi" }
+        assertNull(multi.metadata.artist)
+        val structuredText = probePageVisibleText(ProbePage.PLAYBACK,
+            ProbeUiState(playback = ProbePlaybackState(artist = "Session cached artist")), LibraryUiState(), QueueViewerState(),
+            PlaylistUiState(), PlaylistEntryUiState(playingTrack = multi), emptyList())
+        assertEquals(setOf("Multi", "Alpha"), structuredText.toSet())
         val gamma = fixture.group(TransferDisplayKind.ARTIST, "Gamma")
         fixture.apply(fixture.preview(fixture.state(TransferDisplayKind.ARTIST, gamma.entityId), TransferDisplayPatch.Add(listOf(multi.trackKey.trackId))))
         assertEquals(2L, fixture.state(TransferDisplayKind.ARTIST, gamma.entityId).trackCount)
@@ -148,6 +178,10 @@ class RoomCompanionDisplayTest {
         fixture.apply(fixture.preview(fixture.state(TransferDisplayKind.ARTIST, gamma.entityId), TransferDisplayPatch.Remove(listOf(multi.trackKey.trackId))))
         val current = fixture.tracks().single { it.trackKey == multi.trackKey }
         assertNull(current.displayArtist)
+        val removedText = probePageVisibleText(ProbePage.PLAYBACK,
+            ProbeUiState(playback = ProbePlaybackState(artist = "Session cached artist")), LibraryUiState(), QueueViewerState(),
+            PlaylistUiState(), PlaylistEntryUiState(playingTrack = current), emptyList())
+        assertEquals(listOf("Multi"), removedText)
         assertEquals(multi.metadata, current.metadata)
         assertEquals(1L, fixture.group(TransferDisplayKind.ARTIST, "Unknown artist").trackCount)
         assertEquals(1L, fixture.state(TransferDisplayKind.ARTIST, gamma.entityId).trackCount)
