@@ -123,7 +123,7 @@ class FixtureDeletionMediaProvider : ContentProvider() {
         val columns = projection ?: error("Explicit projection required")
         val cursor = MatrixCursor(columns)
         if (file(id).exists()) {
-            val values = mapOf(MediaStore.MediaColumns._ID to id, MediaStore.MediaColumns.DISPLAY_NAME to file(id).name,
+            val values = mapOf<String, Any>(MediaStore.MediaColumns._ID to id, MediaStore.MediaColumns.DISPLAY_NAME to file(id).name,
                 MediaStore.MediaColumns.MIME_TYPE to "audio/mpeg", MediaStore.MediaColumns.SIZE to file(id).length(),
                 MediaStore.MediaColumns.DATE_ADDED to generation, MediaStore.MediaColumns.GENERATION_ADDED to generation)
             cursor.addRow(columns.map { values[it] }.toTypedArray())
