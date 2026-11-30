@@ -8,8 +8,8 @@
     <string name="library_relink_same">Complete content match</string>
     <string name="library_relink_different">Different content</string>
     <string name="library_relink_unknown">Content match unknown</string>
-    <string name="library_relink_impact">Replace %1$d indexed locations; repair %2$d queue entries. Keep %3$d playlist, %4$d favorite and %5$d history references.</string>
-    <string name="library_relink_shared">The selected location also serves %1$d other tracks. Their identities and relationships stay intact.</string>
+    <string name="library_relink_impact">Indexed locations to replace: %1$d; queue entries to repair: %2$d. References to keep — playlists: %3$d; favorites: %4$d; history: %5$d.</string>
+    <string name="library_relink_shared">Other tracks using the selected location: %1$d. Their identities and relationships stay intact.</string>
     <string name="library_relink_pause">Allow playback to pause and close</string>
     <string name="library_relink_pause_checked">✓ Playback pause and close accepted</string>
     <string name="library_relink_content">Accept the different or unverified content</string>
@@ -18,7 +18,7 @@
     <string name="library_relink_completed">Location change saved</string>
     <string name="library_relink_history">Refresh saved location changes</string>
     <string name="library_relink_more_history">More saved changes</string>
-    <string name="library_relink_receipt">Library revision %1$d · %2$d queue entries</string>
+    <string name="library_relink_receipt">Library revision: %1$d · Queue entries: %2$d</string>
     <string name="library_relink_undo_title">Undo saved location change</string>
     <string name="library_relink_undo_scope">Restore the prior indexed locations and metadata. Playback pauses; original files and retained access are unchanged. A newer location change or changed source requires a fresh review.</string>
     <string name="library_relink_undo_confirm">Confirm undo</string>
