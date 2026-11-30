@@ -229,6 +229,9 @@ class CompanionSessionViewInteropTest {
             node.client.disconnect().await()
             await { node.server.activeConnectionCount() == 0 }
             assertEquals(1L, node.views())
+            val baselineCloses = node.backend.peerViewCloses.get()
+            val baselineBindings = node.backend.peerViewBindings.toList()
+            assertEquals(baselineCloses, baselineBindings.size)
             node.backend.peerViewCompletion.set(gate)
             node.server.revokeForLocalUi(node.phone.peerFingerprint)
             withTimeout(5_000L) { gate.entered.await() }
@@ -242,7 +245,7 @@ class CompanionSessionViewInteropTest {
             expectPendingWait { stopped.await() }
             assertEquals(TransferServerPhase.CLOSING, node.server.phase.value)
             assertSame(original, viewRetirementSnapshot(node.server).receipt)
-            assertEquals(1, node.backend.peerViewCloses.get())
+            assertEquals(baselineCloses + 1, node.backend.peerViewCloses.get())
             val waiting = async(start = CoroutineStart.UNDISPATCHED) { stopped.await() }
             assertFalse(waiting.isCompleted)
             waiting.cancel()
@@ -251,14 +254,14 @@ class CompanionSessionViewInteropTest {
             expectPendingWait { node.server.retryRetirement() }
             assertSame(stopped, node.server.stop())
             assertSame(original, viewRetirementSnapshot(node.server).receipt)
-            assertEquals(1, node.backend.peerViewCloses.get())
+            assertEquals(baselineCloses + 1, node.backend.peerViewCloses.get())
 
             gate.release.complete(Unit)
             withTimeout(5_000L) { original.await(); stopped.await() }
             assertEquals(0L, node.views())
             assertEquals(0, node.server.activeConnectionCount())
             assertEquals(TransferServerPhase.OFF, node.server.phase.value)
-            assertEquals(listOf(node.phone.peerFingerprint to node.handle.opening.sessionId), node.backend.peerViewBindings.toList())
+            assertEquals(baselineBindings + (node.phone.peerFingerprint to node.handle.opening.sessionId), node.backend.peerViewBindings.toList())
         } finally { gate.release.complete(Unit); closeAfterViewRecovery(node) }
     }
 
@@ -272,6 +275,9 @@ class CompanionSessionViewInteropTest {
             node.client.disconnect().await()
             await { node.server.activeConnectionCount() == 0 }
             assertEquals(1L, node.views())
+            val baselineCloses = node.backend.peerViewCloses.get()
+            val baselineBindings = node.backend.peerViewBindings.toList()
+            assertEquals(baselineCloses, baselineBindings.size)
             node.backend.peerViewCompletion.set(failedGate)
             node.server.revokeForLocalUi(node.phone.peerFingerprint)
             withTimeout(5_000L) { failedGate.entered.await() }
@@ -291,7 +297,7 @@ class CompanionSessionViewInteropTest {
             assertSame(original, viewRetirementSnapshot(node.server).receipt)
             assertNull(viewRetirementSnapshot(node.server).peer)
             assertEquals(node.phone.peerFingerprint, viewRetirementSnapshot(node.server).retainedPeer)
-            assertEquals(1, node.backend.peerViewCloses.get())
+            assertEquals(baselineCloses + 1, node.backend.peerViewCloses.get())
 
             node.backend.peerViewCompletion.set(retryGate)
             val recovery = async { node.server.retryRetirement() }
@@ -303,7 +309,7 @@ class CompanionSessionViewInteropTest {
             assertNull(viewRetirementSnapshot(node.server).peer)
             assertEquals(node.phone.peerFingerprint, viewRetirementSnapshot(node.server).retainedPeer)
             assertFalse(next.isCompleted || recovery.isCompleted || recoveredStop.isCompleted)
-            assertEquals(2, node.backend.peerViewCloses.get())
+            assertEquals(baselineCloses + 2, node.backend.peerViewCloses.get())
             assertEquals(0L, node.views())
             expectPendingWait { recoveredStop.await() }
             retryGate.release.complete(Unit)
@@ -311,7 +317,7 @@ class CompanionSessionViewInteropTest {
             assertEquals(TransferServerPhase.OFF, node.server.phase.value)
             assertEquals(0, node.server.activeConnectionCount())
             assertEquals(0L, node.views())
-            assertEquals(List(2) { node.phone.peerFingerprint to node.handle.opening.sessionId }, node.backend.peerViewBindings.toList())
+            assertEquals(baselineBindings + List(2) { node.phone.peerFingerprint to node.handle.opening.sessionId }, node.backend.peerViewBindings.toList())
             expectTransferIssue(TransferIssue.RECOVERY_REQUIRED) { original.await() }
             expectTransferIssue(TransferIssue.RECOVERY_REQUIRED) { failedStop.await() }
         } finally {
