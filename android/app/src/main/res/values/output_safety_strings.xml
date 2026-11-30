@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playback_output_headphones_removed">Headphones disconnected. Playback requires an explicit restart.</string>
+    <string name="playback_output_changed">Audio output changed. Review the output before restarting.</string>
+    <string name="playback_output_unavailable">Audio output could not be verified. Review the output before restarting.</string>
+    <string name="playback_output_observation_missing">Headphone removal monitoring is unavailable on this system. Immediate interruption cannot be guaranteed.</string>
+    <string name="playback_output_unverified">The active audio output has not been verified.</string>
+    <string name="playback_output_expected">The previous verified output is retained. The active route will be checked when playback resumes.</string>
+    <string name="playback_output_confirmation">The actual output is unknown while paused. Continuing may play through the watch speaker. Check the output and confirm.</string>
+    <string name="playback_output_confirm_play">Confirm output and play</string>
+</resources>

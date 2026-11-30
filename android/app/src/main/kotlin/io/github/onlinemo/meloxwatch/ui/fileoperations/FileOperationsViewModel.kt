@@ -82,7 +82,8 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
     private var visible = false
     private var visibleKeys: List<TrackKey> = emptyList()
 
-    fun setVisible(value: Boolean) {
+    fun setVisible(value: Boolean, preserveSystemConfirmation: Boolean = false) {
+        if (!value && !preserveSystemConfirmation) app.fileOperations.systemDeletion.retire()
         if (visible == value) return
         visible = value
         observers?.cancel()
@@ -98,7 +99,7 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
                 catch (failure: Exception) { publish(failure) }
             }
         } else {
-            cancel()
+            if (!preserveSystemConfirmation) cancel()
             val stoppingCommand = command
             val abandonedDraft = mutableState.value.draft
             mutableState.update { it.copy(editor = null, recovery = null, visibleSelected = emptySet()) }
@@ -294,7 +295,8 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
         mutableState.update { it.copy(recovery = null, progress = progress) }
         loadItems(draft.operationId)
     }
-    fun cancel() { if (command?.isCompleted == false) { mutableState.update { it.copy(stopping = true) }
+    fun cancel() { app.fileOperations.systemDeletion.retire()
+        if (command?.isCompleted == false) { mutableState.update { it.copy(stopping = true) }
             command?.cancel() } }
 
     private suspend fun loadItems(id: String, after: Long? = null) {

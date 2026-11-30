@@ -27,6 +27,12 @@ interface FileOperationPhysicalAdapter {
         throw FileOperationException(FileOperationIssue.UNSUPPORTED_FORMAT)
     fun apply(item: FileOperationItem, command: FileOperationCommand, sourceDeletionConfirmed: Boolean,
         cancellation: CancellationSignal, save: (FileOperationItem) -> Unit): FileOperationItem
+    fun validateSystemDeletion(item: FileOperationItem, cancellation: CancellationSignal): Unit =
+        throw FileOperationException(FileOperationIssue.INVALID_INPUT)
+    /** 系统返回是协调入口；只有原 API29 确认仍有效时才允许一次精确重试。 */
+    fun resolveSystemDeletion(item: FileOperationItem, allowAuthorizationRetry: Boolean, cancellation: CancellationSignal,
+        save: (FileOperationItem) -> Unit): FileOperationItem =
+        throw FileOperationException(FileOperationIssue.INVALID_INPUT)
     /** 先观察确切原件、暂存和发布对象，再选择恢复；此入口不重放删除。 */
     fun recover(item: FileOperationItem, command: FileOperationCommand, cancellation: CancellationSignal,
         save: (FileOperationItem) -> Unit): FileOperationItem

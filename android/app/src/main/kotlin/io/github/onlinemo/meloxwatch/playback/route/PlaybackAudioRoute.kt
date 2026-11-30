@@ -34,6 +34,10 @@ internal class PlaybackAudioRoute(
         var removalStarted = false
     }
 
+    private class ReadFailure(val lease: PlaybackEngineReleaseGuard.Lease, val sourceEpoch: Any, val ticket: TrackTicket)
+    private data class Publication(val state: PlaybackRouteSessionState, val listenerFailed: Boolean, val readFailed: Boolean,
+        val pendingReadFailure: ReadFailure?)
+
     private val lock = Any()
     private var sourceEpoch = Any()
     private var queryEpoch = Any()
@@ -45,12 +49,23 @@ internal class PlaybackAudioRoute(
     private var renderingActive = true
     private var closed = false
     private var listenerFailed = false
+    private var readFailed = false
+    private var pendingReadFailure: ReadFailure? = null
     private var routedDeviceId: Int? = null
     private var state = PlaybackRouteSessionState()
-    private var published = state
+    private var published = Publication(state, listenerFailed, readFailed, null)
     private var publishPending = false
 
     fun cachedState(): PlaybackRouteSessionState = synchronized(lock) { state }
+
+    /** 设备身份只供同一服务安全门解释，不加入会话或持久数据。 */
+    fun cachedDeviceId(): Int? = if (!leaseUsable()) null else synchronized(lock) {
+        routedDeviceId.takeIf { state.known && playbackActive && renderingActive && !closed }
+    }
+
+    fun safetyObservationFailed(): Boolean = !leaseUsable() || synchronized(lock) {
+        listenerFailed || readFailed || pendingReadFailureLocked() != null
+    }
 
     /** 主线程的暂停门禁独立于播放线程；迟到的 sink.play 不能重新打开它。 */
     fun setPlaybackActive(active: Boolean) {
@@ -87,6 +102,8 @@ internal class PlaybackAudioRoute(
             previous = observation
             observation = null
             pendingObservation = null
+            readFailed = false
+            pendingReadFailure = null
             retireConfidenceLocked()
             ticket = if (closed || listenerFailed) null else TrackTicket(this, lease, sourceEpoch)
             currentTicket = ticket
@@ -103,6 +120,8 @@ internal class PlaybackAudioRoute(
         val sourceToKeep: ActualRoutingSource?
         synchronized(lock) {
             sourceEpoch = Any()
+            readFailed = false
+            pendingReadFailure = null
             sourceToKeep = if (keepSource) observation?.source ?: pendingObservation?.source else null
             previous = observation
             observation = null
@@ -184,9 +203,11 @@ internal class PlaybackAudioRoute(
             publish()
             return PlaybackRouteSessionState()
         }
+        var queryFailed = false
         val device = try {
             current.source.playingDeviceId()?.takeIf { it > 0 }
         } catch (_: RuntimeException) {
+            queryFailed = true
             null
         }
         if (!leaseUsable()) {
@@ -198,9 +219,12 @@ internal class PlaybackAudioRoute(
                 !current.registered || !playbackActive || !renderingActive) {
                 PlaybackRouteSessionState()
             } else if (device == null) {
+                readFailed = queryFailed
+                if (queryFailed) pendingReadFailure = ReadFailure(lease, sourceEpoch, current.ticket)
                 retireConfidenceLocked()
                 state
             } else {
+                readFailed = false
                 if (!state.known || routedDeviceId != device) {
                     queryEpoch = Any()
                     routedDeviceId = device
@@ -220,6 +244,7 @@ internal class PlaybackAudioRoute(
             playbackActive = false
             currentTicket = null
             pendingObservation = null
+            pendingReadFailure = null
             retireConfidenceLocked()
             observation.also { observation = null }
         }
@@ -302,6 +327,7 @@ internal class PlaybackAudioRoute(
             listenerFailed = true
             currentTicket = null
             pendingObservation = null
+            pendingReadFailure = null
             retireConfidenceLocked()
             observation = null
         }
@@ -310,7 +336,7 @@ internal class PlaybackAudioRoute(
 
     private fun publish() {
         val schedule = synchronized(lock) {
-            if (publishPending || published == state) {
+            if (publishPending || published == publicationLocked()) {
                 false
             } else {
                 publishPending = true
@@ -320,23 +346,43 @@ internal class PlaybackAudioRoute(
         if (!schedule) return
         try {
             callbackExecutor.execute {
-                val notify = synchronized(lock) {
+                val captured = synchronized(lock) {
                     publishPending = false
-                    if (published == state) {
-                        false
+                    val current = publicationLocked()
+                    if (published == current) {
+                        null
                     } else {
-                        published = state
-                        true
+                        published = current
+                        current
                     }
                 }
                 try {
-                    if (notify) onChanged()
+                    if (captured != null) {
+                        // 成功读回也不能在服务读取前抹掉故障；回调返回后只确认捕获的原标记。
+                        onChanged()
+                        acknowledgeReadFailure(captured.pendingReadFailure)
+                    }
                 } catch (_: RuntimeException) {
-                    // 观察回调失败不能终止播放线程；后续状态仍可重新发布。
+                    // 回调未成功返回不确认故障，保留读取入口；不在播放线程循环重试。
                 }
             }
         } catch (_: RuntimeException) {
             synchronized(lock) { publishPending = false }
         }
     }
+
+    private fun pendingReadFailureLocked(): ReadFailure? = pendingReadFailure?.takeIf {
+        !closed && it.lease === lease && it.sourceEpoch === sourceEpoch && it.ticket === currentTicket
+    }
+
+    private fun acknowledgeReadFailure(captured: ReadFailure?) {
+        if (captured == null) return
+        synchronized(lock) {
+            // 新读失败会换标记，新来源会换票据；旧回调不能确认它们。
+            if (pendingReadFailure === captured && pendingReadFailureLocked() === captured) pendingReadFailure = null
+        }
+    }
+
+    /** 未报告故障是有界的一份身份标记；unknown 与成功读回不能吞掉它。 */
+    private fun publicationLocked(): Publication = Publication(state, listenerFailed, readFailed, pendingReadFailureLocked())
 }

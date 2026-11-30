@@ -23,6 +23,7 @@ internal class PlaybackAudioFocusOwner(
     private val checkpoint: () -> Unit,
     private val resumeQueue: () -> Unit,
     private val onFailure: (PlaybackBackendIssue) -> Unit,
+    private val onNoisy: () -> Unit = pauseQueue,
 ) {
     private data class FocusIntent(val requestId: Long, val backendGeneration: Long, val mediaId: String, val resumeRevision: Long)
     private val applicationContext = context.applicationContext
@@ -43,7 +44,7 @@ internal class PlaybackAudioFocusOwner(
         override fun onReceive(context: Context, intent: Intent) {
             if (closed || intent.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
             userPause()
-            pauseQueue()
+            onNoisy()
         }
     }
 

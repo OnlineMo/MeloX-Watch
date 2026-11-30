@@ -125,6 +125,7 @@ internal object FileOperationCodec {
         put("differentName", value.actualNameDiffers)
         put("restoredOriginal", value.restoredOriginal)
         put("sourceDeletionStarted", value.sourceDeletionStarted)
+        put("systemDeletion", value.systemDeletion?.let(::systemDeletion))
     }.toString()
 
     fun artifacts(value: String): FileOperationArtifacts = JSONObject(value).let { json ->
@@ -133,7 +134,24 @@ internal object FileOperationCodec {
             json.optionalString("backupName"), json.optionalObject("backup")?.let(::document),
             json.optionalObject("published")?.let(::document), json.optionalObject("tags")?.let(::tags),
             json.optionalString("audioHash"), json.getBoolean("deleted"), json.getBoolean("differentName"), json.getBoolean("restoredOriginal"),
-            json.getBoolean("sourceDeletionStarted"))
+            json.getBoolean("sourceDeletionStarted"), json.optionalObject("systemDeletion")?.let(::systemDeletion))
+    }
+
+    fun systemDeletion(value: FileSystemDeletionTicket): JSONObject = JSONObject().apply {
+        put("schema", 1)
+        put("operation", value.operationId)
+        put("unit", value.unitKey)
+        put("binding", value.binding)
+        put("attempt", value.attemptId)
+        put("mode", value.mode.name)
+        put("state", value.state.name)
+    }
+
+    fun systemDeletion(json: JSONObject): FileSystemDeletionTicket {
+        require(json.getInt("schema") == 1)
+        return FileSystemDeletionTicket(json.getString("operation"), json.getString("unit"),
+            json.getString("binding"), json.getString("attempt"), FileSystemDeletionMode.valueOf(json.getString("mode")),
+            FileSystemDeletionState.valueOf(json.getString("state")))
     }
 
     fun selected(value: FileSelectedTrack): String = JSONObject().apply {

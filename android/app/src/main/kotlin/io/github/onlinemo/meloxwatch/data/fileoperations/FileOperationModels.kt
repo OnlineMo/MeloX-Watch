@@ -46,7 +46,7 @@ enum class FileOperationIssue {
 }
 
 /** 对外消息只含稳定错误码，不包含路径、URI、标题或提供方异常正文。 */
-class FileOperationException(val issue: FileOperationIssue, cause: Throwable? = null) : Exception(issue.name, cause)
+open class FileOperationException(val issue: FileOperationIssue, cause: Throwable? = null) : Exception(issue.name, cause)
 
 enum class AudioTagField { TITLE, ARTISTS, ALBUM, ALBUM_ARTIST, TRACK_NUMBER, DISC_NUMBER }
 data class FileTagDifference(val field: AudioTagField, val before: List<String>?, val after: List<String>?)
@@ -205,6 +205,7 @@ data class FileOperationArtifacts(
     val actualNameDiffers: Boolean = false,
     val restoredOriginal: Boolean = false,
     val sourceDeletionStarted: Boolean = false,
+    val systemDeletion: FileSystemDeletionTicket? = null,
 )
 
 data class FileOperationItem(
@@ -339,6 +340,10 @@ interface FileOperationJournal : AutoCloseable {
     fun pending(afterOperationId: String? = null, limit: Int = FileOperationLimits.PAGE_SIZE): List<FileOperationRecord>
     fun hasPendingSource(sourceId: String, excludingOperationId: String? = null): Boolean
     fun hasUncoordinatedWork(operationId: String? = null): Boolean
+    /** 全局持久容量；只排除完整身份相同的原请求，不按 nonce 单独排除。 */
+    fun pendingSystemDeletion(excludingTicket: FileSystemDeletionTicket? = null): FileSystemDeletionTicket?
+    fun hasUncoordinatedPlaybackWork(): Boolean = hasUncoordinatedWork()
+    fun hasPendingPlaybackTarget(locationId: String?, uri: String): Boolean = hasUncoordinatedWork()
     fun sourceDeletionPreview(operationId: String): FileOperationPreview
     fun saveIndexIgnore(ignore: FileIndexIgnore)
     fun indexIgnore(trackKey: TrackKey): FileIndexIgnore?

@@ -15,6 +15,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.DefaultMediaNotificationProvider
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyCommands
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionError
@@ -104,6 +105,7 @@ class ProbePlaybackService : MediaSessionService() {
     private var initialization: Job? = null
     private var extrasObserver: Job? = null
     private var routeStateObserver: Job? = null
+    private var outputSafetyObserver: Job? = null
     private var seekStateObserver: Job? = null
     private var commandPreferencesObserver: Job? = null
     private var onlineAccountObserver: Job? = null
@@ -291,6 +293,9 @@ class ProbePlaybackService : MediaSessionService() {
         routeStateObserver = serviceScope.launch {
             owner.routeState.collect { if (!destroyed) refreshSessionState() }
         }
+        outputSafetyObserver = serviceScope.launch {
+            owner.outputSafetyState.collect { if (!destroyed) refreshSessionState() }
+        }
         seekStateObserver = serviceScope.launch {
             queues.seekState.collect { if (!destroyed) refreshSessionState() }
         }
@@ -431,7 +436,7 @@ class ProbePlaybackService : MediaSessionService() {
         val application = application as MeloXApplication
         val lyricsBinding = lyricsPlaybackBinding
         lyricsPlaybackBinding = null
-        val pendingJobs = listOfNotNull(activeCommand, initialization, extrasObserver, routeStateObserver,
+        val pendingJobs = listOfNotNull(activeCommand, initialization, extrasObserver, routeStateObserver, outputSafetyObserver,
             seekStateObserver, commandPreferencesObserver, onlineAccountObserver, cueMetadataObserver, resourceStatusObserver, timerSaveCommand).distinct()
         pendingJobs.forEach { it.cancel() }
         val session = mediaSession
@@ -729,6 +734,7 @@ class ProbePlaybackService : MediaSessionService() {
                 .add(PlaybackCommands.playlistQueue)
                 .add(PlaybackCommands.selectEntry).add(PlaybackCommands.retryRestore).add(PlaybackCommands.mutateQueue)
                 .add(PlaybackCommands.beginSeek).add(PlaybackCommands.seekQueue)
+                .add(PlaybackOutputSafetyCommands.confirmAndPlay)
                 .add(SleepTimerCommands.arm).add(SleepTimerCommands.cancel)
                 .add(SleepTimerCommands.retrySave).add(SleepTimerCommands.refresh)
                 .add(MediaVolumeCommands.read).add(MediaVolumeCommands.set).add(MediaVolumeCommands.adjust)
@@ -779,6 +785,14 @@ class ProbePlaybackService : MediaSessionService() {
                 return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
             }
             return when (customCommand.customAction) {
+                PlaybackOutputSafetyCommands.confirmAndPlay.customAction -> commandFuture {
+                    val token = PlaybackOutputSafetyCommands.read(args)
+                    val owner = checkNotNull(playbackOwner)
+                    if (!owner.confirmOutput(token)) failureResult("CONFLICT") else {
+                        checkNotNull(coordinator).playFromSession()
+                        SessionResult(SessionResult.RESULT_SUCCESS)
+                    }
+                }
                 OnlineQueueCommands.cancel.customAction -> {
                     val operationId = try { OnlineQueueCommands.readCancellation(args) }
                     catch (_: RuntimeException) { return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE)) }

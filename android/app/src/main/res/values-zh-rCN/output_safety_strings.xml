@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playback_output_headphones_removed">耳机已断开。需要明确操作才能重新播放。</string>
+    <string name="playback_output_changed">音频输出已改变。重新播放前请检查输出。</string>
+    <string name="playback_output_unavailable">无法核验音频输出。重新播放前请检查输出。</string>
+    <string name="playback_output_observation_missing">当前系统无法提供耳机移除监听，不能保证立即停止。</string>
+    <string name="playback_output_unverified">尚未核实实际音频输出。</string>
+    <string name="playback_output_expected">保留上次已核实的预期输出，恢复播放时重新核验实际路由。</string>
+    <string name="playback_output_confirmation">暂停时无法确定实际输出。继续可能通过手表扬声器发声，请检查输出后确认。</string>
+    <string name="playback_output_confirm_play">确认输出并播放</string>
+</resources>

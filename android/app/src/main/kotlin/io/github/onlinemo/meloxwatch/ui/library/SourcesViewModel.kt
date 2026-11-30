@@ -23,6 +23,11 @@ import io.github.onlinemo.meloxwatch.data.imports.ImportIssue
 import io.github.onlinemo.meloxwatch.data.imports.ImportPreview
 import io.github.onlinemo.meloxwatch.data.imports.ImportProgress
 import io.github.onlinemo.meloxwatch.data.imports.ImportRecord
+import io.github.onlinemo.meloxwatch.data.library.relink.LocalRelinkInput
+import io.github.onlinemo.meloxwatch.data.library.relink.LocalRelinkPreview
+import io.github.onlinemo.meloxwatch.data.library.relink.LocalRelinkUndoPreview
+import io.github.onlinemo.meloxwatch.data.library.relink.LocalRelinkHistoryPage
+import io.github.onlinemo.meloxwatch.data.library.relink.LocalRelinkReceipt
 import io.github.onlinemo.meloxwatch.data.library.LibraryException
 import io.github.onlinemo.meloxwatch.data.library.LibraryExclusionPage
 import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
@@ -70,6 +75,14 @@ data class SourcesUiState(
     val page: LibrarySourcePage? = null,
     val selected: SourceSelection? = null,
     val reauthorization: LibrarySource? = null,
+    val relinkTrack: TrackKey? = null,
+    val relinkTitle: String? = null,
+    val relinkPreview: LocalRelinkPreview? = null,
+    val relinkUndoPreview: LocalRelinkUndoPreview? = null,
+    val relinkHistory: LocalRelinkHistoryPage? = null,
+    val relinkReceipt: LocalRelinkReceipt? = null,
+    val relinkPauseAccepted: Boolean = false,
+    val relinkContentAccepted: Boolean = false,
     val removeConfirmation: LibrarySource? = null,
     val removePreview: FileOperationPreview? = null,
     val importPreview: ImportPreview? = null,
@@ -132,6 +145,7 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
     private var copyJob: Job? = null
     private var selectionRequest: Job? = null
     private var selectionRevision = 0L
+    @Volatile private var relinkIntent = Any()
 
     fun onVisible(navigation: LibraryNavigationOwner = fallbackNavigation) {
         notePageSelected(true, navigation)
@@ -166,7 +180,11 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
             cancelRead()
             discardPreview()
             retireFilterReadiness()
-            mutableState.update { it.copy(selected = null, reauthorization = null) }
+            mutableState.update { it.copy(selected = null, reauthorization = null,
+                relinkTrack = if (selected) it.relinkTrack else null,
+                relinkTitle = if (selected) it.relinkTitle else null,
+                relinkHistory = if (selected) it.relinkHistory else null,
+                relinkReceipt = if (selected) it.relinkReceipt else null) }
         }
         // A synchronous leave/return can coalesce before LifecycleStartEffect sees either route.
         if (selected && navigation.isCurrent && visible) mutableState.update { it.copy(filterForeground = true) }
@@ -189,6 +207,7 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
 
     internal fun beginPicker(kind: SourcesPickerKind): SourcesPickerTicket? {
         if (!visible || !mutableState.value.canChooseSource || !pickerRequests.currentFence()()) return null
+        if (mutableState.value.relinkTrack != null && kind != SourcesPickerKind.FILE) return null
         if (kind == SourcesPickerKind.MEDIA_PRIMARY && Build.VERSION.SDK_INT < 30) return null
         refreshEntryCapabilities()
         if (!visible || !pickerRequests.currentFence()()) return null
@@ -299,6 +318,11 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
             mutableState.update { state -> state.copy(page = page, rules = rules, exclusions = exclusions,
                 filterRequiresReview = state.filterDraft != null &&
                     (state.filterRequiresReview || state.filterBaseRevision != rules.revision)) }
+            val relinkTrack = mutableState.value.relinkTrack
+            if (relinkTrack != null) {
+                val history = app.missingLocationRelinker.history(relinkTrack)
+                if (visible && mutableState.value.relinkTrack == relinkTrack) mutableState.update { it.copy(relinkHistory = history) }
+            }
             if (recoverLocal) {
                 val issue = app.recoverLocalState()
                 val recoveredPage = app.library.sourcesPage()
@@ -318,7 +342,112 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
         runAction { val page = app.library.exclusionPage(after); mutableState.update { it.copy(exclusions = page) } }
     }
 
+    fun beginRelink(trackKey: TrackKey, title: String) {
+        pickerRequests.newExternalIntent()
+        queuedExternalInput = null
+        selectionFence = { false }
+        cancelRead()
+        discardPreview()
+        mutableState.update { it.copy(relinkTrack = trackKey, relinkTitle = title, relinkHistory = null,
+            relinkReceipt = null, selected = null, reauthorization = null, notice = null) }
+        publishPickerState()
+    }
+
+    fun cancelRelink() {
+        pickerRequests.newExternalIntent()
+        queuedExternalInput = null
+        selectionFence = { false }
+        cancelRead()
+        discardPreview()
+        mutableState.update { it.copy(relinkTrack = null, relinkTitle = null, relinkHistory = null,
+            selected = null, notice = SourcesNotice.CANCELLED) }
+        publishPickerState()
+    }
+
+    fun prepareRelink() = runTrackedReadAction {
+        val key = mutableState.value.relinkTrack ?: return@runTrackedReadAction
+        val selection = mutableState.value.selected ?: return@runTrackedReadAction
+        discardPreview()
+        val intent = relinkIntent
+        val isCurrent = { visible && relinkIntent === intent && mutableState.value.relinkTrack == key && selectionFence() }
+        val refreshed = refreshSelection(selection)
+        val metadata = refreshed.metadata ?: throw LibraryException(LibraryIssue.INVALID_INPUT)
+        app.requireBackupStorageReady()
+        val preview = app.missingLocationRelinker.prepare(key,
+            LocalRelinkInput(refreshed.observation, metadata, refreshed.verifiedContentToken), isCurrent)
+        if (isCurrent()) mutableState.update { it.copy(selected = refreshed, relinkPreview = preview,
+            relinkPauseAccepted = false, relinkContentAccepted = false) }
+        else app.missingLocationRelinker.discard()
+    }
+
+    fun toggleRelinkPause() {
+        if (!mutableState.value.working) mutableState.update { it.copy(relinkPauseAccepted = !it.relinkPauseAccepted) }
+    }
+
+    fun toggleRelinkContent() {
+        if (!mutableState.value.working) mutableState.update { it.copy(relinkContentAccepted = !it.relinkContentAccepted) }
+    }
+
+    fun confirmRelink() {
+        var committed = false
+        runTrackedReadAction(acknowledged = { committed }) {
+            val state = mutableState.value
+            val preview = state.relinkPreview ?: return@runTrackedReadAction
+            val intent = relinkIntent
+            val isCurrent = { visible && relinkIntent === intent && mutableState.value.relinkTrack == preview.trackKey && selectionFence() }
+            val receipt = app.missingLocationRelinker.confirm(preview, state.relinkPauseAccepted, state.relinkContentAccepted, isCurrent)
+            committed = true
+            if (isCurrent()) {
+                discardPreview()
+                mutableState.update { it.copy(relinkReceipt = receipt, relinkHistory = null, selected = null, notice = null) }
+            }
+        }
+    }
+
+    fun prepareRelinkUndo(receipt: LocalRelinkReceipt) = runTrackedReadAction {
+        discardPreview()
+        val intent = relinkIntent
+        val fence = pickerRequests.currentFence()
+        val isCurrent = { visible && relinkIntent === intent && mutableState.value.relinkTrack == receipt.trackKey && fence() }
+        app.requireBackupStorageReady()
+        val preview = app.missingLocationRelinker.prepareUndo(receipt.operationId, isCurrent)
+        if (isCurrent()) mutableState.update { it.copy(relinkUndoPreview = preview, relinkPauseAccepted = false) }
+        else app.missingLocationRelinker.discard()
+    }
+
+    fun confirmRelinkUndo() {
+        var committed = false
+        runTrackedReadAction(acknowledged = { committed }) {
+            val state = mutableState.value
+            val preview = state.relinkUndoPreview ?: return@runTrackedReadAction
+            val intent = relinkIntent
+            val fence = pickerRequests.currentFence()
+            val isCurrent = { visible && relinkIntent === intent && mutableState.value.relinkTrack == preview.trackKey && fence() }
+            val receipt = app.missingLocationRelinker.confirmUndo(preview, state.relinkPauseAccepted, isCurrent)
+            committed = true
+            if (isCurrent()) {
+                discardPreview()
+                mutableState.update { it.copy(relinkReceipt = receipt, relinkHistory = null, notice = null) }
+            }
+        }
+    }
+
+    fun nextRelinkHistory() = runTrackedReadAction {
+        val state = mutableState.value
+        val key = state.relinkTrack ?: return@runTrackedReadAction
+        val after = state.relinkHistory?.nextOperationId ?: return@runTrackedReadAction
+        val history = app.missingLocationRelinker.history(key, after)
+        if (visible && mutableState.value.relinkTrack == key) mutableState.update { it.copy(relinkHistory = history) }
+    }
+
+    fun reloadRelinkHistory() = runTrackedReadAction {
+        val key = mutableState.value.relinkTrack ?: return@runTrackedReadAction
+        val history = app.missingLocationRelinker.history(key)
+        if (visible && mutableState.value.relinkTrack == key) mutableState.update { it.copy(relinkHistory = history) }
+    }
+
     fun beginReauthorization(source: LibrarySource) {
+        cancelRelink()
         pickerRequests.newExternalIntent()
         queuedExternalInput = null
         selectionFence = { false }
@@ -385,6 +514,7 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
     }
 
     fun persistSelectedAccess() = runAction {
+        discardPreview()
         val selected = mutableState.value.selected ?: return@runAction
         verifySelection(selected)
         val observed = app.localSources.persistReadAccess(selected.observation.source)
@@ -394,6 +524,7 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
     }
 
     fun addSelected() = runAction {
+        if (mutableState.value.relinkTrack != null) throw LibraryException(LibraryIssue.INVALID_INPUT)
         val selection = mutableState.value.selected ?: return@runAction
         if (selection.original != null) throw LibraryException(LibraryIssue.INVALID_INPUT)
         val refreshed = refreshSelection(selection)
@@ -534,6 +665,10 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
     }
 
     fun discardPreview() {
+        relinkIntent = Any()
+        app.missingLocationRelinker.discard()
+        mutableState.update { it.copy(relinkPreview = null, relinkUndoPreview = null,
+            relinkPauseAccepted = false, relinkContentAccepted = false) }
         mutableState.value.importPreview?.let { app.imports.discardPreview(it.intent.operationId) }
         mutableState.update { it.copy(importPreview = null) }
     }
@@ -670,9 +805,9 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
     }
 
     /** Foreground tasks retire only provider reads they actually acquire, including journal checks. */
-    private fun runTrackedReadAction(quietIfBusy: Boolean = false, block: suspend () -> Unit) {
+    private fun runTrackedReadAction(quietIfBusy: Boolean = false, acknowledged: () -> Boolean = { false }, block: suspend () -> Unit) {
         val retirement = app.localProviderIo.trackReads()
-        runAction(quietIfBusy = quietIfBusy, awaitReadRetirement = { retirement.awaitRetired() }) {
+        runAction(quietIfBusy = quietIfBusy, acknowledged = acknowledged, awaitReadRetirement = { retirement.awaitRetired() }) {
             withContext(retirement) { block() }
         }
     }
@@ -759,6 +894,7 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
     private fun runAction(
         quietIfBusy: Boolean = false,
         awaitReadRetirement: suspend () -> Unit = { app.localProviderIo.awaitIdle() },
+        acknowledged: () -> Boolean = { false },
         isCurrent: () -> Boolean = { true },
         block: suspend () -> Unit,
     ) {
@@ -771,7 +907,7 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
         action = viewModelScope.launch {
             try { block() }
             catch (error: CancellationException) {
-                if (isCurrent()) mutableState.update { it.copy(notice = SourcesNotice.CANCELLED, stopping = true) }
+                if (isCurrent() && !acknowledged()) mutableState.update { it.copy(notice = SourcesNotice.CANCELLED, stopping = true) }
                 throw error
             } catch (error: Exception) { if (isCurrent()) publishFailure(error) }
             finally {
@@ -785,6 +921,8 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
     }
 
     private fun publishFailure(error: Exception) {
+        if (mutableState.value.relinkTrack != null && error is LibraryException &&
+            error.issue in setOf(LibraryIssue.CONFLICT, LibraryIssue.SOURCE_CHANGED, LibraryIssue.FILE_MISSING)) discardPreview()
         if (error is SourceReadException && error.issue == SourceReadIssue.SOURCE_CHANGED) {
             discardPreview()
             mutableState.update { it.copy(selected = null) }
@@ -825,6 +963,7 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
         previous: SourceSelection? = null,
         waitBudget: SelectionReadBudget? = null,
     ): SourceSelection {
+        if (mutableState.value.relinkTrack != null && observed.root.directory) throw SourceReadException(SourceReadIssue.NOT_AUDIO)
         if (previous != null) {
             if (observed.identity != previous.observation.identity) throw SourceReadException(SourceReadIssue.SOURCE_CHANGED)
             readSelectionProvider(waitBudget) { app.localSources.verifyObservedCandidate(observed.source, previous.observation.root) }

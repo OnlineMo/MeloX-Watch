@@ -10,6 +10,11 @@ import io.github.onlinemo.meloxwatch.data.cue.CueAliasEntity
 import io.github.onlinemo.meloxwatch.data.cue.CueAliasVersionEntity
 import io.github.onlinemo.meloxwatch.data.cue.CueAliasSegmentEntity
 import io.github.onlinemo.meloxwatch.data.backup.BackupMutationBarrier
+import io.github.onlinemo.meloxwatch.data.library.relink.LocalRelinkDao
+import io.github.onlinemo.meloxwatch.data.library.relink.LocalRelinkOperationEntity
+import io.github.onlinemo.meloxwatch.data.library.relink.LocalRelinkLocationBeforeEntity
+import io.github.onlinemo.meloxwatch.data.library.relink.LocalRelinkQueueBeforeEntity
+import io.github.onlinemo.meloxwatch.data.library.relink.LocalRelinkMigrations
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -105,10 +110,11 @@ import io.github.onlinemo.meloxwatch.data.themes.TransferredThemeMigrations
         LyricsTrackPreferencesEntity::class, LocalMetadataAssociationEntity::class, LibraryTransferredImportEntity::class,
         DisplayGroupEntity::class, DisplayNameEntity::class, DisplayAlbumLinkEntity::class,
         DisplayArtistLinkEntity::class, TransferRoomOperationEntity::class, TransferDisplayPreviewEntity::class,
+        LocalRelinkOperationEntity::class, LocalRelinkLocationBeforeEntity::class, LocalRelinkQueueBeforeEntity::class,
         TransferredThemeCandidateEntity::class, CueDocumentEntity::class, CueGroupVersionEntity::class,
         CueNativeSegmentEntity::class, CueAliasEntity::class, CueAliasVersionEntity::class, CueAliasSegmentEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = true,
 )
 abstract class MeloXDatabase : RoomDatabase() {
@@ -131,6 +137,7 @@ abstract class MeloXDatabase : RoomDatabase() {
     abstract fun playlistExchangeDao(): PlaylistExchangeDao
     abstract fun lyricsDao(): LyricsDao
     abstract fun localMetadataDao(): LocalMetadataDao
+    abstract fun localRelinkDao(): LocalRelinkDao
     abstract fun transferredImportDao(): TransferredImportDao
     abstract fun displayDao(): DisplayDao
     abstract fun transferRoomDao(): TransferRoomDao
@@ -201,12 +208,17 @@ abstract class MeloXDatabase : RoomDatabase() {
             override fun migrate(connection: SQLiteConnection) { LocalMetadataMigrations.applyV8ToV9(connection) }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) { LocalRelinkMigrations.applyV9ToV10(db) }
+            override fun migrate(connection: SQLiteConnection) { LocalRelinkMigrations.applyV9ToV10(connection) }
+        }
+
         fun open(context: Context, backupBarrier: BackupMutationBarrier? = null): MeloXDatabase = Room.databaseBuilder(
             context.applicationContext,
             MeloXDatabase::class.java,
             FILE_NAME,
         ).setDriver(BundledSQLiteDriver()).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-            MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+            MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
             .build().also { it.backupMutationBarrier = backupBarrier }
     }
 }

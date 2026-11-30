@@ -434,6 +434,175 @@ class Media3GaplessPcmTest {
         }
     }
 
+    @Test(timeout = 30_000L)
+    fun aStandardControllerPlayAfterStopPreparesAndResumesTheSameWaveFromOneRequest() {
+        IdleSessionWaveFixture("stop-one-play").use { fixture ->
+            fixture.start()
+            val stopped = fixture.stop()
+            val originalPlayRequests = fixture.playRequests.get()
+            val gate = fixture.nextSourceOpen()
+
+            fixture.controller.play()
+            until { gate.entered.count == 0L && fixture.sessionPlayer.playWhenReady && fixture.controller.playWhenReady }
+            assertTrue(fixture.coordinator.state.value.preparing)
+            assertEquals(Player.STATE_BUFFERING, fixture.sessionPlayer.playbackState)
+            assertFalse(fixture.player.playWhenReady)
+            assertFalse(fixture.player.isPlaying)
+            assertEquals(originalPlayRequests, fixture.playRequests.get())
+
+            gate.release.countDown()
+            until { gate.actualExited.count == 0L }
+            until { fixture.player.isPlaying && fixture.controller.isPlaying && fixture.player.currentPosition > stopped.positionMs }
+            assertEquals(originalPlayRequests + 1, fixture.playRequests.get())
+            fixture.assertQueueIdentity(stopped)
+            fixture.assertHealthyOutput()
+        }
+    }
+
+    @Test(timeout = 30_000L)
+    fun aPausedControllerPrepareAcceptsOnlyItsLatePlayAndPauseRevokesItBeforeExplicitRecovery() {
+        IdleSessionWaveFixture("prepare-late-play-pause").use { fixture ->
+            fixture.start()
+            val stopped = fixture.stop()
+            val originalPlayRequests = fixture.playRequests.get()
+            val gate = fixture.nextSourceOpen()
+
+            fixture.controller.prepare()
+            until { gate.entered.count == 0L }
+            assertFalse(fixture.sessionPlayer.playWhenReady)
+            assertFalse(fixture.player.playWhenReady)
+            assertEquals(originalPlayRequests, fixture.playRequests.get())
+
+            fixture.controller.play()
+            until { fixture.sessionPlayer.playWhenReady && fixture.controller.playWhenReady }
+            assertTrue(fixture.coordinator.state.value.preparing)
+            assertFalse(fixture.player.isPlaying)
+            fixture.controller.pause()
+            until { !fixture.sessionPlayer.playWhenReady && !fixture.controller.playWhenReady && !fixture.coordinator.state.value.preparing }
+            gate.release.countDown()
+            until { gate.actualExited.count == 0L }
+
+            fixture.controller.prepare()
+            until { fixture.player.playbackState == Player.STATE_READY && !fixture.coordinator.state.value.preparing }
+            assertFalse(fixture.sessionPlayer.playWhenReady)
+            assertFalse(fixture.player.isPlaying)
+            assertEquals(originalPlayRequests, fixture.playRequests.get())
+            fixture.controller.play()
+            until { fixture.player.isPlaying && fixture.controller.isPlaying && fixture.player.currentPosition > 0L }
+            assertEquals(originalPlayRequests + 1, fixture.playRequests.get())
+            fixture.assertQueueIdentity(stopped)
+            fixture.assertHealthyOutput()
+        }
+    }
+
+    private inner class IdleSessionWaveFixture(private val name: String) : java.io.Closeable {
+        private val application = RuntimeEnvironment.getApplication()
+        private val database = Room.databaseBuilder(application, MeloXDatabase::class.java,
+            File(temporaryFolder.root, "$name.db").absolutePath).build()
+        private val store = RoomQueueStore(database)
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val provider = RecordingTrackProvider(realtime = true)
+        private val runtime = DspRuntime()
+        private val sinkErrors = AtomicInteger()
+        private val failures = mutableListOf<QueuePlaybackFailure>()
+        val playRequests = AtomicInteger()
+        private val gates = mutableListOf<SourceOpenGate>()
+        private val nextOpen = AtomicReference<SourceOpenGate?>()
+        private val samples = waveform(0, 96_000)
+        private val encoded = wave(samples, SAMPLE_RATE)
+        private val sourceFactory = DataSource.Factory {
+            val actual = ByteArrayDataSource(encoded)
+            object : DataSource by actual {
+                override fun open(dataSpec: DataSpec): Long {
+                    val size = actual.open(dataSpec)
+                    nextOpen.getAndSet(null)?.hold()
+                    return size
+                }
+            }
+        }
+        private val renderers = object : DefaultRenderersFactory(application) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean): AudioSink = sink(context, provider, runtime, sinkErrors)
+        }.setEnableAudioFloatOutput(false).setEnableAudioTrackPlaybackParams(false)
+        val player = ExoPlayer.Builder(application).setLooper(Looper.getMainLooper())
+            .setUsePlatformDiagnostics(false).setRenderersFactory(renderers)
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(5_000, 15_000, 1_000, 2_000)
+                .setTargetBufferBytes(4 * 1024 * 1024).setPrioritizeTimeOverSizeThresholds(false)
+                .setBackBuffer(0, false).build())
+            .setMediaSourceFactory(RollingQueueMediaSourceFactory(DefaultMediaSourceFactory(sourceFactory, BoundedExtractorsFactory())))
+            .setReleaseTimeoutMs(1500L).build()
+        val coordinator = QueuePlaybackCoordinator(player, store, FixedPreferences(), scope,
+            operations = Media3PlaybackOperations(player, rollingQueueTailsEnabled = true), onFailure = failures::add,
+            requestPlay = { playRequests.incrementAndGet(); player.play(); player.playWhenReady })
+        private var session: MediaSession? = null
+        private var connection: ListenableFuture<MediaController>? = null
+        private var connected: MediaController? = null
+        val controller: MediaController get() = requireNotNull(connected)
+        val sessionPlayer: Player get() = requireNotNull(session).player
+
+        fun start() {
+            await(scope.async {
+                coordinator.initialize()
+                val view = FrozenQueueView(name, 1L, 1L)
+                coordinator.replace(QueueReplacementRequest(name, null, 0L, view), QueuePageSource { offset, _ ->
+                    QueueInputPage(view, offset, if (offset == 0L) listOf(QueueEntry("entry-0",
+                        TrackKey(TrackKey.LOCAL_PROVIDER, "idle-session-wave"), 0L, 0L,
+                        durationMs = samples.size / FRAME_BYTES * 1000L / SAMPLE_RATE,
+                        location = LocalLocationReference("idle-session-location", "content://fixture/idle-session-wave"))) else emptyList())
+                }, explicitPlay = true)
+            })
+            until { player.isPlaying && player.currentPosition in 20L until player.duration && !coordinator.state.value.preparing }
+            shadowOf(application).grantPermissions(application.packageName + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+            val created = MediaSession.Builder(application, coordinator.sessionPlayer).build().also { session = it }
+            val pending = MediaController.Builder(application, created.token).buildAsync().also { connection = it }
+            until { pending.isDone }
+            connected = pending.get()
+            until { controller.isPlaying }
+            assertSame(coordinator.sessionPlayer, created.player)
+        }
+
+        fun stop(): io.github.onlinemo.meloxwatch.model.QueueSnapshot {
+            controller.stop()
+            until { player.playbackState == Player.STATE_IDLE && sessionPlayer.playbackState == Player.STATE_IDLE &&
+                controller.playbackState == Player.STATE_IDLE && !coordinator.state.value.preparing }
+            until { (coordinator.state.value.snapshot?.positionMs ?: 0L) > 0L }
+            assertFalse(player.playWhenReady)
+            assertFalse(sessionPlayer.playWhenReady)
+            assertFalse(controller.playWhenReady)
+            return await(scope.async { store.snapshot() })!!
+        }
+
+        fun nextSourceOpen(): SourceOpenGate = SourceOpenGate().also { gate -> gates.add(gate); nextOpen.set(gate) }
+
+        fun assertQueueIdentity(stopped: io.github.onlinemo.meloxwatch.model.QueueSnapshot) {
+            val saved = await(scope.async { store.snapshot() })!!
+            assertEquals(stopped.generationId, saved.generationId)
+            assertEquals(stopped.queueRevision, saved.queueRevision)
+            assertEquals(stopped.currentEntryId, saved.currentEntryId)
+            assertSame(coordinator.sessionPlayer, sessionPlayer)
+        }
+
+        fun assertHealthyOutput() {
+            assertTrue(provider.tracks.any { it.hasPlayed && it.bytes().isNotEmpty() })
+            assertTrue(failures.isEmpty())
+            assertEquals(0, sinkErrors.get())
+        }
+
+        override fun close() {
+            gates.forEach { it.release.countDown() }
+            try {
+                gates.filter { it.entered.count == 0L }.forEach { gate -> until { gate.actualExited.count == 0L } }
+            } finally {
+                connection?.let { MediaController.releaseFuture(it) }
+                session?.release()
+                coordinator.detach()
+                player.release()
+                try { await(scope.async { coordinator.close() }) }
+                finally { scope.cancel(); database.close(); provider.close() }
+            }
+        }
+    }
+
     private class ResourcePreflightGate {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

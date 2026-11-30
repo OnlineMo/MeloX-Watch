@@ -1,5 +1,6 @@
 package io.github.onlinemo.meloxwatch.data.library
 
+import android.content.Intent
 import android.database.sqlite.SQLiteConstraintException
 import android.database.sqlite.SQLiteException as PlatformSQLiteException
 import io.github.onlinemo.meloxwatch.data.cue.CueAdoptionCommit
@@ -440,7 +441,7 @@ class RoomLocalLibraryRepository(
         }
     }
 
-    private suspend fun resolveLocalReadUnlocked(trackKey: TrackKey, expectedLocationId: String?,
+    internal suspend fun resolveLocalReadUnlocked(trackKey: TrackKey, expectedLocationId: String?,
         expectedContentRevision: Long?): LocalReadDescriptor {
         val current = meta()
         if (dao.currentTrack(trackKey.trackId)?.cueReference != null) {
@@ -1267,13 +1268,67 @@ class RoomLocalLibraryRepository(
         return track.metadataIssue == null
     }
 
+    internal suspend fun relinkRowUnlocked(key: TrackKey): LibraryRowRecord? = dao.rows(
+        LibrarySql.row(internalView(meta(), LibraryQuery(includeHidden = true)), key.providerId, key.trackId)).singleOrNull()
+
+    internal suspend fun relinkCandidateLocationUnlocked(spec: LocalSourceSpec, candidate: ObservedCandidate): LibraryLocationEntity? {
+        val alias = dao.alias(spec.sourceId, candidate.objectId)
+        return if (alias == null) dao.locationByIdentity(candidateLocationIdentity(spec, candidate))
+        else dao.location(alias.locationId) ?: fail(LibraryIssue.RECOVERY_REQUIRED)
+    }
+
+    /** The selected access is registered inside the same writer as its old TrackKey relation. */
+    internal suspend fun registerRelinkAccessUnlocked(input: io.github.onlinemo.meloxwatch.data.library.relink.LocalRelinkInput,
+        key: TrackKey, revision: Long, sequence: Long): LocalReadDescriptor {
+        val observed = input.observation
+        val spec = observed.source
+        validateSource(spec, observed.access)
+        validateCandidate(spec.sourceId, observed.root)
+        if (observed.root.directory) fail(LibraryIssue.INVALID_INPUT)
+        val old = dao.source(spec.sourceId)
+        val source = if (old == null) {
+            if (spec.kind == LocalSourceKind.APP_OWNED) fail(LibraryIssue.INVALID_INPUT)
+            LibrarySourceEntity(spec.sourceId, LibraryCodec.source(spec), id(), 1L, 1L,
+                sourceState(spec.kind, observed.access).name, null, null, null, null, null).also {
+                dao.putSource(it)
+                dao.insertGrant(grantRecord(it.grantId, spec, observed.access))
+                dao.insertSourceVersion(sourceVersion(it, revision))
+            }
+        } else {
+            if (LibraryCodec.source(old.spec) != spec || sourceModel(old).grant != observed.access ||
+                old.state != LibrarySourceState.ACTIVE.name || old.activeScanId != null) fail(LibraryIssue.SOURCE_CHANGED)
+            old
+        }
+        val node = writeNode(observed.root, revision)
+        val alias = writeAccess(spec, observed.root, node.nodeId, sequence, revision)
+        input.verifiedContentToken?.let { writeVerifiedContent(alias.locationId, it, revision) }
+        val location = dao.location(alias.locationId) ?: fail(LibraryIssue.RECOVERY_REQUIRED)
+        val access = dao.currentAlias(alias.aliasId) ?: fail(LibraryIssue.RECOVERY_REQUIRED)
+        if (access.contentRevision != location.contentRevision) writeAliasVersion(access.copy(contentRevision = location.contentRevision), revision)
+        val model = sourceModel(source)
+        val kind = when {
+            model.grant.appOwned && spec.kind == LocalSourceKind.APP_OWNED -> io.github.onlinemo.meloxwatch.model.LocalAccess.APP_OWNED
+            spec.kind == LocalSourceKind.MEDIA_STORE -> io.github.onlinemo.meloxwatch.model.LocalAccess.MEDIA_PERMISSION
+            model.grant.persistedRead == ObservedCapability.AVAILABLE && model.grant.acceptedPersistedFlags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0 -> io.github.onlinemo.meloxwatch.model.LocalAccess.PERSISTED
+            else -> io.github.onlinemo.meloxwatch.model.LocalAccess.TEMPORARY
+        }
+        val reference = io.github.onlinemo.meloxwatch.model.LocalLocationReference(location.locationId, observed.root.uri,
+            spec.uri, model.grant.acceptedPersistedFlags, kind, location.contentRevision)
+        return LocalReadDescriptor(key, model, alias.aliasId, reference, observed.root.objectId,
+            observed.root.providerContentToken, observed.root.sizeBytes, location.verifiedContentToken)
+    }
+
+    private fun candidateLocationIdentity(spec: LocalSourceSpec, candidate: ObservedCandidate): String {
+        val proof = candidate.entityProof
+        return if (proof != null && spec.authority != null && spec.providerIncarnation != null)
+            LibrarySortKeys.identity("PROVIDER", spec.authority, spec.providerIncarnation, proof)
+        else LibrarySortKeys.identity("SOURCE", spec.sourceId, candidate.objectId)
+    }
+
     /** 文档访问共用位置与别名围栏，但不生成音轨。 */
     internal suspend fun writeAccess(spec: LocalSourceSpec, candidate: ObservedCandidate, nodeId: String, sequence: Long,
         revision: Long): LibraryAliasEntity {
-        val proof = candidate.entityProof
-        val identity = if (proof != null && spec.authority != null && spec.providerIncarnation != null) {
-            LibrarySortKeys.identity("PROVIDER", spec.authority, spec.providerIncarnation, proof)
-        } else LibrarySortKeys.identity("SOURCE", spec.sourceId, candidate.objectId)
+        val identity = candidateLocationIdentity(spec, candidate)
         val existingAlias = dao.alias(spec.sourceId, candidate.objectId)
         var location = existingAlias?.let { dao.location(it.locationId) ?: fail(LibraryIssue.RECOVERY_REQUIRED) } ?: dao.locationByIdentity(identity)
         if (location != null && location.identityKey != identity) fail(LibraryIssue.SOURCE_CHANGED)

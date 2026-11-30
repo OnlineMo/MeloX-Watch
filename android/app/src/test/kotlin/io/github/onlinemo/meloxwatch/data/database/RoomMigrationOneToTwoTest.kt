@@ -302,10 +302,10 @@ class RoomMigrationOneToTwoTest {
             requireNotNull(path)
         }
         assertEquals(file.canonicalPath, File(mainPath).canonicalPath)
-        assertEquals(9L, scalarLong("PRAGMA user_version"))
+        assertEquals(10L, scalarLong("PRAGMA user_version"))
         assertEquals(
             VERSION_THREE_TABLES + setOf("lyrics_track_preferences", "transferred_import_operations") +
-                VERSION_SIX_NEW_TABLES + VERSION_EIGHT_CUE_TABLES + VERSION_NINE_METADATA_TABLES,
+                VERSION_SIX_NEW_TABLES + VERSION_EIGHT_CUE_TABLES + VERSION_NINE_METADATA_TABLES + VERSION_TEN_RELINK_TABLES,
             query(TABLES_QUERY, block = ::applicationTables),
         )
         val identity = query(IDENTITY_QUERY) { rows ->
@@ -319,7 +319,7 @@ class RoomMigrationOneToTwoTest {
         }
         assertEquals(0L, scalarLong("SELECT COUNT(*) FROM lyrics_track_preferences"))
         assertEquals(0L, scalarLong("SELECT COUNT(*) FROM transferred_import_operations"))
-        for (table in VERSION_SIX_NEW_TABLES + VERSION_EIGHT_CUE_TABLES + VERSION_NINE_METADATA_TABLES) {
+        for (table in VERSION_SIX_NEW_TABLES + VERSION_EIGHT_CUE_TABLES + VERSION_NINE_METADATA_TABLES + VERSION_TEN_RELINK_TABLES) {
             assertEquals(0L, scalarLong("SELECT COUNT(*) FROM `$table`"))
         }
         query("PRAGMA foreign_key_check", block = ::assertNoForeignKeyViolations)
@@ -542,5 +542,6 @@ class RoomMigrationOneToTwoTest {
         val VERSION_EIGHT_CUE_TABLES = setOf("local_cue_documents", "local_cue_group_versions", "local_cue_native_segments",
             "local_cue_aliases", "local_cue_alias_versions", "local_cue_alias_segments")
         val VERSION_NINE_METADATA_TABLES = setOf("local_metadata_associations")
+        val VERSION_TEN_RELINK_TABLES = setOf("local_relink_operations", "local_relink_locations_before", "local_relink_queue_before")
     }
 }

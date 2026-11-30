@@ -22,6 +22,7 @@ class LocalPlaybackResolver(private val app: MeloXApplication) {
         val location = entry.location ?: throw failure(QueuePlaybackIssue.LOCATION_MISSING, entry)
         try {
             app.fileOperations.assertPlaybackReadable()
+            app.fileOperations.assertPlaybackTargetReadable(location.locationId, location.uri)
             if (entry.cueReference != null) return resolveCue(entry)
             // 预览观察不能由普通播放命令升级为持久内容证明。
             val descriptor = if (location.contentRevision == 0L) null else try {
@@ -32,6 +33,7 @@ class LocalPlaybackResolver(private val app: MeloXApplication) {
                 app.fileOperations.retainedRead(entry.trackKey, location.locationId, location.contentRevision) ?: throw error
             }
             if (descriptor?.cueReference != null) throw failure(QueuePlaybackIssue.SOURCE_CHANGED, entry)
+            descriptor?.location?.let { app.fileOperations.assertPlaybackTargetReadable(it.locationId, it.uri) }
             repeat(3) { attempt ->
                 currentCoroutineContext().ensureActive()
                 try {
@@ -90,6 +92,8 @@ class LocalPlaybackResolver(private val app: MeloXApplication) {
     private suspend fun resolveCue(entry: QueueEntry): QueueEntry {
         val expected = requireNotNull(entry.cueReference)
         val read = app.library.resolveCueRead(entry.trackKey, expected)
+        app.fileOperations.assertPlaybackTargetReadable(read.cue.location.locationId, read.cue.location.uri)
+        app.fileOperations.assertPlaybackTargetReadable(read.audio.location.locationId, read.audio.location.uri)
         repeat(3) { attempt ->
             currentCoroutineContext().ensureActive()
             try {

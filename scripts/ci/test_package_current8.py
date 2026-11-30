@@ -273,6 +273,16 @@ class CurrentEightSchemaTests(unittest.TestCase):
         for value in (True, 8.0, 0, -1):
             with self.subTest(version=value), self.assertRaises(ValueError):
                 contract.historical_schema_paths(value)
+        nine = contract.SCHEMA_DIRECTORY + '/9.json'
+        self.assertNotIn(nine, contract.historical_schema_paths(9))
+        self.assertEqual(contract.historical_schema_paths(10), contract.historical_schema_paths(9) | {nine})
+        self.fixture.write(contract.DATABASE_SOURCE, legacy.declaration(
+            'io.github.onlinemo.meloxwatch.data.database.MeloXDatabase', 10, True))
+        admitted_nine = b'synthetic admitted historical9 policy fixture; not a Room schema export'
+        self.fixture.admit_input('android/' + nine, admitted_nine)
+        self.assertIn(nine, contract.allowed_schema_paths(self.root))
+        self.assertEqual(contract.input_hashes(self.root)[nine], legacy.digest(admitted_nine))
+        self.assertEqual((self.root / 'android' / nine).read_bytes(), admitted_nine)
 
 
 if __name__ == '__main__':

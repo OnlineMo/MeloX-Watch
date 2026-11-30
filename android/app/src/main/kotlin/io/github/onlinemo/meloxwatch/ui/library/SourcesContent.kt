@@ -12,6 +12,7 @@ import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.imports.ImportIssue
 import io.github.onlinemo.meloxwatch.data.imports.ImportPhase
 import io.github.onlinemo.meloxwatch.data.library.LibrarySource
+import io.github.onlinemo.meloxwatch.data.library.relink.LocalRelinkMatch
 import io.github.onlinemo.meloxwatch.data.library.LibrarySourceState
 import io.github.onlinemo.meloxwatch.data.local.LocalSourceKind
 import io.github.onlinemo.meloxwatch.data.local.ObservedCapability
@@ -84,7 +85,14 @@ internal fun LazyListScope.sourcesContent(
             LibraryButton(stringResource(R.string.library_reload_sources), !state.working, model::reload)
         }
     }
-    if (state.reauthorization != null) item(key = "sources:reauthorize") {
+    if (state.relinkTrack != null) item(key = "sources:relink") {
+        LibraryText(stringResource(R.string.library_relink_title), primary = true)
+        state.relinkTitle?.let { LibraryText(it) }
+        LibraryText(stringResource(R.string.library_relink_scope))
+        LibraryButton(stringResource(R.string.library_choose_file),
+            state.canChooseSource && state.entryCapabilities.file == SourcesEntryAvailability.AVAILABLE, onChooseFile)
+        LibraryButton(stringResource(R.string.probe_cancel), true, model::cancelRelink)
+    } else if (state.reauthorization != null) item(key = "sources:reauthorize") {
         LibraryText(stringResource(R.string.library_reauthorize_scope, sourceName(state.reauthorization)))
         val isTree = state.reauthorization.spec.kind == LocalSourceKind.TREE
         val availability = if (isTree) state.entryCapabilities.tree else state.entryCapabilities.file
@@ -136,7 +144,9 @@ internal fun LazyListScope.sourcesContent(
             if (selected.observation.source.kind in setOf(LocalSourceKind.DOCUMENT, LocalSourceKind.TREE)) {
                 LibraryButton(stringResource(R.string.library_keep_access), !state.working, model::persistSelectedAccess)
             }
-            if (selected.original != null) LibraryButton(stringResource(R.string.library_commit_reauthorization), !state.working, model::commitReauthorization)
+            if (state.relinkTrack != null) {
+                LibraryButton(stringResource(R.string.library_relink_prepare), !state.working, model::prepareRelink)
+            } else if (selected.original != null) LibraryButton(stringResource(R.string.library_commit_reauthorization), !state.working, model::commitReauthorization)
             else {
                 LibraryButton(stringResource(R.string.library_add_reference), !state.working, model::addSelected)
                 if (selected.entry != null) {
@@ -144,6 +154,54 @@ internal fun LazyListScope.sourcesContent(
                     LibraryButton(stringResource(R.string.library_play_preview), !state.working && !commandPending) { model.playSelected(onPlayPreview) }
                 }
             }
+        }
+    }
+    state.relinkPreview?.let { preview -> item(key = "sources:relink-confirmation") {
+        LibraryText(stringResource(R.string.library_relink_change, preview.originalTitle, preview.targetTitle), primary = true)
+        LibraryText(stringResource(R.string.library_relink_match, stringResource(when (preview.match) {
+            LocalRelinkMatch.VERIFIED_MATCH -> R.string.library_relink_same
+            LocalRelinkMatch.DIFFERENT_CONTENT -> R.string.library_relink_different
+            LocalRelinkMatch.UNKNOWN_CONTENT -> R.string.library_relink_unknown
+        })))
+        LibraryText(stringResource(R.string.library_relink_impact, preview.oldLocations, preview.queueEntries,
+            preview.playlistReferences, preview.favoriteReferences, preview.historyReferences))
+        if (preview.otherTargetTracks > 0L) LibraryText(stringResource(R.string.library_relink_shared, preview.otherTargetTracks))
+        LibraryButton(stringResource(if (state.relinkPauseAccepted) R.string.library_relink_pause_checked else R.string.library_relink_pause),
+            !state.working, model::toggleRelinkPause)
+        if (preview.match != LocalRelinkMatch.VERIFIED_MATCH) LibraryButton(stringResource(
+            if (state.relinkContentAccepted) R.string.library_relink_content_checked else R.string.library_relink_content),
+            !state.working, model::toggleRelinkContent)
+        LibraryButton(stringResource(R.string.library_relink_confirm), !state.working && state.relinkPauseAccepted &&
+            (preview.match == LocalRelinkMatch.VERIFIED_MATCH || state.relinkContentAccepted), model::confirmRelink)
+        LibraryButton(stringResource(R.string.probe_cancel), true, model::discardPreview)
+    } }
+    state.relinkUndoPreview?.let { preview -> item(key = "sources:relink-undo-confirmation") {
+        LibraryText(stringResource(R.string.library_relink_undo_title), primary = true)
+        LibraryText(stringResource(R.string.library_relink_change, preview.targetTitle, preview.originalTitle))
+        LibraryText(stringResource(R.string.library_relink_undo_scope))
+        LibraryButton(stringResource(if (state.relinkPauseAccepted) R.string.library_relink_pause_checked else R.string.library_relink_pause),
+            !state.working, model::toggleRelinkPause)
+        LibraryButton(stringResource(R.string.library_relink_undo_confirm), !state.working && state.relinkPauseAccepted, model::confirmRelinkUndo)
+        LibraryButton(stringResource(R.string.probe_cancel), true, model::discardPreview)
+    } }
+    if (state.relinkTrack != null) {
+        item(key = "sources:relink-history-controls") {
+            LibraryButton(stringResource(R.string.library_relink_history), !state.working, model::reloadRelinkHistory)
+            state.relinkReceipt?.let { LibraryText(stringResource(if (it.undone)
+                R.string.library_relink_undone else R.string.library_relink_completed)) }
+            state.relinkReceipt?.takeIf { receipt -> !receipt.undone &&
+                state.relinkHistory?.receipts?.none { it.operationId == receipt.operationId } != false }?.let { receipt ->
+                LibraryButton(stringResource(R.string.library_relink_undo_title), !state.working) { model.prepareRelinkUndo(receipt) }
+            }
+        }
+        items(state.relinkHistory?.receipts.orEmpty(), key = { "relink-receipt:${it.operationId}" }) { receipt ->
+            LibraryText(stringResource(R.string.library_relink_receipt, receipt.libraryRevision, receipt.repairedQueueEntries))
+            if (receipt.undone) LibraryText(stringResource(R.string.library_relink_undone))
+            else LibraryButton(stringResource(R.string.library_relink_undo_title), !state.working) { model.prepareRelinkUndo(receipt) }
+        }
+        item(key = "sources:relink-history-next") {
+            LibraryButton(stringResource(R.string.library_relink_more_history), !state.working &&
+                state.relinkHistory?.nextOperationId != null, model::nextRelinkHistory)
         }
     }
     state.importPreview?.let { preview -> item(key = "sources:copy-confirmation") {

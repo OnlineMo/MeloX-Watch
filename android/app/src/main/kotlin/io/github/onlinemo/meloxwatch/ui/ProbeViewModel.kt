@@ -70,6 +70,8 @@ import io.github.onlinemo.meloxwatch.playback.input.RotaryStep
 import io.github.onlinemo.meloxwatch.ui.playback.PlaybackPageInput
 import io.github.onlinemo.meloxwatch.ui.playback.PlaybackPageInputContext
 import io.github.onlinemo.meloxwatch.playback.route.PlaybackRouteSessionState
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyCommands
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyState
 import io.github.onlinemo.meloxwatch.ui.playback.MediaVolumeClientContext
 import io.github.onlinemo.meloxwatch.ui.playback.ServiceMediaVolumeClient
 import io.github.onlinemo.meloxwatch.ui.playback.ServiceMediaVolumeHost
@@ -180,6 +182,7 @@ data class ProbeUiState(
     val queueIssue: QueuePlaybackIssue? = null,
     val listeningIssue: ListeningIssue? = null,
     val backend: PlaybackBackendState? = null,
+    val outputSafety: PlaybackOutputSafetyState? = null,
     val seekAuthority: QueueSeekSessionState? = null,
     val inputControls: PlaybackControlsPreferences = PlaybackControlsPreferences(),
     val controlsStateKey: String = "loading",
@@ -464,7 +467,7 @@ class ProbeViewModel(
         retireSleepTimerCommand()
         publishUiState { state ->
             state.copy(playback = state.playback.copy(isConnected = false), playbackCommandPending = false,
-                backend = null, seekAuthority = null, sleepTimer = null, sleepTimerCommandPending = false,
+                backend = null, outputSafety = null, seekAuthority = null, sleepTimer = null, sleepTimerCommandPending = false,
                 notice = if (requireRetry) ProbeNotice.CONNECTION_FAILED else state.notice)
         }
         try {
@@ -875,6 +878,20 @@ class ProbeViewModel(
     }
 
     fun retryQueueRestore() = startQueueCommand(PlaybackCommands.retryRestore) { Bundle.EMPTY }
+
+    fun confirmOutputAndPlay(token: String) {
+        val state = _uiState.value
+        if (!isForeground || !windowFocused || !windowPresented ||
+            state.page !in setOf(ProbePage.PLAYBACK, ProbePage.PLAYBACK_ACTIONS) || state.outputSafety?.confirmationId != token) return
+        val origin = inputFocusToken
+        startQueueCommand(PlaybackOutputSafetyCommands.confirmAndPlay) {
+            if (!windowFocused || !windowPresented || inputFocusToken != origin ||
+                _uiState.value.page != state.page || _uiState.value.outputSafety?.confirmationId != token) {
+                throw kotlinx.coroutines.CancellationException("Output confirmation retired")
+            }
+            PlaybackOutputSafetyCommands.arguments(token)
+        }
+    }
 
     fun playLibraryView(command: LibraryQueueCommand) {
         publishUiState { it.copy(selectedAudio = null, selectedQueueEntry = null) }
@@ -1291,6 +1308,7 @@ class ProbeViewModel(
         val backendState = PlaybackBackendState.fromSessionExtras(activeController.sessionExtras)
         publishUiState { state ->
             state.copy(playback = playback, backend = backendState,
+                outputSafety = PlaybackOutputSafetyState.fromSessionExtras(activeController.sessionExtras),
                 seekAuthority = QueueSeekSessionState.fromSessionExtras(activeController.sessionExtras),
                 sleepTimer = SleepTimerSessionState.fromSessionExtras(activeController.sessionExtras),
                 sleepTimerElapsedMs = SystemClock.elapsedRealtime())

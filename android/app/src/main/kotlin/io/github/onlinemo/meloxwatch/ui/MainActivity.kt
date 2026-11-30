@@ -121,6 +121,7 @@ import io.github.onlinemo.meloxwatch.playback.PlaybackCommands
 import io.github.onlinemo.meloxwatch.playback.PlaybackBackendIssue
 import io.github.onlinemo.meloxwatch.playback.PlaybackBackendState
 import io.github.onlinemo.meloxwatch.playback.GaplessPlaybackIssue
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyIssue
 import io.github.onlinemo.meloxwatch.playback.QueuePlaybackIssue
 import io.github.onlinemo.meloxwatch.playback.input.SeekGestureMode
 import io.github.onlinemo.meloxwatch.playback.input.SeekGestureSurface
@@ -225,7 +226,17 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+private const val SYSTEM_DELETION_RESULT_STATE = "melox-system-original-deletion-result-v1"
+
 class MainActivity : ComponentActivity() {
+    private var systemDeletionPresentation: io.github.onlinemo.meloxwatch.data.fileoperations.FileSystemDeletionOwner.Presentation? = null
+    private var systemDeletionResultTicket: String? = null
+    private val systemDeletionLauncher = activityResultRegistry.register("melox-system-original-deletion-v1", this,
+        ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val exactTicket = systemDeletionResultTicket
+        systemDeletionResultTicket = null
+        (application as MeloXApplication).fileOperations.systemDeletionReturned(exactTicket, result.resultCode)
+    }
     private var lyricsUiPlaybackBinding: AutoCloseable? = null
     private val debugRoundMask = mutableStateOf(false)
     private lateinit var probeViewModel: ProbeViewModel
@@ -281,6 +292,9 @@ class MainActivity : ComponentActivity() {
         fileOperationsViewModel = ViewModelProvider(this)[FileOperationsViewModel::class.java]
         listeningViewModel = ViewModelProvider(this)[ListeningViewModel::class.java]
         val app = application as MeloXApplication
+        systemDeletionResultTicket = savedInstanceState?.getString(SYSTEM_DELETION_RESULT_STATE)
+        app.fileOperations.restoreSystemDeletionTicket(systemDeletionResultTicket)
+        systemDeletionResultTicket = app.fileOperations.systemDeletion.registryTicket(systemDeletionResultTicket)
         dspViewModel = ViewModelProvider(this, viewModelFactory {
             initializer { DspViewModel(app.dspSettings, app.dspRuntime, app.backupMutationBarrier) }
         })[DspViewModel::class.java]
@@ -393,7 +407,8 @@ class MainActivity : ComponentActivity() {
                         finally {
                             try { dspViewModel.setVisible(false) }
                             finally {
-                                try { fileOperationsViewModel.setVisible(false) }
+                                try { fileOperationsViewModel.setVisible(false,
+                                    preserveSystemConfirmation = isChangingConfigurations && app.fileOperations.systemDeletion.hasLaunchedConfirmation) }
                                 finally { transferPresentationBinding?.close() }
                             }
                         }
@@ -402,6 +417,14 @@ class MainActivity : ComponentActivity() {
             },
         )
         uiPresentationBinding = exactActivity
+        systemDeletionPresentation = app.fileOperations.systemDeletion.bindPresentation(lifecycleScope,
+            eligible = { featureForeground && exactActivity.isCurrent && exactWindow.visibility.value.visible &&
+                probeViewModel.uiState.value.page == ProbePage.LIBRARY },
+            launch = { pendingIntent ->
+                systemDeletionResultTicket = app.fileOperations.systemDeletion.savedTicket()
+                try { systemDeletionLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(pendingIntent.intentSender).build()) }
+                catch (failure: Exception) { systemDeletionResultTicket = null; throw failure }
+            })
         transferPresentationBinding = transferViewModel.bindPresentation {
             transferForeground && exactActivity.isCurrent && exactWindow.visibility.value.visible &&
                 probeViewModel.uiState.value.page == ProbePage.TRANSFER
@@ -474,6 +497,12 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(SYSTEM_DELETION_RESULT_STATE,
+            (application as MeloXApplication).fileOperations.systemDeletion.savedTicket() ?: systemDeletionResultTicket)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         watchWindowRuntime?.windowFocusChanged(hasFocus)
@@ -491,7 +520,13 @@ class MainActivity : ComponentActivity() {
         if (uiPresentationBinding?.isCurrent == true && ::metingSettingsViewModel.isInitialized) metingSettingsViewModel.setVisible(false)
         if (uiPresentationBinding?.isCurrent == true && ::metadataLookupViewModel.isInitialized) metadataLookupViewModel.setVisible(false)
         if (uiPresentationBinding?.isCurrent == true && ::dspViewModel.isInitialized) dspViewModel.setVisible(false)
-        if (uiPresentationBinding?.isCurrent == true && ::fileOperationsViewModel.isInitialized) fileOperationsViewModel.setVisible(false)
+        if (uiPresentationBinding?.isCurrent == true && ::fileOperationsViewModel.isInitialized) {
+            val deletion = (application as MeloXApplication).fileOperations.systemDeletion
+            val preserve = isChangingConfigurations && deletion.hasLaunchedConfirmation
+            fileOperationsViewModel.setVisible(false, preserveSystemConfirmation = preserve)
+        }
+        if (isChangingConfigurations) systemDeletionPresentation?.closeForRecreation() else systemDeletionPresentation?.close()
+        systemDeletionPresentation = null
         try {
             transferPresentationBinding?.close()
             transferPresentationBinding = null
@@ -517,7 +552,13 @@ class MainActivity : ComponentActivity() {
         if (::metadataLookupViewModel.isInitialized && (!visible || page !in setOf(ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP))) {
             metadataLookupViewModel.setVisible(false)
         }
-        if (::fileOperationsViewModel.isInitialized) fileOperationsViewModel.setVisible(visible && page == ProbePage.LIBRARY)
+        if (::fileOperationsViewModel.isInitialized) {
+            val deletion = (application as MeloXApplication).fileOperations.systemDeletion
+            val selected = page == ProbePage.LIBRARY
+            fileOperationsViewModel.setVisible(visible && selected,
+                preserveSystemConfirmation = selected && deletion.hasLaunchedConfirmation)
+            deletion.visibilityChanged()
+        }
         if (::dspViewModel.isInitialized) dspViewModel.setVisible(visible && page == ProbePage.DSP)
         if (::aboutViewModel.isInitialized) aboutViewModel.setVisible(visible && page == ProbePage.HELP)
         if (::backupViewModel.isInitialized) {
@@ -1603,6 +1644,25 @@ private fun PlaybackStatus(state: ProbeUiState, viewModel: ProbeViewModel, visib
         if (visibleNow()) viewModel.reconnectPlayback()
     }
     if (playback.hasError) BodyText(stringResource(R.string.probe_playback_error), isError = true)
+    state.outputSafety?.let { safety ->
+        val reason = when (safety.issue) {
+            PlaybackOutputSafetyIssue.HEADPHONES_DISCONNECTED -> R.string.playback_output_headphones_removed
+            PlaybackOutputSafetyIssue.OUTPUT_CHANGED -> R.string.playback_output_changed
+            PlaybackOutputSafetyIssue.OBSERVATION_UNAVAILABLE -> R.string.playback_output_unavailable
+            PlaybackOutputSafetyIssue.CONFIRM_OUTPUT, null -> null
+        }
+        reason?.let { BodyText(stringResource(it), isError = true) }
+        if (!safety.deviceObservationAvailable) BodyText(stringResource(R.string.playback_output_observation_missing))
+        if (playback.hasMedia && !safety.actualOutputKnown && safety.confirmationId == null) {
+            BodyText(stringResource(if (safety.expectedOutputKnown) R.string.playback_output_expected else R.string.playback_output_unverified))
+        }
+        safety.confirmationId?.let { token ->
+            BodyText(stringResource(R.string.playback_output_confirmation))
+            ProbeButton(stringResource(R.string.playback_output_confirm_play), enabled = !state.playbackCommandPending && playback.isConnected) {
+                if (visibleNow()) viewModel.confirmOutputAndPlay(token)
+            }
+        }
+    }
     if (state.playbackCommandPending) {
         BodyText(stringResource(R.string.playback_preparing_queue))
         ProbeButton(stringResource(R.string.playback_cancel_prepare)) { if (visibleNow()) viewModel.pause() }

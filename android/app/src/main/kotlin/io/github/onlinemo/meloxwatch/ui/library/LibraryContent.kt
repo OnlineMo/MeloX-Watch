@@ -418,6 +418,12 @@ private fun LazyListScope.detailContent(state: LibraryUiState, model: LibraryVie
     item(key = "library:detail-art") { TrackArtwork(track, state.preferences.artworkReadPath, revision = state.artworkRevision) }
     item { LibraryText(track.title, primary = true) }
     item(key = "library:detail-file-actions") { FileTrackActions(track, state.page?.view?.revision ?: 0L) }
+    if (track.cueReference == null && track.availability != LibraryAvailability.REMOVED) item(key = "library:detail-relink") {
+        LibraryButton(stringResource(R.string.library_relink_title), !pending) {
+            sources.beginRelink(track.trackKey, track.title)
+            model.show(LibraryScreen.SOURCES)
+        }
+    }
     item { LibraryText(stringResource(R.string.library_display_artist_value, track.displayArtist ?: stringResource(R.string.library_unknown_artist))) }
     item { LibraryText(stringResource(R.string.library_display_album_value, track.displayAlbum ?: stringResource(R.string.library_unknown_album))) }
     item { LibraryText(stringResource(R.string.library_file_value, track.filename)) }
