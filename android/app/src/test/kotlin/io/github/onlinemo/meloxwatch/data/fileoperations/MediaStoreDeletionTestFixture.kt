@@ -28,6 +28,7 @@ import io.github.onlinemo.meloxwatch.data.local.LocalSourceSpec
 import io.github.onlinemo.meloxwatch.data.local.ObservedCandidate
 import io.github.onlinemo.meloxwatch.data.local.ObservedCapability
 import io.github.onlinemo.meloxwatch.data.scan.ScanCounters
+import io.github.onlinemo.meloxwatch.data.scan.MetadataOutcome
 import io.github.onlinemo.meloxwatch.data.scan.ScanCoverage
 import io.github.onlinemo.meloxwatch.data.scan.ScanMode
 import io.github.onlinemo.meloxwatch.playback.PlaybackEngineReleaseGuard
@@ -87,7 +88,7 @@ abstract class MediaStoreDeletionTestFixture : FileOperationRoomTestFixture() {
         source = checkNotNull(library.source(source.spec.sourceId))
     }
 
-    private fun metadataOutcome(id: Long) = io.github.onlinemo.meloxwatch.data.scan.MetadataOutcome(objectId(id),
+    private fun metadataOutcome(id: Long) = MetadataOutcome(objectId(id),
         LocalAudioMetadata(title = "Fixture title", artists = listOf("Fixture artist"), durationMs = 90_000L, mimeType = "audio/mpeg"))
 
     protected fun mediaRepository(gate: FileSystemDeletionGate, journalPort: FileOperationJournal = journal): FileOperationsRepository {
