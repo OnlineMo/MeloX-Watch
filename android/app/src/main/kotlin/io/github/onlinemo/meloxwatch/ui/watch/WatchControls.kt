@@ -39,9 +39,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -50,17 +53,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 
 /** Static watch surfaces, system fonts and original geometric icons; no remote assets or animation. */
 object WatchPalette {
     val Background = Color.Black
-    val Row = Color(0xff1a1a1a)
-    val Raised = Color(0xff262626)
+    val Row = Color(0xff212121)
+    val Raised = Color(0xff2b2b2b)
     val Pressed = Color(0xff3a3a3a)
     val Text = Color.White
     val Secondary = Color(0xffc7c7cc)
     val Disabled = Color(0xffadadad)
-    val Accent = Color(0xffff375f)
+    val Accent = Color(0xffff3b4e)
     val Focus = Color(0xff8a8a8a)
     val Outline = Color.White.copy(alpha = 0.14f)
 }
@@ -102,6 +106,85 @@ fun WatchActionRow(
     WatchContentRow(enabled = enabled, primary = primary, selected = selected, onClick = onClick) {
         WatchText(label, Modifier.fillMaxWidth(), primary = true, enabled = enabled)
     }
+}
+
+/** Navigation keeps a single full-row target, including the icon and disclosure. */
+@Composable
+fun WatchNavigationRow(
+    label: String,
+    glyph: WatchGlyph,
+    enabled: Boolean = true,
+    selected: Boolean? = null,
+    onClick: () -> Unit,
+) {
+    val colors = LocalWatchThemeColors.current
+    val fonts = LocalWatchThemeFonts.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(watchSpacing(19.dp))
+    val selection = if (selected == null) Modifier else Modifier.semantics { this.selected = selected }
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
+            .background(if (pressed) colors.pressed else colors.surface)
+            .then(if (focused || selected == true) Modifier.border(2.dp,
+                if (focused) colors.focus else colors.accent, shape) else Modifier)
+            .then(selection)
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled,
+                role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
+        val gap = watchSpacing(8.dp)
+        val iconSize = watchSpacing(24.dp)
+        val disclosureSize = watchSpacing(14.dp)
+        val contentModifier = Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = watchSpacing(12.dp))
+        val labelText: @Composable (Modifier) -> Unit = { modifier ->
+            BasicText(label, modifier, style = TextStyle(
+                color = if (enabled) colors.text else colors.disabled,
+                fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight,
+                fontSynthesis = FontSynthesis.None, fontSize = 16.sp, lineHeight = 22.sp))
+        }
+        // 大字保留换行；窄列让出披露图标和横向装饰，不压缩文字或触区。
+        if (maxWidth - horizontal * 2f >= iconSize + disclosureSize + gap * 2f + 48.dp) {
+            Row(contentModifier, verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(gap)) {
+                WatchSymbol(glyph, if (enabled) colors.accent else colors.disabled, Modifier.size(iconSize))
+                labelText(Modifier.weight(1f))
+                WatchSymbol(WatchGlyph.CHEVRON, if (enabled) colors.secondary else colors.disabled,
+                    Modifier.size(disclosureSize))
+            }
+        } else {
+            Column(contentModifier, verticalArrangement = Arrangement.spacedBy(gap)) {
+                WatchSymbol(glyph, if (enabled) colors.accent else colors.disabled, Modifier.size(iconSize))
+                labelText(Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+fun WatchSectionTitle(title: String) {
+    val fonts = LocalWatchThemeFonts.current
+    BasicText(title, Modifier.fillMaxWidth()
+        .padding(start = watchSpacing(12.dp), end = watchSpacing(12.dp),
+            top = watchSpacing(12.dp), bottom = watchSpacing(4.dp)).semantics { heading() },
+        style = TextStyle(color = LocalWatchThemeColors.current.secondary,
+            fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight,
+            fontSynthesis = FontSynthesis.None, fontSize = 14.sp, lineHeight = 20.sp,
+            textAlign = if (LocalConfiguration.current.isScreenRound) TextAlign.Center else TextAlign.Start))
+}
+
+@Composable
+fun WatchPageTitle(title: String) {
+    val fonts = LocalWatchThemeFonts.current
+    val colors = LocalWatchThemeColors.current
+    val titleColor = if (themeContrast(colors.accent.toArgb(), colors.background.toArgb()) >= 4.5)
+        colors.accent else colors.text
+    BasicText(title, Modifier.fillMaxWidth().semantics { heading() }, style = TextStyle(
+        color = titleColor, fontFamily = fonts.originalFamily,
+        fontWeight = fonts.originalWeight, fontSynthesis = FontSynthesis.None,
+        fontSize = 18.sp, lineHeight = 24.sp, textAlign = TextAlign.Center))
 }
 
 /** The visible row owns its whole touch area; adjacent actions never share an enlarged hit target. */
@@ -241,7 +324,10 @@ fun WatchChoiceRow(label: String, selected: Boolean, enabled: Boolean = true, on
     }
 }
 
-enum class WatchGlyph { MENU, BACK, PLAY, PAUSE, PREVIOUS, NEXT, QUEUE }
+enum class WatchGlyph {
+    MENU, BACK, PLAY, PAUSE, PREVIOUS, NEXT, QUEUE, MUSIC, LIBRARY, ALBUM, ARTIST, FOLDER,
+    LYRICS, SETTINGS, VOLUME, TIMER, TRANSFER, BACKUP, SEARCH, HELP, INFO, CHEVRON,
+}
 
 @Composable
 fun WatchCircleButton(
@@ -290,6 +376,80 @@ private fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
         when (glyph) {
             WatchGlyph.MENU, WatchGlyph.QUEUE -> for (y in listOf(0.25f, 0.5f, 0.75f)) line(0.14f, y, 0.86f, y)
             WatchGlyph.BACK -> { line(0.65f, 0.15f, 0.3f, 0.5f); line(0.3f, 0.5f, 0.65f, 0.85f) }
+            WatchGlyph.CHEVRON -> { line(0.35f, 0.2f, 0.65f, 0.5f); line(0.65f, 0.5f, 0.35f, 0.8f) }
+            WatchGlyph.MUSIC -> {
+                line(0.35f, 0.2f, 0.8f, 0.12f); line(0.35f, 0.2f, 0.35f, 0.73f); line(0.8f, 0.12f, 0.8f, 0.65f)
+                drawCircle(color, width * 0.13f, Offset(width * 0.23f, height * 0.75f))
+                drawCircle(color, width * 0.13f, Offset(width * 0.68f, height * 0.67f))
+            }
+            WatchGlyph.LIBRARY -> {
+                line(0.15f, 0.15f, 0.15f, 0.85f); line(0.35f, 0.15f, 0.35f, 0.85f)
+                line(0.57f, 0.17f, 0.57f, 0.85f); line(0.7f, 0.19f, 0.86f, 0.83f)
+            }
+            WatchGlyph.ALBUM -> {
+                drawRoundRect(color, Offset(width * 0.12f, height * 0.12f), Size(width * 0.76f, height * 0.76f),
+                    CornerRadius(width * 0.12f), style = Stroke(stroke))
+                drawCircle(color, width * 0.21f, style = Stroke(stroke))
+                drawCircle(color, width * 0.045f)
+            }
+            WatchGlyph.ARTIST -> {
+                drawCircle(color, width * 0.18f, Offset(width * 0.5f, height * 0.29f), style = Stroke(stroke))
+                drawArc(color, 180f, 180f, false, Offset(width * 0.17f, height * 0.52f),
+                    Size(width * 0.66f, height * 0.6f), style = Stroke(stroke))
+            }
+            WatchGlyph.FOLDER -> {
+                val path = Path().apply {
+                    moveTo(width * 0.12f, height * 0.3f); lineTo(width * 0.12f, height * 0.18f)
+                    lineTo(width * 0.4f, height * 0.18f); lineTo(width * 0.5f, height * 0.3f)
+                    lineTo(width * 0.88f, height * 0.3f); lineTo(width * 0.88f, height * 0.82f)
+                    lineTo(width * 0.12f, height * 0.82f); close()
+                }
+                drawPath(path, color, style = Stroke(stroke))
+            }
+            WatchGlyph.LYRICS -> {
+                drawRoundRect(color, Offset(width * 0.1f, height * 0.14f), Size(width * 0.8f, height * 0.72f),
+                    CornerRadius(width * 0.1f), style = Stroke(stroke))
+                line(0.25f, 0.35f, 0.75f, 0.35f); line(0.25f, 0.5f, 0.65f, 0.5f); line(0.25f, 0.65f, 0.75f, 0.65f)
+            }
+            WatchGlyph.SETTINGS -> {
+                drawCircle(color, width * 0.24f, style = Stroke(stroke)); drawCircle(color, width * 0.08f, style = Stroke(stroke))
+                for ((x, y) in listOf(0.5f to 0.08f, 0.8f to 0.2f, 0.92f to 0.5f, 0.8f to 0.8f,
+                    0.5f to 0.92f, 0.2f to 0.8f, 0.08f to 0.5f, 0.2f to 0.2f)) {
+                    line(0.5f + (x - 0.5f) * 0.64f, 0.5f + (y - 0.5f) * 0.64f, x, y)
+                }
+            }
+            WatchGlyph.VOLUME -> {
+                val path = Path().apply {
+                    moveTo(width * 0.12f, height * 0.36f); lineTo(width * 0.3f, height * 0.36f)
+                    lineTo(width * 0.52f, height * 0.18f); lineTo(width * 0.52f, height * 0.82f)
+                    lineTo(width * 0.3f, height * 0.64f); lineTo(width * 0.12f, height * 0.64f); close()
+                }
+                drawPath(path, color, style = Stroke(stroke))
+                drawArc(color, -60f, 120f, false, Offset(width * 0.47f, height * 0.19f),
+                    Size(width * 0.4f, height * 0.62f), style = Stroke(stroke))
+            }
+            WatchGlyph.TIMER -> {
+                drawCircle(color, width * 0.35f, Offset(width * 0.5f, height * 0.55f), style = Stroke(stroke))
+                line(0.4f, 0.06f, 0.6f, 0.06f); line(0.5f, 0.2f, 0.5f, 0.08f)
+                line(0.5f, 0.32f, 0.5f, 0.55f); line(0.5f, 0.55f, 0.68f, 0.55f)
+            }
+            WatchGlyph.TRANSFER -> {
+                line(0.3f, 0.15f, 0.3f, 0.82f); line(0.15f, 0.3f, 0.3f, 0.15f); line(0.3f, 0.15f, 0.45f, 0.3f)
+                line(0.7f, 0.18f, 0.7f, 0.85f); line(0.55f, 0.7f, 0.7f, 0.85f); line(0.7f, 0.85f, 0.85f, 0.7f)
+            }
+            WatchGlyph.BACKUP -> {
+                line(0.5f, 0.12f, 0.5f, 0.62f); line(0.3f, 0.42f, 0.5f, 0.62f); line(0.5f, 0.62f, 0.7f, 0.42f)
+                line(0.15f, 0.62f, 0.15f, 0.85f); line(0.15f, 0.85f, 0.85f, 0.85f); line(0.85f, 0.85f, 0.85f, 0.62f)
+            }
+            WatchGlyph.SEARCH -> {
+                drawCircle(color, width * 0.27f, Offset(width * 0.4f, height * 0.4f), style = Stroke(stroke))
+                line(0.61f, 0.61f, 0.88f, 0.88f)
+            }
+            WatchGlyph.INFO, WatchGlyph.HELP -> {
+                drawCircle(color, width * 0.38f, style = Stroke(stroke))
+                drawCircle(color, width * 0.045f, Offset(width * 0.5f, height * 0.29f))
+                line(0.5f, 0.45f, 0.5f, 0.73f)
+            }
             WatchGlyph.PLAY -> triangle(0.27f, 0.85f)
             WatchGlyph.PAUSE -> {
                 drawRect(color, Offset(width * 0.23f, height * 0.17f), Size(width * 0.18f, height * 0.66f))

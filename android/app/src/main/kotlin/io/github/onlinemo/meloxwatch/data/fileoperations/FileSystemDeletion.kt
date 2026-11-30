@@ -100,7 +100,7 @@ class FileSystemDeletionOwner : FileSystemDeletionGate {
             active.launching = scope.launch {
                 try {
                     active.beforeLaunch()
-                    if (closed || presentation !== this || pending !== active || active.retired || !eligible()) {
+                    if (closed || presentation !== this@Presentation || pending !== active || active.retired || !eligible()) {
                         active.result.complete(FileSystemDeletionOutcome(false, true, launchFailed = true))
                         return@launch
                     }

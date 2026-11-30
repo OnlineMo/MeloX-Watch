@@ -154,6 +154,9 @@ import io.github.onlinemo.meloxwatch.ui.playlists.playlistPickerContent
 import io.github.onlinemo.meloxwatch.ui.playlists.playlistReference
 import io.github.onlinemo.meloxwatch.ui.playlists.playlistsContent
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPageTitle
+import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchCircleButton
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPalette
@@ -1107,7 +1110,7 @@ private fun ProbeApp(
                     preferences.effective.artworkReadPath, library.artworkRevision, exactPage, physicalCircle) {
                 NowPlayingContent(screenShape, state, viewModel, playlistEntry,
                     preferences.effective.artworkReadPath, library.artworkRevision, visiblePage,
-                    onMenu = openMenu)
+                    physicalCircle = physicalCircle, onMenu = openMenu)
                 }
             } else {
                 val listContent: @Composable () -> Unit = {
@@ -1116,7 +1119,8 @@ private fun ProbeApp(
                         onInputFocus = { within, direct ->
                             if (page in setOf(ProbePage.SEEK, ProbePage.VOLUME)) viewModel.setPlaybackInputFocused(page, within, direct)
                         },
-                        onVisibleKeys = recordVisibleKeys) {
+                        onVisibleKeys = recordVisibleKeys,
+                        compactRows = page in setOf(ProbePage.HOME, ProbePage.SETTINGS, ProbePage.LIBRARY, ProbePage.QUEUE)) {
                         if (page == ProbePage.QUEUE) {
                             item(key = "player:menu") {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
@@ -1300,15 +1304,18 @@ private fun ProbeApp(
                                 SleepTimerSummaryPreferences(preferencesViewModel) { viewModel.showPage(ProbePage.SLEEP_TIMER) }
                             }
                             ProbePage.SETTINGS -> {
-                                item(key = "settings:seek") { ProbeButton(stringResource(R.string.playback_seek_open)) { viewModel.showPage(ProbePage.SEEK) } }
-                                item(key = "settings:volume") { ProbeButton(stringResource(R.string.input_media_volume_title)) { viewModel.showPage(ProbePage.VOLUME) } }
-                                item(key = "settings:dsp") { ProbeButton(stringResource(R.string.dsp_title)) { viewModel.showPage(ProbePage.DSP) } }
-                                item(key = "settings:appearance") { ProbeButton(stringResource(R.string.appearance_title)) { viewModel.showPage(ProbePage.APPEARANCE) } }
-                                item(key = "settings:lyrics") { ProbeButton(stringResource(R.string.lyrics_settings)) { viewModel.showPage(ProbePage.LYRICS_OPTIONS) } }
-                                item(key = "settings:timer") { ProbeButton(stringResource(R.string.sleep_timer_title)) { viewModel.showPage(ProbePage.SLEEP_TIMER) } }
-                                item(key = "settings:meting") { ProbeButton(stringResource(R.string.online_meting)) { viewModel.showPage(ProbePage.METING) } }
+                                homeSection("settings:group:playback", R.string.watch_menu_listen)
+                                item(key = "settings:seek") { WatchNavigationRow(stringResource(R.string.playback_seek_open), WatchGlyph.PLAY) { viewModel.showPage(ProbePage.SEEK) } }
+                                item(key = "settings:volume") { WatchNavigationRow(stringResource(R.string.input_media_volume_title), WatchGlyph.VOLUME) { viewModel.showPage(ProbePage.VOLUME) } }
+                                item(key = "settings:dsp") { WatchNavigationRow(stringResource(R.string.dsp_title), WatchGlyph.SETTINGS) { viewModel.showPage(ProbePage.DSP) } }
+                                item(key = "settings:timer") { WatchNavigationRow(stringResource(R.string.sleep_timer_title), WatchGlyph.TIMER) { viewModel.showPage(ProbePage.SLEEP_TIMER) } }
+                                homeSection("settings:group:display", R.string.appearance_title)
+                                item(key = "settings:appearance") { WatchNavigationRow(stringResource(R.string.appearance_title), WatchGlyph.ALBUM) { viewModel.showPage(ProbePage.APPEARANCE) } }
+                                item(key = "settings:lyrics") { WatchNavigationRow(stringResource(R.string.lyrics_settings), WatchGlyph.LYRICS) { viewModel.showPage(ProbePage.LYRICS_OPTIONS) } }
+                                homeSection("settings:group:online", R.string.online_title)
+                                item(key = "settings:meting") { WatchNavigationRow(stringResource(R.string.online_meting), WatchGlyph.MUSIC) { viewModel.showPage(ProbePage.METING) } }
                                 item(key = "settings:preferences") {
-                                    BodyText(stringResource(R.string.watch_settings_general), isPrimary = true)
+                                    WatchSectionTitle(stringResource(R.string.watch_settings_general))
                                     PreferencesControls(preferencesViewModel, onCancel = returnHome,
                                         onBluetoothLyrics = {
                                             activity.startActivity(Intent(activity, BluetoothLyricsSettingsActivity::class.java))
@@ -1411,6 +1418,7 @@ private fun ProbePageContent(
     physicalCircle: BackgroundRoundClip?,
     onInputFocus: (Boolean, Boolean) -> Unit = { _, _ -> },
     onVisibleKeys: ((List<Any>) -> Unit)? = null,
+    compactRows: Boolean = false,
     content: LazyListScope.() -> Unit,
 ) {
     val listState = rememberLazyListState()
@@ -1462,7 +1470,7 @@ private fun ProbePageContent(
                 .watchRotaryInput(visible, ownerKey, onInputFocus, scrollRotary),
             state = listState,
             contentPadding = PaddingValues(top = verticalInset, bottom = verticalInset + watchSpacing(12.dp)),
-            verticalArrangement = Arrangement.spacedBy(watchSpacing(10.dp)),
+            verticalArrangement = Arrangement.spacedBy(watchSpacing(if (compactRows) 4.dp else 10.dp)),
             content = content,
         )
     }
@@ -1470,9 +1478,7 @@ private fun ProbePageContent(
 
 private fun LazyListScope.homeSection(key: String, title: Int) {
     item(key = key) {
-        WatchText(stringResource(title), Modifier.fillMaxWidth()
-            .padding(horizontal = watchSpacing(12.dp), vertical = watchSpacing(4.dp))
-            .semantics { heading() })
+        WatchSectionTitle(stringResource(title))
     }
 }
 
@@ -1485,25 +1491,27 @@ private fun LazyListScope.homeContent(
     openSettings: () -> Unit,
     openSources: () -> Unit,
 ) {
-    item(key = "menu:close") { ProbeButton(stringResource(R.string.watch_close_menu), primary = true, onClick = viewModel::closeMenu) }
+    item(key = "menu:close") {
+        WatchNavigationRow(stringResource(R.string.watch_close_menu), WatchGlyph.BACK, onClick = viewModel::closeMenu)
+    }
     homeSection("menu:group:listen", R.string.watch_menu_listen)
-    item { ProbeButton(stringResource(R.string.probe_playback)) { viewModel.showPage(ProbePage.PLAYBACK) } }
-    item { ProbeButton(stringResource(R.string.playback_queue), onClick = { viewModel.showPage(ProbePage.QUEUE) }) }
-    item { ProbeButton(stringResource(R.string.watch_listening_lyrics)) { viewModel.showPage(ProbePage.LYRICS) } }
+    item { WatchNavigationRow(stringResource(R.string.probe_playback), WatchGlyph.PLAY) { viewModel.showPage(ProbePage.PLAYBACK) } }
+    item { WatchNavigationRow(stringResource(R.string.playback_queue), WatchGlyph.QUEUE, onClick = { viewModel.showPage(ProbePage.QUEUE) }) }
+    item { WatchNavigationRow(stringResource(R.string.watch_listening_lyrics), WatchGlyph.LYRICS) { viewModel.showPage(ProbePage.LYRICS) } }
     homeSection("menu:group:library", R.string.watch_menu_library)
-    item { ProbeButton(stringResource(R.string.library_title), primary = true) { viewModel.showPage(ProbePage.LIBRARY) } }
-    item { ProbeButton(stringResource(R.string.playlist_heading)) { viewModel.showPage(ProbePage.PLAYLISTS) } }
-    item { ProbeButton(stringResource(R.string.library_sources), onClick = openSources) }
-    item { ProbeButton(stringResource(R.string.online_title)) { viewModel.showPage(ProbePage.ONLINE) } }
+    item { WatchNavigationRow(stringResource(R.string.library_title), WatchGlyph.LIBRARY) { viewModel.showPage(ProbePage.LIBRARY) } }
+    item { WatchNavigationRow(stringResource(R.string.playlist_heading), WatchGlyph.QUEUE) { viewModel.showPage(ProbePage.PLAYLISTS) } }
+    item { WatchNavigationRow(stringResource(R.string.library_sources), WatchGlyph.FOLDER, onClick = openSources) }
+    item { WatchNavigationRow(stringResource(R.string.online_title), WatchGlyph.MUSIC) { viewModel.showPage(ProbePage.ONLINE) } }
     homeSection("menu:group:preferences", R.string.watch_menu_preferences)
-    item { ProbeButton(stringResource(R.string.playback_settings), onClick = { viewModel.showPage(ProbePage.SETTINGS) }) }
-    item { ProbeButton(stringResource(R.string.transfer_title), onClick = { viewModel.showPage(ProbePage.TRANSFER) }) }
-    item { ProbeButton(stringResource(R.string.backup_ui_title), onClick = { viewModel.showPage(ProbePage.BACKUP) }) }
-    item { ProbeButton(stringResource(R.string.help_title), onClick = { viewModel.showPage(ProbePage.HELP) }) }
+    item { WatchNavigationRow(stringResource(R.string.playback_settings), WatchGlyph.SETTINGS, onClick = { viewModel.showPage(ProbePage.SETTINGS) }) }
+    item { WatchNavigationRow(stringResource(R.string.transfer_title), WatchGlyph.TRANSFER, onClick = { viewModel.showPage(ProbePage.TRANSFER) }) }
+    item { WatchNavigationRow(stringResource(R.string.backup_ui_title), WatchGlyph.BACKUP, onClick = { viewModel.showPage(ProbePage.BACKUP) }) }
+    item { WatchNavigationRow(stringResource(R.string.help_title), WatchGlyph.HELP, onClick = { viewModel.showPage(ProbePage.HELP) }) }
     item(key = "menu:device-checks") {
         var expanded by rememberSaveable { mutableStateOf(false) }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ProbeButton(stringResource(R.string.watch_device_checks)) { expanded = !expanded }
+            WatchNavigationRow(stringResource(R.string.watch_device_checks), WatchGlyph.INFO) { expanded = !expanded }
             if (expanded) {
                 BodyText(stringResource(R.string.probe_intro))
                 ProbeButton(stringResource(R.string.probe_open_audio), !state.isReading, onClick = openDocument)
@@ -1602,6 +1610,7 @@ private fun NowPlayingContent(
     artworkPath: ArtworkReadPath,
     artworkRevision: Long,
     visible: Boolean,
+    physicalCircle: BackgroundRoundClip?,
     onMenu: () -> Unit,
 ) {
     val playback = state.playback
@@ -1617,6 +1626,12 @@ private fun NowPlayingContent(
         },
         transport = { centerSize, horizontal -> WatchTransport(state, viewModel, centerSize, horizontal) },
         visible = visible,
+        progressFraction = if (state.inputControls.showMainProgress && playback.hasMedia) {
+            playback.durationMs?.takeIf { it > 0L }?.let { duration ->
+                playback.positionMs.coerceIn(0L, duration).toDouble() / duration.toDouble()
+            }
+        } else null,
+        physicalCircle = physicalCircle,
         scrollRequest = state.nowPlayingScrollRequest,
         isScrollRequestCurrent = viewModel::isNowPlayingScrollRequestCurrent,
         onInputFocus = { within, direct -> viewModel.setPlaybackInputFocused(ProbePage.PLAYBACK, within, direct) },
@@ -1631,8 +1646,8 @@ private fun NowPlayingContent(
             ProbeButton(stringResource(R.string.library_title), primary = true) { viewModel.showPage(ProbePage.LIBRARY) }
         }
         if (state.inputControls.showMainProgress) PlaybackProgressControl(state, viewModel, SeekGestureSurface.MAIN_PROGRESS)
-        ProbeButton(stringResource(R.string.watch_playback_actions)) { viewModel.showPage(ProbePage.PLAYBACK_ACTIONS) }
-        ProbeButton(stringResource(R.string.watch_playback_details)) { viewModel.showPage(ProbePage.PLAYBACK_DETAILS) }
+        WatchNavigationRow(stringResource(R.string.watch_playback_actions), WatchGlyph.MENU) { viewModel.showPage(ProbePage.PLAYBACK_ACTIONS) }
+        WatchNavigationRow(stringResource(R.string.watch_playback_details), WatchGlyph.INFO) { viewModel.showPage(ProbePage.PLAYBACK_DETAILS) }
     }
 }
 
@@ -2125,13 +2140,7 @@ private fun OperationStatus(state: ProbeUiState, onCancel: () -> Unit, onRetryQu
 
 @Composable
 private fun PageTitle(title: String) {
-    Text(
-        title,
-        modifier = Modifier.fillMaxWidth(),
-        style = MaterialTheme.typography.titleLarge,
-        color = PrimaryText,
-        textAlign = TextAlign.Center,
-    )
+    WatchPageTitle(title)
 }
 
 @Composable

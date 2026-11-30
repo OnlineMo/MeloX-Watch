@@ -267,8 +267,8 @@ internal object ThemeBuiltins {
     fun manifest(theme: BuiltinTheme): ThemeManifest {
         val palette = when (theme) {
             BuiltinTheme.DARK -> ThemePalette(
-                0xff000000.toInt(), 0xff1a1a1a.toInt(), 0xff262626.toInt(), 0xff3a3a3a.toInt(),
-                0xffffffff.toInt(), 0xffc7c7cc.toInt(), 0xffff375f.toInt(), 0xffffb4ab.toInt(),
+                0xff000000.toInt(), 0xff212121.toInt(), 0xff2b2b2b.toInt(), 0xff3a3a3a.toInt(),
+                0xffffffff.toInt(), 0xffc7c7cc.toInt(), 0xffff3b4e.toInt(), 0xffffb4ab.toInt(),
                 0xff8a8a8a.toInt(), 0xffadadad.toInt(),
             )
             BuiltinTheme.LIGHT -> ThemePalette(

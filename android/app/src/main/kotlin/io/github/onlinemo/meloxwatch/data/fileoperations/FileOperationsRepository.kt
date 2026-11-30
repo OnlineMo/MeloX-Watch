@@ -5,6 +5,7 @@ import io.github.onlinemo.meloxwatch.data.library.LibraryException
 import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
 import io.github.onlinemo.meloxwatch.data.library.LibrarySourceState
 import io.github.onlinemo.meloxwatch.data.local.LocalProviderIo
+import io.github.onlinemo.meloxwatch.data.local.LocalSourceKind
 import io.github.onlinemo.meloxwatch.data.local.SourceReadException
 import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
 import kotlinx.coroutines.CancellationException
@@ -454,7 +455,7 @@ class FileOperationsRepository(
     private suspend fun applyPhysical(record: FileOperationRecord, item: FileOperationItem,
         reservation: FilePlaybackReservation, onCallerLost: () -> Unit): FileOperationItem {
         if (record.command.kind == FileOperationKind.DELETE_ORIGINAL &&
-            item.target.descriptor?.source?.spec?.kind == io.github.onlinemo.meloxwatch.data.local.LocalSourceKind.MEDIA_STORE &&
+            item.target.descriptor?.source?.spec?.kind == LocalSourceKind.MEDIA_STORE &&
             worker { journal.pendingSystemDeletion() } != null) fail(FileOperationIssue.RECOVERY_REQUIRED)
         try {
             return worker { signal -> physical.apply(item, record.command, record.sourceDeletionConfirmed, signal, journal::updateItem) }
