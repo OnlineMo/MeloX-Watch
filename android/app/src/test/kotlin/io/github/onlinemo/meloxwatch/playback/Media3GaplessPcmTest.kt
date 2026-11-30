@@ -15,6 +15,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -53,22 +54,30 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.ArrayDeque
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -215,6 +224,235 @@ class Media3GaplessPcmTest {
                 database.close()
                 provider.close()
             }
+        }
+    }
+
+    @Test(timeout = 30_000L)
+    fun aControllerPauseDuringActualWaveRepreparationRetiresItsVisiblePlayIntentBeforeTheSourceReturns() {
+        val application = RuntimeEnvironment.getApplication()
+        val database = Room.databaseBuilder(application, MeloXDatabase::class.java,
+            File(temporaryFolder.root, "prepare-pause-pcm.db").absolutePath).build()
+        val store = RoomQueueStore(database)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val provider = RecordingTrackProvider(realtime = true)
+        val runtime = DspRuntime()
+        val sinkErrors = AtomicInteger()
+        val failures = mutableListOf<QueuePlaybackFailure>()
+        val gate = SourceOpenGate()
+        val nextOpen = AtomicReference<SourceOpenGate?>()
+        val samples = waveform(0, 24_000)
+        val encoded = wave(samples, SAMPLE_RATE)
+        val sourceFactory = DataSource.Factory {
+            val actual = ByteArrayDataSource(encoded)
+            object : DataSource by actual {
+                override fun open(dataSpec: DataSpec): Long {
+                    val size = actual.open(dataSpec)
+                    nextOpen.getAndSet(null)?.hold()
+                    return size
+                }
+            }
+        }
+        val renderers = object : DefaultRenderersFactory(application) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean): AudioSink = sink(context, provider, runtime, sinkErrors)
+        }.setEnableAudioFloatOutput(false).setEnableAudioTrackPlaybackParams(false)
+        val player = ExoPlayer.Builder(application).setLooper(Looper.getMainLooper())
+            .setUsePlatformDiagnostics(false).setRenderersFactory(renderers)
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(5_000, 15_000, 1_000, 2_000)
+                .setTargetBufferBytes(4 * 1024 * 1024).setPrioritizeTimeOverSizeThresholds(false)
+                .setBackBuffer(0, false).build())
+            .setMediaSourceFactory(RollingQueueMediaSourceFactory(DefaultMediaSourceFactory(sourceFactory, BoundedExtractorsFactory())))
+            .setReleaseTimeoutMs(1500L).build()
+        val coordinator = QueuePlaybackCoordinator(player, store, FixedPreferences(), scope,
+            operations = Media3PlaybackOperations(player, rollingQueueTailsEnabled = true), onFailure = failures::add)
+        var session: MediaSession? = null
+        var connection: ListenableFuture<MediaController>? = null
+        try {
+            await(scope.async {
+                coordinator.initialize()
+                val view = FrozenQueueView("prepare-pause-pcm", 1L, 1L)
+                coordinator.replace(QueueReplacementRequest("prepare-pause-pcm", null, 0L, view), QueuePageSource { offset, _ ->
+                    QueueInputPage(view, offset, if (offset == 0L) listOf(QueueEntry("entry-0",
+                        TrackKey(TrackKey.LOCAL_PROVIDER, "prepare-pause-wave"), 0L, 0L,
+                        durationMs = samples.size / FRAME_BYTES * 1000L / SAMPLE_RATE,
+                        location = LocalLocationReference("prepare-pause-location", "content://fixture/prepare-pause"))) else emptyList())
+                }, explicitPlay = true)
+            })
+            until { player.playbackState == Player.STATE_ENDED && !coordinator.state.value.preparing }
+            val ended = await(scope.async { store.snapshot() })!!
+            shadowOf(application).grantPermissions(application.packageName + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+            val created = MediaSession.Builder(application, coordinator.sessionPlayer).build().also { session = it }
+            val pending = MediaController.Builder(application, created.token).buildAsync().also { connection = it }
+            until { pending.isDone }
+            val controller = pending.get()
+            until { controller.playbackState == Player.STATE_ENDED }
+            assertFalse(controller.playWhenReady)
+            nextOpen.set(gate)
+            controller.play()
+            until { gate.entered.count == 0L && controller.playWhenReady && created.player.playWhenReady }
+            assertTrue(coordinator.state.value.preparing)
+            assertEquals(Player.STATE_BUFFERING, controller.playbackState)
+            assertFalse(player.playWhenReady)
+            assertFalse(controller.isPlaying)
+            assertSame(coordinator.sessionPlayer, created.player)
+
+            controller.pause()
+            until { !controller.playWhenReady && !created.player.playWhenReady && !coordinator.state.value.preparing }
+            assertFalse(player.playWhenReady)
+            gate.release.countDown()
+            until { gate.actualExited.count == 0L }
+            controller.prepare()
+            until { player.playbackState == Player.STATE_READY && !coordinator.state.value.preparing }
+            assertFalse(controller.playWhenReady)
+            assertFalse(controller.isPlaying)
+            val paused = await(scope.async { store.snapshot() })!!
+            assertEquals(ended.generationId, paused.generationId)
+            assertEquals(ended.queueRevision, paused.queueRevision)
+            assertEquals(ended.currentEntryId, paused.currentEntryId)
+            assertEquals(0L, paused.positionMs)
+            assertTrue(failures.isEmpty())
+            assertEquals(0, sinkErrors.get())
+
+            controller.play()
+            until { player.isPlaying && controller.isPlaying && player.currentPosition in 1L until player.duration }
+            controller.pause()
+            until { !player.playWhenReady && !controller.playWhenReady }
+            assertSame(coordinator.sessionPlayer, created.player)
+            assertEquals(0, sinkErrors.get())
+        } finally {
+            gate.release.countDown()
+            try {
+                // An unused gate owns no exit; the original open callback leaves its hold before release.
+                if (gate.entered.count == 0L) until { gate.actualExited.count == 0L }
+            } finally {
+                connection?.let { MediaController.releaseFuture(it) }
+                session?.release()
+                coordinator.detach()
+                player.release()
+                try { await(scope.async { coordinator.close() }) }
+                finally { scope.cancel(); database.close(); provider.close() }
+            }
+        }
+    }
+
+    @Test(timeout = 30_000L)
+    fun aFirstExplicitPlayCanBePausedAtResourcePreflightBeforeItsQueueIsPublished() {
+        val application = RuntimeEnvironment.getApplication()
+        val database = Room.databaseBuilder(application, MeloXDatabase::class.java,
+            File(temporaryFolder.root, "preflight-pause-pcm.db").absolutePath).build()
+        val store = RoomQueueStore(database)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val provider = RecordingTrackProvider(realtime = true)
+        val runtime = DspRuntime()
+        val sinkErrors = AtomicInteger()
+        val failures = mutableListOf<QueuePlaybackFailure>()
+        val gate = ResourcePreflightGate()
+        val nextResolution = AtomicReference<ResourcePreflightGate?>(gate)
+        val samples = waveform(0, 24_000)
+        val encoded = wave(samples, SAMPLE_RATE)
+        val renderers = object : DefaultRenderersFactory(application) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean): AudioSink = sink(context, provider, runtime, sinkErrors)
+        }.setEnableAudioFloatOutput(false).setEnableAudioTrackPlaybackParams(false)
+        val player = ExoPlayer.Builder(application).setLooper(Looper.getMainLooper())
+            .setUsePlatformDiagnostics(false).setRenderersFactory(renderers)
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(5_000, 15_000, 1_000, 2_000)
+                .setTargetBufferBytes(4 * 1024 * 1024).setPrioritizeTimeOverSizeThresholds(false)
+                .setBackBuffer(0, false).build())
+            .setMediaSourceFactory(RollingQueueMediaSourceFactory(DefaultMediaSourceFactory(
+                DataSource.Factory { ByteArrayDataSource(encoded) }, BoundedExtractorsFactory())))
+            .setReleaseTimeoutMs(1500L).build()
+        val coordinator = QueuePlaybackCoordinator(player, store, FixedPreferences(), scope,
+            // Gate the original resolveEntry preflight port, before RuntimePlaybackResource/install.
+            resolveEntry = { entry -> nextResolution.getAndSet(null)?.hold(); entry },
+            operations = Media3PlaybackOperations(player, rollingQueueTailsEnabled = true), onFailure = failures::add)
+        var session: MediaSession? = null
+        var connection: ListenableFuture<MediaController>? = null
+        var replacement: Deferred<*>? = null
+        try {
+            assertNull(await(scope.async { coordinator.initialize() }))
+            shadowOf(application).grantPermissions(application.packageName + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+            val created = MediaSession.Builder(application, coordinator.sessionPlayer).build().also { session = it }
+            val pending = MediaController.Builder(application, created.token).buildAsync().also { connection = it }
+            until { pending.isDone }
+            val controller = pending.get()
+            assertFalse(created.player.playWhenReady)
+            assertFalse(controller.playWhenReady)
+            val view = FrozenQueueView("preflight-pause-wave", 1L, 1L)
+            val source = QueuePageSource { offset, _ ->
+                QueueInputPage(view, offset, if (offset == 0L) listOf(QueueEntry("entry-preflight",
+                    TrackKey(TrackKey.LOCAL_PROVIDER, "preflight-pause-wave"), 0L, 0L,
+                    durationMs = samples.size / FRAME_BYTES * 1000L / SAMPLE_RATE,
+                    location = LocalLocationReference("preflight-pause-location", "content://fixture/preflight-pause"))) else emptyList())
+            }
+            val running = scope.async {
+                coordinator.replace(QueueReplacementRequest("first-preflight-play", null, 0L, view), source, explicitPlay = true)
+            }.also { replacement = it }
+            until { gate.entered.isCompleted && created.player.playWhenReady && controller.playWhenReady }
+            assertTrue(coordinator.state.value.preparing)
+            assertNull(coordinator.state.value.snapshot)
+            assertEquals(0, player.mediaItemCount)
+            assertFalse(player.playWhenReady)
+            assertFalse(controller.isPlaying)
+
+            controller.pause()
+            until { !created.player.playWhenReady && !controller.playWhenReady }
+            assertTrue(coordinator.state.value.preparing)
+            assertFalse(running.isCompleted)
+            gate.release.complete(Unit)
+            until { gate.actualExited.isCompleted && running.isCompleted }
+            try { await(running); throw AssertionError("Expected the original preflight owner to be cancelled") }
+            catch (_: CancellationException) { }
+            assertFalse(coordinator.state.value.preparing)
+            assertNull(await(scope.async { store.snapshot() }))
+            assertEquals(0, player.mediaItemCount)
+            assertFalse(player.playWhenReady)
+
+            await(scope.async {
+                coordinator.replace(QueueReplacementRequest("after-preflight-pause", null, 0L, view), source, explicitPlay = true)
+            })
+            until { player.playbackState == Player.STATE_ENDED && !coordinator.state.value.preparing }
+            assertTrue(provider.tracks.any { it.hasPlayed && it.bytes().isNotEmpty() })
+            assertEquals("entry-preflight", await(scope.async { store.snapshot() })?.currentEntryId)
+            assertSame(coordinator.sessionPlayer, created.player)
+            assertTrue(failures.isEmpty())
+            assertEquals(0, sinkErrors.get())
+        } finally {
+            gate.release.complete(Unit)
+            try {
+                coordinator.pauseFromSession()
+                if (gate.entered.isCompleted) until { gate.actualExited.isCompleted }
+                replacement?.let { job -> try { await(job) } catch (_: CancellationException) { } }
+            } finally {
+                connection?.let { MediaController.releaseFuture(it) }
+                session?.release()
+                coordinator.detach()
+                player.release()
+                try { await(scope.async { coordinator.close() }) }
+                finally { scope.cancel(); database.close(); provider.close() }
+            }
+        }
+    }
+
+    private class ResourcePreflightGate {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val actualExited = CompletableDeferred<Unit>()
+        suspend fun hold() = withContext(NonCancellable) {
+            entered.complete(Unit)
+            try { withTimeout(5_000L) { release.await() } }
+            finally { actualExited.complete(Unit) }
+        }
+    }
+
+    private class SourceOpenGate {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val actualExited = CountDownLatch(1)
+        fun hold() {
+            entered.countDown()
+            try { check(release.await(5L, TimeUnit.SECONDS)) { "CONTROLLED_SOURCE_OPEN_DEADLINE" } }
+            finally { actualExited.countDown() }
         }
     }
 

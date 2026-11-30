@@ -1733,11 +1733,12 @@ internal fun WatchTransport(state: ProbeUiState, viewModel: ProbeViewModel,
     val playback = state.playback
     val previousLabel = stringResource(R.string.playback_previous)
     val nextLabel = stringResource(R.string.playback_next)
-    val centerLabel = stringResource(if (playback.isPlaying) R.string.probe_pause else R.string.probe_play)
+    val centerLabel = stringResource(if (playback.playWhenReady) R.string.probe_pause else R.string.probe_play)
     val center: @Composable () -> Unit = {
-        WatchCircleButton(centerLabel, if (playback.isPlaying) WatchGlyph.PAUSE else WatchGlyph.PLAY,
-            enabled = playback.isConnected && playback.hasMedia && (!state.playbackCommandPending || playback.isPlaying),
-            size = centerSize, emphasized = true) { if (playback.isPlaying) viewModel.pause() else viewModel.resumeCurrent() }
+        WatchCircleButton(centerLabel, if (playback.playWhenReady) WatchGlyph.PAUSE else WatchGlyph.PLAY,
+            enabled = playback.isConnected && (playback.hasMedia || playback.playWhenReady) &&
+                (!state.playbackCommandPending || playback.playWhenReady),
+            size = centerSize, emphasized = true) { if (playback.playWhenReady) viewModel.pause() else viewModel.resumeCurrent() }
     }
     val previous: @Composable () -> Unit = {
         WatchCircleButton(previousLabel, WatchGlyph.PREVIOUS,
