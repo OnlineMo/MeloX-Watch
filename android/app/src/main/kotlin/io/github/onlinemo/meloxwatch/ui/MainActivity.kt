@@ -1151,7 +1151,8 @@ private fun ProbeApp(
                                         }
                                     }
                                 }
-                                homeContent(state, viewModel, openDocument, openTree, openMedia, openSettings, openLibrarySources)
+                                homeContent(state, viewModel, openDocument, openTree, openMedia, openSettings, openLibrarySources,
+                                    visible = visiblePage, visibleNow = { exactPage?.visibleNow == true })
                             }
                             ProbePage.HELP -> watchHelpContent(about, aboutViewModel, onBack = returnHome,
                                 onLibrary = { viewModel.showPage(ProbePage.LIBRARY) }, onExternal = activity::openProjectPage,
@@ -1490,13 +1491,42 @@ private fun LazyListScope.homeContent(
     openMedia: () -> Unit,
     openSettings: () -> Unit,
     openSources: () -> Unit,
+    visible: Boolean,
+    visibleNow: () -> Boolean,
 ) {
+    val navigate: (ProbePage) -> Unit = { destination ->
+        if (visibleNow()) {
+            viewModel.showPage(destination)
+        }
+    }
     item(key = "menu:close") {
         WatchNavigationRow(stringResource(R.string.watch_close_menu), WatchGlyph.BACK, onClick = viewModel::closeMenu)
     }
     homeSection("menu:group:listen", R.string.watch_menu_listen)
     item { WatchNavigationRow(stringResource(R.string.probe_playback), WatchGlyph.PLAY) { viewModel.showPage(ProbePage.PLAYBACK) } }
-    item { WatchNavigationRow(stringResource(R.string.playback_queue), WatchGlyph.QUEUE, onClick = { viewModel.showPage(ProbePage.QUEUE) }) }
+    item(key = "menu:playback:actions") {
+        WatchNavigationRow(stringResource(R.string.watch_menu_playback_actions), WatchGlyph.MENU,
+            enabled = visible) { navigate(ProbePage.PLAYBACK_ACTIONS) }
+    }
+    item(key = "menu:playback:favorite-scope") {
+        WatchText(stringResource(R.string.watch_menu_favorite_scope))
+    }
+    item(key = "menu:playback:seek") {
+        Column(verticalArrangement = Arrangement.spacedBy(watchSpacing(4.dp))) {
+            WatchNavigationRow(stringResource(R.string.playback_seek_open), WatchGlyph.PLAY,
+                enabled = visible && state.playback.canSeek && !state.playbackCommandPending) { navigate(ProbePage.SEEK) }
+            if (!state.playback.canSeek) WatchText(stringResource(R.string.watch_seek_unavailable))
+            else if (state.playbackCommandPending) WatchText(stringResource(R.string.input_seek_busy))
+        }
+    }
+    item {
+        WatchNavigationRow(stringResource(R.string.watch_menu_queue_modes), WatchGlyph.QUEUE,
+            enabled = visible) { navigate(ProbePage.QUEUE) }
+    }
+    item(key = "menu:playback:timer") {
+        WatchNavigationRow(stringResource(R.string.sleep_timer_title), WatchGlyph.TIMER,
+            enabled = visible) { navigate(ProbePage.SLEEP_TIMER) }
+    }
     item { WatchNavigationRow(stringResource(R.string.watch_listening_lyrics), WatchGlyph.LYRICS) { viewModel.showPage(ProbePage.LYRICS) } }
     homeSection("menu:group:library", R.string.watch_menu_library)
     item { WatchNavigationRow(stringResource(R.string.library_title), WatchGlyph.LIBRARY) { viewModel.showPage(ProbePage.LIBRARY) } }
