@@ -18,18 +18,28 @@ import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -211,6 +221,112 @@ class CompanionSessionViewInteropTest {
     }
 
     @Test(timeout = 30_000L)
+    fun aClearedPeerStillWaitsForTheOriginalRoomRetirementAndItsStructuredChild(): Unit = runBlocking {
+        val node = node(3)
+        val gate = ViewCompletionGate()
+        try {
+            node.client.readPage(TransferCatalogKind.TRACKS, "", null)
+            node.client.disconnect().await()
+            await { node.server.activeConnectionCount() == 0 }
+            assertEquals(1L, node.views())
+            val baselineCloses = node.backend.peerViewCloses.get()
+            val baselineBindings = node.backend.peerViewBindings.toList()
+            assertEquals(baselineCloses, baselineBindings.size)
+            node.backend.peerViewCompletion.set(gate)
+            node.server.revokeForLocalUi(node.phone.peerFingerprint)
+            withTimeout(5_000L) { gate.entered.await() }
+            await { viewRetirementSnapshot(node.server).peer == null }
+            val original = checkNotNull(viewRetirementSnapshot(node.server).receipt)
+            assertFalse(original.isCompleted)
+            assertEquals(node.phone.peerFingerprint, viewRetirementSnapshot(node.server).retainedPeer)
+            assertEquals(0L, node.views())
+
+            val stopped = node.server.stop()
+            expectPendingWait { stopped.await() }
+            assertEquals(TransferServerPhase.CLOSING, node.server.phase.value)
+            assertSame(original, viewRetirementSnapshot(node.server).receipt)
+            assertEquals(baselineCloses + 1, node.backend.peerViewCloses.get())
+            val waiting = async(start = CoroutineStart.UNDISPATCHED) { stopped.await() }
+            assertFalse(waiting.isCompleted)
+            waiting.cancel()
+            withTimeout(5_000L) { waiting.join() }
+            assertFalse(original.isCompleted || stopped.isCompleted)
+            expectPendingWait { node.server.retryRetirement() }
+            assertSame(stopped, node.server.stop())
+            assertSame(original, viewRetirementSnapshot(node.server).receipt)
+            assertEquals(baselineCloses + 1, node.backend.peerViewCloses.get())
+
+            gate.release.complete(Unit)
+            withTimeout(5_000L) { original.await(); stopped.await() }
+            assertEquals(0L, node.views())
+            assertEquals(0, node.server.activeConnectionCount())
+            assertEquals(TransferServerPhase.OFF, node.server.phase.value)
+            assertEquals(baselineBindings + (node.phone.peerFingerprint to node.handle.opening.sessionId), node.backend.peerViewBindings.toList())
+        } finally { gate.release.complete(Unit); closeAfterViewRecovery(node) }
+    }
+
+    @Test(timeout = 30_000L)
+    fun aFailedReceiptAfterPeerClearingRecoversTheExactOriginalRoomOwner(): Unit = runBlocking {
+        val node = node(3)
+        val failedGate = ViewCompletionGate(TransferException(TransferIssue.RECOVERY_REQUIRED))
+        val retryGate = ViewCompletionGate()
+        try {
+            node.client.readPage(TransferCatalogKind.TRACKS, "", null)
+            node.client.disconnect().await()
+            await { node.server.activeConnectionCount() == 0 }
+            assertEquals(1L, node.views())
+            val baselineCloses = node.backend.peerViewCloses.get()
+            val baselineBindings = node.backend.peerViewBindings.toList()
+            assertEquals(baselineCloses, baselineBindings.size)
+            node.backend.peerViewCompletion.set(failedGate)
+            node.server.revokeForLocalUi(node.phone.peerFingerprint)
+            withTimeout(5_000L) { failedGate.entered.await() }
+            await { viewRetirementSnapshot(node.server).peer == null }
+            val original = checkNotNull(viewRetirementSnapshot(node.server).receipt)
+            assertFalse(original.isCompleted)
+            assertEquals(0L, node.views())
+            failedGate.release.complete(Unit)
+            await { original.isCompleted }
+            assertTrue(original.isCancelled)
+            expectTransferIssue(TransferIssue.RECOVERY_REQUIRED) { original.await() }
+
+            val failedStop = node.server.stop()
+            expectTransferIssue(TransferIssue.RECOVERY_REQUIRED) { failedStop.await() }
+            assertEquals(TransferServerPhase.RECOVERY_REQUIRED, node.server.phase.value)
+            assertSame(failedStop, node.server.stop())
+            assertSame(original, viewRetirementSnapshot(node.server).receipt)
+            assertNull(viewRetirementSnapshot(node.server).peer)
+            assertEquals(node.phone.peerFingerprint, viewRetirementSnapshot(node.server).retainedPeer)
+            assertEquals(baselineCloses + 1, node.backend.peerViewCloses.get())
+
+            node.backend.peerViewCompletion.set(retryGate)
+            val recovery = async { node.server.retryRetirement() }
+            withTimeout(5_000L) { retryGate.entered.await() }
+            val next = checkNotNull(viewRetirementSnapshot(node.server).receipt)
+            val recoveredStop = node.server.stop()
+            assertNotSame(original, next)
+            assertNotSame(failedStop, recoveredStop)
+            assertNull(viewRetirementSnapshot(node.server).peer)
+            assertEquals(node.phone.peerFingerprint, viewRetirementSnapshot(node.server).retainedPeer)
+            assertFalse(next.isCompleted || recovery.isCompleted || recoveredStop.isCompleted)
+            assertEquals(baselineCloses + 2, node.backend.peerViewCloses.get())
+            assertEquals(0L, node.views())
+            expectPendingWait { recoveredStop.await() }
+            retryGate.release.complete(Unit)
+            withTimeout(5_000L) { recovery.await(); next.await(); recoveredStop.await() }
+            assertEquals(TransferServerPhase.OFF, node.server.phase.value)
+            assertEquals(0, node.server.activeConnectionCount())
+            assertEquals(0L, node.views())
+            assertEquals(baselineBindings + List(2) { node.phone.peerFingerprint to node.handle.opening.sessionId }, node.backend.peerViewBindings.toList())
+            expectTransferIssue(TransferIssue.RECOVERY_REQUIRED) { original.await() }
+            expectTransferIssue(TransferIssue.RECOVERY_REQUIRED) { failedStop.await() }
+        } finally {
+            failedGate.release.complete(Unit); retryGate.release.complete(Unit)
+            closeAfterViewRecovery(node)
+        }
+    }
+
+    @Test(timeout = 30_000L)
     fun aSchemaTwoReceiptIsReadBeforeAnyNewPreviewOrMutation(): Unit = runBlocking {
         val node = node(3)
         try {
@@ -362,16 +478,74 @@ class CompanionSessionViewInteropTest {
         }
     }
 
+    private class ViewCompletionGate(val failure: TransferException? = null) {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+    }
+
+    private data class ViewRetirementSnapshot(val peer: TransferFingerprint?,
+        val retainedPeer: TransferFingerprint?, val receipt: Deferred<Unit>?)
+
+    /** Observe the production lock and exact retained receipt; no state or Deferred is injected. */
+    @Suppress("UNCHECKED_CAST")
+    private fun viewRetirementSnapshot(server: LocalTransferServer): ViewRetirementSnapshot {
+        val lock = checkNotNull(server.javaClass.getDeclaredField("lock").apply { isAccessible = true }.get(server))
+        return synchronized(lock) {
+            val current = checkNotNull(server.javaClass.getDeclaredField("resources").apply { isAccessible = true }.get(server))
+            fun field(name: String): Any? = current.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(current)
+            ViewRetirementSnapshot(field("viewPeer") as TransferFingerprint?, field("viewRetirementPeer") as TransferFingerprint?,
+                field("viewRetirement") as Deferred<Unit>?)
+        }
+    }
+
+    private suspend fun expectPendingWait(action: suspend () -> Unit) {
+        try {
+            withTimeout(150L) { action() }
+            throw AssertionError("Expected the original retirement to remain pending")
+        } catch (_: TimeoutCancellationException) {
+            // Timing out this control waiter cannot cancel the server-owned attempt.
+        }
+    }
+
+    /** Release gates first; even an assertion failure must retire the real server before Room closes. */
+    private suspend fun closeAfterViewRecovery(node: Node) = withContext(NonCancellable) {
+        try {
+            withTimeout(5_000L) {
+                try { node.server.stop().await() }
+                catch (failure: TransferException) {
+                    if (failure.issue != TransferIssue.RECOVERY_REQUIRED) throw failure
+                    node.server.retryRetirement()
+                }
+            }
+        } finally { node.close() }
+    }
+
     private class CountingBackend(private val owner: TransferBackend) : TransferBackend by owner {
         val reads = AtomicInteger()
         val closes = AtomicInteger()
         val previews = AtomicInteger()
         val applies = AtomicInteger()
         val lookups = AtomicInteger()
+        val peerViewCloses = AtomicInteger()
+        val peerViewBindings = ConcurrentLinkedQueue<Pair<TransferFingerprint, String>>()
+        val peerViewCompletion = AtomicReference<ViewCompletionGate?>()
         val previewRetirementEntered = CompletableDeferred<Unit>()
         @Volatile var previewRetirementGate: CompletableDeferred<Unit>? = null
         override suspend fun readReceipt(binding: TransferOperationBinding, permit: TransferPermit): TransferReceipt? {
             lookups.incrementAndGet(); return owner.readReceipt(binding, permit)
+        }
+        override suspend fun closePeerViews(peer: TransferFingerprint, sessionId: String) {
+            peerViewCloses.incrementAndGet(); peerViewBindings.add(peer to sessionId)
+            owner.closePeerViews(peer, sessionId)
+            peerViewCompletion.getAndSet(null)?.let { gate ->
+                // The real Room close has finished. This one child keeps its original async owner
+                // Completing after the server clears viewPeer; no replacement receipt is supplied.
+                CoroutineScope(currentCoroutineContext()).launch(start = CoroutineStart.UNDISPATCHED) {
+                    gate.entered.complete(Unit)
+                    withTimeout(5_000L) { gate.release.await() }
+                    gate.failure?.let { throw it }
+                }
+            }
         }
         override suspend fun closePeerPreviews(peer: TransferFingerprint, sessionId: String) {
             owner.closePeerPreviews(peer, sessionId)

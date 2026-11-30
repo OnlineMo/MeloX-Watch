@@ -28,6 +28,9 @@ import io.github.onlinemo.meloxwatch.data.online.cache.OnlineCatalogDatabase
 import io.github.onlinemo.meloxwatch.data.online.cache.RoomOnlineCatalogCache
 import io.github.onlinemo.meloxwatch.data.online.catalogFields
 import io.github.onlinemo.meloxwatch.data.online.catalogSearch
+import io.github.onlinemo.meloxwatch.model.QueueSnapshot
+import io.github.onlinemo.meloxwatch.playback.OnlineQueueAction
+import io.github.onlinemo.meloxwatch.playback.OnlineQueueCommand
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
@@ -52,6 +55,7 @@ internal class OnlineSearchFixture(root: File) {
     val file = File(root, "history")
     val sessions = SessionRepository(ControlledSessionStore())
     val database: OnlineCatalogDatabase = Room.inMemoryDatabaseBuilder(context, OnlineCatalogDatabase::class.java).build()
+    val queueDirectory = OnlineQueueDirectory()
     val calls = CopyOnWriteArrayList<String>()
     val writeStarts = AtomicInteger()
     val failNextWrite = AtomicBoolean()
@@ -97,13 +101,16 @@ internal class OnlineSearchFixture(root: File) {
     suspend fun signIn(id: String = "101") {
         sessions.commit(fixtureSession(id), sessions.loginEpoch()) { accept -> accept() }
     }
-    suspend fun visibleModel(): OnlineViewModel {
+    suspend fun visibleModel(
+        queues: suspend () -> QueueSnapshot? = { null },
+        submit: suspend (OnlineQueueCommand) -> OnlineQueueSubmission = { error("Search must not submit a queue") },
+        onAccepted: (OnlineQueueAction) -> Unit = { error("Search must not accept playback") },
+    ): OnlineViewModel {
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 require(modelClass == OnlineViewModel::class.java)
-                return OnlineViewModel({ feature }, { null }, OnlineQueueDirectory(),
-                    { error("Search must not submit a queue") }, { error("Search must not accept playback") },
+                return OnlineViewModel({ feature }, queues, queueDirectory, submit, onAccepted,
                     { OnlineNetworkMonitor(context) }) as T
             }
         }

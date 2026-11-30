@@ -271,4 +271,9 @@
     <string name="theme_editor_target">编辑目标指纹：%1$s</string>
     <string name="theme_discard_inputs">丢弃未保存输入</string>
     <string name="theme_discard_inputs_message">仅丢弃颜色、文字和图标许可的未保存输入，并重新显示当前草稿。已保存的主题、图标和手表主题保持。</string>
+    <string name="pending_form_input">待保存的输入</string>
+    <string name="pending_form_context_changed">目标或修改对象已变化。返回原目标和对象可以继续编辑，或明确放弃这份输入。</string>
+    <string name="pending_move_input">已保留一个成员的移动位置。编辑另一成员前，请保存或放弃当前输入。</string>
+    <string name="discard_form_input">放弃输入</string>
+    <string name="discard_form_input_message">放弃这份尚未保存的输入？已保存的草稿和手表内容不会改变。</string>
 </resources>

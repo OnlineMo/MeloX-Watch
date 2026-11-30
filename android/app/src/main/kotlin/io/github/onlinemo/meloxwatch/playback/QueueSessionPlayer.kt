@@ -97,8 +97,9 @@ internal class QueueSessionPlayer private constructor(
                 return builder.setAvailableCommands(commands.build())
                     .setPlaylist(listOf(MediaItemData.Builder(reference.mediaItem.mediaId).setMediaItem(reference.mediaItem)
                         .setDurationUs(durationUs).setIsSeekable(false).build()))
-                    .setCurrentMediaItemIndex(0).setPlaybackState(Player.STATE_IDLE)
-                    .setPlayWhenReady(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                    .setCurrentMediaItemIndex(0)
+                    .setPlaybackState(if (coordinator.hasPendingPlayPreparation()) Player.STATE_BUFFERING else Player.STATE_IDLE)
+                    .setPlayWhenReady(coordinator.sessionPlayWhenReady(), Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
                     .setContentPositionMs(PositionSupplier { reference.positionMs })
                     .setContentBufferedPositionMs(PositionSupplier { reference.positionMs })
                     .setTotalBufferedDurationMs(PositionSupplier.ZERO).build()
@@ -108,6 +109,8 @@ internal class QueueSessionPlayer private constructor(
             val playbackState = when {
                 error != null -> Player.STATE_IDLE
                 timeline.isEmpty && backend.playbackState !in listOf(Player.STATE_IDLE, Player.STATE_ENDED) -> Player.STATE_IDLE
+                // A still-audible old source remains actual playback until the accepted handover pauses it.
+                !timeline.isEmpty && coordinator.hasPendingPlayPreparation() && !backend.isPlaying -> Player.STATE_BUFFERING
                 else -> backend.playbackState
             }
             val position = backend.contentPosition
@@ -131,7 +134,7 @@ internal class QueueSessionPlayer private constructor(
                 .setPlaylistMetadata(backend.playlistMetadata)
                 .setCurrentMediaItemIndex(if (timeline.isEmpty) C.INDEX_UNSET else backend.currentMediaItemIndex)
                 .setPlaybackState(playbackState)
-                .setPlayWhenReady(backend.playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                .setPlayWhenReady(coordinator.sessionPlayWhenReady(), Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
                 .setPlaybackSuppressionReason(backend.playbackSuppressionReason)
                 .setPlayerError(error)
                 .setIsLoading(playbackState in listOf(Player.STATE_BUFFERING, Player.STATE_READY) && backend.isLoading)
