@@ -52,6 +52,7 @@ internal fun CompanionUi(
     onBluetoothLyrics: () -> Unit = {},
 ) {
     val themeUi = rememberCompanionThemeUiLease(state, model)
+    val formUi = rememberCompanionFormUiLease(state, model)
     DisposableEffect(state.screen, licenses) {
         if (state.screen == CompanionScreen.LICENSES) licenses.show() else licenses.hide()
         onDispose { licenses.hide() }
@@ -156,9 +157,9 @@ internal fun CompanionUi(
                             }
                             connectionItems(state, model, selectAudio)
                         }
-                        CompanionScreen.LIBRARY -> libraryItems(state, model)
-                        CompanionScreen.PLAYLIST -> playlistItems(state, model)
-                        CompanionScreen.DISPLAY -> displayItems(state, model)
+                        CompanionScreen.LIBRARY -> { companionFormItems(state, model, formUi); libraryItems(state, model, formUi) }
+                        CompanionScreen.PLAYLIST -> { companionFormItems(state, model, formUi); playlistItems(state, model, formUi) }
+                        CompanionScreen.DISPLAY -> { companionFormItems(state, model, formUi); displayItems(state, model, formUi) }
                         CompanionScreen.THEME -> themeItems(state, model, checkNotNull(themeUi), selectIcon)
                         CompanionScreen.LICENSES -> companionLicenseItems(licenseState, licenses)
                     }

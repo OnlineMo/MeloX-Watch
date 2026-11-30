@@ -89,6 +89,8 @@ class LocalTransferServer internal constructor(
         // One peer can be approved in this session; its logical views outlive an idle socket.
         var viewPeer: TransferFingerprint? = null
         var viewRetirement: Deferred<Unit>? = null
+        // The retained attempt keeps its exact owner after active view bookkeeping clears.
+        var viewRetirementPeer: TransferFingerprint? = null
         var acceptRetirement: Deferred<Unit>? = null
         var retirementJob: Job? = null
         val listenerClose = PhysicalClose {
@@ -503,7 +505,18 @@ class LocalTransferServer internal constructor(
     /** An idle wire owns no catalog lease; the authorized session owns its independent close receipt. */
     private fun requestPeerViewRetirement(current: Resources, retry: Boolean = false): Deferred<Unit> {
         val worker = synchronized(lock) {
-            val peer = current.viewPeer ?: return@synchronized CompletableDeferred(Unit)
+            val previous = current.viewRetirement
+            if (previous != null) {
+                // A cleared peer flag cannot bypass the original worker or its structured children.
+                if (!previous.isCompleted) return@synchronized previous
+                if (previous.isCancelled && !retry) return@synchronized previous
+                // A non-null peer after success is a new logical owner, even for the same fingerprint.
+                if (!previous.isCancelled && current.viewPeer == null) return@synchronized previous
+            }
+            val peer = if (previous != null && previous.isCancelled) {
+                // Explicit recovery uses the failed attempt's owner; missing identity stays failed.
+                current.viewRetirementPeer ?: return@synchronized previous
+            } else current.viewPeer ?: return@synchronized CompletableDeferred(Unit)
             // Retirement of another/idle wire cannot retire this still-authorized logical owner.
             if (!current.stopping.get() && authority.state.value.approvedPeer == peer && authority.remainingMs() > 0L) {
                 return@synchronized CompletableDeferred(Unit)
@@ -511,8 +524,6 @@ class LocalTransferServer internal constructor(
             // Live processors own their logical close after raw/TLS/provider retirement. With no
             // matching wire left, the session instead needs this independent retained receipt.
             if (current.connections.any { it.peer == peer }) return@synchronized CompletableDeferred(Unit)
-            val previous = current.viewRetirement
-            if (previous != null && (!retry || !previous.isCompleted || !previous.isCancelled)) return@synchronized previous
             retirementScope.async(start = CoroutineStart.LAZY) {
                 try {
                     current.retirementMutex.withLock {
@@ -526,7 +537,8 @@ class LocalTransferServer internal constructor(
                     requestStop(current, TransferIssue.RECOVERY_REQUIRED)
                     throw TransferException(TransferIssue.RECOVERY_REQUIRED)
                 }
-            }.also { current.viewRetirement = it }
+            }.also { current.viewRetirementPeer = peer
+                current.viewRetirement = it }
         }
         worker.start()
         return worker

@@ -18,29 +18,34 @@ import io.github.onlinemo.meloxwatch.data.transfer.TransferCatalogKind
 import io.github.onlinemo.meloxwatch.data.transfer.TransferCatalogRow
 import io.github.onlinemo.meloxwatch.data.transfer.TransferPlaylistEdit
 
-internal fun LazyListScope.playlistItems(state: CompanionUiState, model: CompanionViewModel) {
+internal fun LazyListScope.playlistItems(state: CompanionUiState, model: CompanionViewModel, ui: CompanionFormUiLease?) {
     item(key = "playlist-create") {
-        var name by remember { mutableStateOf("") }
+        val slot = CompanionFormSlot.PLAYLIST_CREATE
+        val name = state.formInputs[slot]
         MeloXCard {
             MeloXText(stringResource(R.string.create_playlist), heading = true)
             MeloXText(stringResource(R.string.playlist_authority), secondary = true)
             if (!state.allowed(TransferCapability.WRITE_PLAYLISTS)) MeloXText(stringResource(R.string.playlist_permission_needed), secondary = true)
-            MeloXField(stringResource(R.string.playlist_name), name, { name = it }, maximum = 160)
-            MeloXAction(stringResource(R.string.save_create_draft), { model.createPlaylist(name) },
-                enabled = state.available && state.allowed(TransferCapability.WRITE_PLAYLISTS) && name.isNotBlank(), prominent = true)
+            MeloXField(stringResource(R.string.playlist_name), name?.value.orEmpty(), { model.editForm(slot, name, ui, it) },
+                enabled = companionInputEditable(state, slot, ui), maximum = 160)
+            MeloXAction(stringResource(R.string.save_create_draft), { model.prepareFormPlaylist(slot, name, ui) },
+                enabled = companionInputEditable(state, slot, ui) && state.allowed(TransferCapability.WRITE_PLAYLISTS) && name?.value?.isNotBlank() == true, prominent = true)
         }
     }
     item(key = "playlist-target") {
-        var search by remember(state.pageWindow.search) { mutableStateOf(state.pageWindow.search) }
+        val searchSlot = CompanionFormSlot.PLAYLIST_SEARCH
+        val search = state.formInputs[searchSlot]
         val selected = state.playlist
-        var name by remember(selected?.row?.playlistId, selected?.row?.revision) { mutableStateOf(selected?.row?.name.orEmpty()) }
+        val nameSlot = CompanionFormSlot.PLAYLIST_RENAME
+        val name = state.formInputs[nameSlot]
         MeloXCard {
             if (selected == null) {
                 MeloXText(stringResource(R.string.playlists), heading = true)
                 MeloXText(stringResource(R.string.playlist_read_permission), secondary = true)
-                MeloXField(stringResource(R.string.search), search, { search = it })
-                MeloXAction(stringResource(R.string.search_on_watch), { model.refresh(TransferCatalogKind.PLAYLISTS, search, null) },
-                    enabled = state.available && state.allowed(TransferCapability.READ_LIBRARY))
+                MeloXField(stringResource(R.string.search), search?.value.orEmpty(), { model.editForm(searchSlot, search, ui, it) },
+                    enabled = companionInputEditable(state, searchSlot, ui))
+                MeloXAction(stringResource(R.string.search_on_watch), { model.searchForm(searchSlot, search, ui) },
+                    enabled = companionInputEditable(state, searchSlot, ui) && state.allowed(TransferCapability.READ_LIBRARY))
             } else {
                 MeloXText(selected.row.name.ifBlank { stringResource(R.string.unnamed_playlist) }, heading = true)
                 MeloXText(stringResource(R.string.playlist_id, selected.row.playlistId), secondary = true, mono = true)
@@ -48,8 +53,10 @@ internal fun LazyListScope.playlistItems(state: CompanionUiState, model: Compani
                 MeloXText(stringResource(R.string.track_count, selected.row.memberCount), secondary = true)
                 if (selected.row.automatic) MeloXText(stringResource(R.string.automatic_playlist_locked), secondary = true)
                 val canWrite = state.available && state.allowed(TransferCapability.WRITE_PLAYLISTS)
-                MeloXField(stringResource(R.string.new_playlist_name), name, { name = it }, enabled = canWrite, maximum = 160)
-                MeloXAction(stringResource(R.string.save_rename_draft), { model.renamePlaylist(name) }, enabled = canWrite && name.isNotBlank())
+                MeloXField(stringResource(R.string.new_playlist_name), name?.value.orEmpty(), { model.editForm(nameSlot, name, ui, it) },
+                    enabled = canWrite && companionInputEditable(state, nameSlot, ui), maximum = 160)
+                MeloXAction(stringResource(R.string.save_rename_draft), { model.prepareFormPlaylist(nameSlot, name, ui) },
+                    enabled = canWrite && companionInputEditable(state, nameSlot, ui) && name?.value?.isNotBlank() == true)
                 if (!selected.row.automatic) {
                     MeloXAction(stringResource(R.string.choose_tracks_for_playlist), model::choosePlaylistTracks,
                         enabled = canWrite && state.allowed(TransferCapability.READ_LIBRARY))
@@ -64,7 +71,7 @@ internal fun LazyListScope.playlistItems(state: CompanionUiState, model: Compani
     if (page != null) items(page.rows, key = ::companionRowIdentity) { row ->
         when (row) {
             is TransferCatalogRow.Playlist -> PlaylistRowView(row, state, model)
-            is TransferCatalogRow.Member -> PlaylistMemberView(row, state, model)
+            is TransferCatalogRow.Member -> PlaylistMemberView(row, state, model, ui)
             is TransferCatalogRow.Track -> TrackView(row, state, model)
             is TransferCatalogRow.Group -> GroupView(row, state, model)
         }
@@ -73,8 +80,10 @@ internal fun LazyListScope.playlistItems(state: CompanionUiState, model: Compani
 }
 
 @Composable
-private fun PlaylistMemberView(row: TransferCatalogRow.Member, state: CompanionUiState, model: CompanionViewModel) {
-    var destination by remember(row.memberId, state.playlist?.row?.revision) { mutableStateOf((row.ordinal + 1L).toString()) }
+private fun PlaylistMemberView(row: TransferCatalogRow.Member, state: CompanionUiState, model: CompanionViewModel, ui: CompanionFormUiLease?) {
+    val slot = CompanionFormSlot.PLAYLIST_MOVE
+    val input = state.formInputs[slot]?.takeIf { it.key.memberId == row.memberId && it.key == companionFormKey(state, slot) }
+    val destination = input?.value ?: (row.ordinal + 1L).toString()
     MeloXCard {
         MeloXText(row.titleHint.ifBlank { stringResource(R.string.untitled_track) })
         MeloXText(row.artistHint, secondary = true)
@@ -82,9 +91,9 @@ private fun PlaylistMemberView(row: TransferCatalogRow.Member, state: CompanionU
         if (!row.available) MeloXText(stringResource(R.string.track_unavailable), secondary = true)
         if (state.playlist != null) {
             val enabled = state.available && state.allowed(TransferCapability.WRITE_PLAYLISTS)
-            MeloXField(stringResource(R.string.destination_position), destination, { destination = it }, enabled = enabled, keyboard = KeyboardType.Number, maximum = 19)
+            MeloXField(stringResource(R.string.destination_position), destination, { model.editMoveForm(row, ui, it) }, enabled = enabled && ui != null, keyboard = KeyboardType.Number, maximum = 19)
             MeloXText(stringResource(R.string.position_is_whole_playlist), secondary = true)
-            MeloXAction(stringResource(R.string.save_move_draft), { model.moveMember(row.memberId, destination) }, enabled = enabled)
+            MeloXAction(stringResource(R.string.save_move_draft), { model.prepareFormPlaylist(slot, input, ui) }, enabled = enabled && input != null && ui != null)
             if (!state.playlist.row.automatic) {
                 MeloXAction(stringResource(R.string.save_remove_member_draft), { model.removeMember(row.memberId) }, enabled = enabled)
             }
