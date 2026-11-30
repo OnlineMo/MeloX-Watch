@@ -387,33 +387,51 @@ internal class OnlineViewModel(
         prepareQueue(selected.order, action, selected.id)
     }
     private fun prepareQueue(order: Long, action: OnlineQueueAction, selectedId: String? = null) {
-        if (!visible || mutableState.value.kind == OnlineCatalogKind.PLAYLISTS) return
+        val initial = mutableState.value
+        if (!visible || initial.busy || initial.kind == OnlineCatalogKind.PLAYLISTS ||
+            initial.screen !in setOf(OnlineScreen.CATALOG, OnlineScreen.TRACK_ACTION)) return
+        val owner = intent
+        val screen = initial.screen
+        val account = OnlineSearchHistoryScope.of(initial.account)
+        val quality = initial.quality
         start {
+            ensureQueueActionCurrent(owner, screen, selectedId, account)
             val current = requireFeature()
             val expected = queues()
+            ensureQueueActionCurrent(owner, screen, selectedId, account)
             val old = mutableState.value.snapshot ?: throw OnlineCatalogException(OnlineCatalogIssue.STALE_VIEW)
             val complete = current.catalog.finish(old, requireNotNull(query), ::progress)
+            ensureQueueActionCurrent(owner, screen, selectedId, account)
             val currentRows = current.catalog.page(complete, mutableState.value.pageStart)
+            ensureQueueActionCurrent(owner, screen, selectedId, account)
             mutableState.value = mutableState.value.copy(snapshot = complete, rows = currentRows)
             if (order !in 0 until complete.count) throw OnlineCatalogException(OnlineCatalogIssue.STALE_VIEW)
-            if (selectedId != null && current.catalog.page(complete, order).firstOrNull()?.id != selectedId) {
-                throw OnlineCatalogException(OnlineCatalogIssue.STALE_VIEW)
+            if (selectedId != null) {
+                val selected = current.catalog.page(complete, order).firstOrNull()
+                ensureQueueActionCurrent(owner, screen, selectedId, account)
+                if (selected?.id != selectedId) throw OnlineCatalogException(OnlineCatalogIssue.STALE_VIEW)
             }
             var lease: OnlineCatalogQueueLease? = null
             var ticket: OnlineQueueTicket? = null
             try {
                 val frozen = current.catalog.freeze(complete)
                 lease = frozen
+                ensureQueueActionCurrent(owner, screen, selectedId, account)
                 val operationId = UUID.randomUUID().toString()
                 queueOperationId = operationId
-                val registered = directory.register(frozen, operationId, order, action, expected, mutableState.value.quality)
+                val registered = directory.register(frozen, operationId, order, action, expected, quality)
                 ticket = registered
                 lease = null
+                ensureQueueActionCurrent(owner, screen, selectedId, account)
                 val result = submit(registered.command)
+                // A service commit can precede a cancelled ACK. It remains authoritative;
+                // this page must not replay play, roll back the queue or publish a stale navigation.
+                ensureQueueActionCurrent(owner, screen, selectedId, account)
                 mutableState.value = mutableState.value.copy(submission = result, issue = result.catalogIssue,
                     screen = if (result.accepted) OnlineScreen.CATALOG else mutableState.value.screen,
                     selected = if (result.accepted) null else mutableState.value.selected)
-                if (result.accepted) onAccepted(action)
+                if (result.accepted && currentCoroutineContext()[Job]?.isActive == true &&
+                    queueActionCurrent(owner, OnlineScreen.CATALOG, null, account)) onAccepted(action)
             } finally {
                 queueOperationId?.let(directory::cancel)
                 queueOperationId = null
@@ -421,6 +439,16 @@ internal class OnlineViewModel(
                 lease?.close()
             }
         }
+    }
+
+    private fun queueActionCurrent(owner: Long, screen: OnlineScreen, selectedId: String?,
+        account: OnlineSearchHistoryScope): Boolean = visible && intent == owner && mutableState.value.screen == screen &&
+        (selectedId == null || mutableState.value.selected?.id == selectedId) && historyScopeCurrent(account)
+
+    private suspend fun ensureQueueActionCurrent(owner: Long, screen: OnlineScreen, selectedId: String?,
+        account: OnlineSearchHistoryScope) {
+        currentCoroutineContext().ensureActive()
+        if (!queueActionCurrent(owner, screen, selectedId, account)) throw CancellationException("Online queue action retired")
     }
 
     fun cancel() {
@@ -435,7 +463,7 @@ internal class OnlineViewModel(
     fun back(): Boolean {
         if (!visible || mutableState.value.screen == OnlineScreen.HOME) return false
         when (mutableState.value.screen) {
-            OnlineScreen.TRACK_ACTION -> mutableState.value = mutableState.value.copy(screen = OnlineScreen.CATALOG, selected = null)
+            OnlineScreen.TRACK_ACTION -> navigate(OnlineScreen.CATALOG)
             OnlineScreen.CATALOG -> {
                 if (returnToPlaylists && mutableState.value.kind == OnlineCatalogKind.PLAYLIST) {
                     returnToPlaylists = false

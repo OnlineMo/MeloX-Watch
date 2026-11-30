@@ -125,6 +125,9 @@ class QueuePlaybackCoordinator(
     private var resolutionAttempt: ResolutionAttempt? = null
     private var applyingWindow = false
     private var resumeIntent = false
+    // One accepted explicit Play remains visible while its existing owner prepares paused.
+    private data class PlayPreparation(val owner: Job, val intent: Long)
+    private var playPreparation: PlayPreparation? = null
     private var playbackCycle = 0L
     private var handledNaturalCycle = -1L
     private var manualEndCycle = -1L
@@ -281,7 +284,7 @@ class QueuePlaybackCoordinator(
         explicitPlay: Boolean,
         sourceIntent: PlaybackSourceIntent = PlaybackSourceIntent.LOCAL_ONLY,
         quality: StreamingQuality = StreamingQuality.STANDARD,
-    ): QueueCommit = action(clearFailure = false) { token ->
+    ): QueueCommit = action(clearFailure = false, explicitPlayPreparation = explicitPlay) { token ->
         var prepared: PreparedPlaybackWindow? = null
         val commit = queueStore.replace(request, source) { candidate ->
             onUserIntentChanged()
@@ -345,7 +348,7 @@ class QueuePlaybackCoordinator(
         entryId: String,
         explicitPlay: Boolean,
         sourceIntent: PlaybackSourceIntent? = null,
-    ): QueueSnapshot = action { token ->
+    ): QueueSnapshot = action(explicitPlayPreparation = explicitPlay) { token ->
         onUserIntentChanged()
         resetRecoveryBudget()
         selectInternal(generationId, expectedQueueRevision, entryId, explicitPlay, completedCycles = 0, token,
@@ -359,7 +362,7 @@ class QueuePlaybackCoordinator(
         explicitPlay: Boolean = false,
         sourceIntent: PlaybackSourceIntent? = null,
         streamingQuality: StreamingQuality? = null,
-    ): QueueCommit = action(clearFailure = false) { token ->
+    ): QueueCommit = action(clearFailure = false, explicitPlayPreparation = explicitPlay) { token ->
         var prepared: PreparedPlaybackWindow? = null
         var keepsLoadedCurrent = false
         var keepsCurrent = false
@@ -506,7 +509,8 @@ class QueuePlaybackCoordinator(
     }
 
     /** 确认只提交实际 seek 完成后的时钟；相同确认回读一次有界 receipt。 */
-    suspend fun seek(request: QueueSeekRequest): QueueSnapshot = action(clearFailure = false, preserveSeekOwner = true) { token ->
+    suspend fun seek(request: QueueSeekRequest): QueueSnapshot = action(clearFailure = false, preserveSeekOwner = true,
+        explicitPlayPreparation = request.explicitPlay) { token ->
         seekReceipt?.takeIf { it.request.binding.previewId == request.binding.previewId }?.let { receipt ->
             if (receipt.request != request) throw QueuePlaybackException(QueuePlaybackFailure(QueuePlaybackIssue.CONFLICT))
             return@action _state.value.snapshot ?: receipt.snapshot
@@ -854,6 +858,37 @@ class QueuePlaybackCoordinator(
         !isDetached && backendBound && backend === player && backendGeneration == generation
     internal fun acceptsSessionCommands(): Boolean = !isDetached && !switchingBackend && backendBound
 
+    internal fun hasPendingPlayPreparation(): Boolean {
+        val preparation = playPreparation ?: return false
+        return acceptsSessionCommands() && preparation.owner === currentOperation &&
+            preparation.owner.isActive && preparation.intent == intentRevision
+    }
+
+    internal fun sessionPlayWhenReady(): Boolean = acceptsSessionCommands() &&
+        (backend.playWhenReady || hasPendingPlayPreparation())
+
+    private fun beginPlayPreparation(explicitPlay: Boolean, token: Long): PlayPreparation? {
+        val owner = currentOperation ?: return null
+        if (!explicitPlay || !acceptsSessionCommands() || !owner.isActive || token != intentRevision) return null
+        // A nested helper borrows the projection; only its creator owns retirement.
+        if (playPreparation?.let { it.owner === owner && it.intent == token } == true) return null
+        val preparation = PlayPreparation(owner, token)
+        playPreparation = preparation
+        try { sessionBridge.logicalStateChanged() }
+        catch (failure: Throwable) {
+            if (playPreparation === preparation) playPreparation = null
+            throw failure
+        }
+        return preparation
+    }
+
+    private fun finishPlayPreparation(preparation: PlayPreparation?) {
+        if (preparation != null && playPreparation === preparation) {
+            playPreparation = null
+            if (!isDetached && backendBound) sessionBridge.logicalStateChanged()
+        }
+    }
+
     internal fun canSeekFromSession(): Boolean = acceptsSessionCommands() && !_state.value.preparing && _state.value.failure == null &&
         backend.playbackState in listOf(Player.STATE_READY, Player.STATE_ENDED) && backend.playerError == null &&
         backend.duration != C.TIME_UNSET && backend.duration > 0L &&
@@ -904,6 +939,7 @@ class QueuePlaybackCoordinator(
             detachedIntentRevision = intentRevision
             isDetached = true
             intentRevision += 1L
+            playPreparation = null
             backendBound = false
             backendGeneration += 1L
             loadedWindow = null
@@ -974,7 +1010,7 @@ class QueuePlaybackCoordinator(
         require(direction == -1 || direction == 1)
         val play = backend.playWhenReady || resumeIntent
         launchCommand {
-            action { token ->
+            action(explicitPlayPreparation = play) { token ->
                 val active = activeSnapshot()
                 val order = active.currentPlaybackOrder ?: return@action
                 val target = manualQueueTarget(order, active.entryCount, active.mode.repeat, direction) ?: return@action
@@ -1011,7 +1047,7 @@ class QueuePlaybackCoordinator(
         if (reference != null) {
             resetRecoveryBudget()
             launchCommand {
-                action { token ->
+                action(explicitPlayPreparation = true) { token ->
                     if (sessionPausedOnlineReference() !== reference) throw QueuePlaybackException(QueuePlaybackFailure(QueuePlaybackIssue.SOURCE_CHANGED, entryId))
                     val live = activeSnapshot()
                     val window = queueStore.window(live.generationId, entryId)
@@ -1028,7 +1064,7 @@ class QueuePlaybackCoordinator(
             launchCommand { select(active.generationId, active.queueRevision, entryId, explicitPlay = true) }
         } else if (backend.playbackState != Player.STATE_READY || backend.playerError != null) {
             launchCommand {
-                action { token ->
+                action(explicitPlayPreparation = true) { token ->
                     val live = activeSnapshot()
                     val current = live.currentEntryId ?: return@action
                     val window = queueStore.window(live.generationId, current)
@@ -1039,7 +1075,7 @@ class QueuePlaybackCoordinator(
         } else if (loadedWindow?.current?.cueReference != null) {
             val captured = requireNotNull(loadedWindow).current
             launchCommand {
-                action { token ->
+                action(explicitPlayPreparation = true) { token ->
                     val resolved = resolveEntry(captured)
                     currentCoroutineContext().ensureActive()
                     val current = loadedWindow?.current
@@ -1057,7 +1093,7 @@ class QueuePlaybackCoordinator(
             }
         } else if (finalizedRollingStreamMatches() && !backend.playWhenReady) {
             launchCommand {
-                action { token ->
+                action(explicitPlayPreparation = true) { token ->
                     resumeIntent = true
                     if (!resumeFinalizedRollingStream(token) && token == intentRevision && pendingContinuous == null) authorizePlay()
                     updateTicker()
@@ -1153,6 +1189,7 @@ class QueuePlaybackCoordinator(
         resumeIntent = false
         invalidateSeekOwner()
         intentRevision += 1L
+        finishPlayPreparation(playPreparation)
         val settling = settlingNatural
         if (settling == null || settling.ending != sleepTimerTrackBinding()) currentOperation?.cancel()
         // A synchronous pause callback must not cancel the natural completion we just retained.
@@ -1294,26 +1331,29 @@ class QueuePlaybackCoordinator(
         beforeHandover: suspend () -> Boolean = { true },
     ) {
         if (isDetached) return
-        val prepared = try { prepareWindow(window) }
-        catch (error: QueuePlaybackException) {
-            if (!beforeHandover()) return
-            clearBackend()
-            if (window.current.trackKey.providerId != TrackKey.LOCAL_PROVIDER) restoreOnlineReference(saved, window, positionMs)
-            report(error.failure)
-            requestRecovery(error.failure, explicitPlay && token == intentRevision)
-            return
-        }
+        val preparation = beginPlayPreparation(explicitPlay, token)
         try {
-            applyPreparedWindow(saved, prepared, positionMs, explicitPlay, token, newRound, beforeHandover)
-        } catch (error: CancellationException) { throw error }
-        catch (error: QueueStoreException) { throw error }
-        catch (error: Exception) {
-            clearBackend()
-            if (window.current.trackKey.providerId != TrackKey.LOCAL_PROVIDER) restoreOnlineReference(saved, window, positionMs)
-            val failure = playbackFailure(error, saved.currentEntryId)
-            report(failure)
-            requestRecovery(failure, explicitPlay && token == intentRevision)
-        }
+            val prepared = try { prepareWindow(window) }
+            catch (error: QueuePlaybackException) {
+                if (!beforeHandover()) return
+                clearBackend()
+                if (window.current.trackKey.providerId != TrackKey.LOCAL_PROVIDER) restoreOnlineReference(saved, window, positionMs)
+                report(error.failure)
+                requestRecovery(error.failure, explicitPlay && token == intentRevision)
+                return
+            }
+            try {
+                applyPreparedWindow(saved, prepared, positionMs, explicitPlay, token, newRound, beforeHandover)
+            } catch (error: CancellationException) { throw error }
+            catch (error: QueueStoreException) { throw error }
+            catch (error: Exception) {
+                clearBackend()
+                if (window.current.trackKey.providerId != TrackKey.LOCAL_PROVIDER) restoreOnlineReference(saved, window, positionMs)
+                val failure = playbackFailure(error, saved.currentEntryId)
+                report(failure)
+                requestRecovery(failure, explicitPlay && token == intentRevision)
+            }
+        } finally { finishPlayPreparation(preparation) }
     }
 
     /** A current-resource failure rejects a staged replacement before publication; neighbors remain durable. */
@@ -1749,6 +1789,7 @@ class QueuePlaybackCoordinator(
                 existing.clippingConfiguration == cuePlaybackClipping(entry.cueReference, backend is SystemMediaPlayerAdapter) &&
                 existing.localConfiguration?.uri == prepared.resources[entry.queueEntryId]?.mediaUri
         }
+        val preparation = beginPlayPreparation(explicitPlay, token)
         applyingWindow = true
         try {
             sessionBridge.positionSourceChanging()
@@ -1859,12 +1900,14 @@ class QueuePlaybackCoordinator(
             if (!isDetached && backendBound) pauseForWindowChange()
             throw error
         } finally {
-            applyingWindow = false
-            loadingOnlineForPlay = false
-            if (!isDetached && backendBound) {
-                sessionBridge.positionSourceChanged()
-                noticePendingContinuousEnd()
-            }
+            try {
+                applyingWindow = false
+                loadingOnlineForPlay = false
+                if (!isDetached && backendBound) {
+                    sessionBridge.positionSourceChanged()
+                    noticePendingContinuousEnd()
+                }
+            } finally { finishPlayPreparation(preparation) }
         }
         updateTicker()
         requestCheckpoint()
@@ -2831,6 +2874,7 @@ class QueuePlaybackCoordinator(
         clearFailure: Boolean = true,
         preserveSeekOwner: Boolean = false,
         continuousHandover: Boolean = false,
+        explicitPlayPreparation: Boolean = false,
         block: suspend (Long) -> T,
     ): T = withContext(Dispatchers.Main.immediate) {
         if (isDetached || switchingBackend || !backendBound) {
@@ -2876,7 +2920,10 @@ class QueuePlaybackCoordinator(
         currentOperation = operation
         if (continuousHandover) continuousTailHold?.owner = operation
         _state.value = _state.value.copy(preparing = true, failure = if (clearFailure) null else _state.value.failure)
+        var preparation: PlayPreparation? = null
         try {
+            // Admission and the real Job/token precede stage/provider IO; Prepare stays false.
+            preparation = beginPlayPreparation(explicitPlayPreparation, token)
             refreshSeekState()
             sessionBridge.logicalStateChanged()
             block(token)
@@ -2893,22 +2940,24 @@ class QueuePlaybackCoordinator(
             report(failure)
             throw QueuePlaybackException(failure)
         } finally {
-            preparedWindows.toList().forEach(PreparedPlaybackWindow::close)
-            preparedWindows.clear()
-            preparedMetadata.clear()
-            actions.unlock()
-            if (preserveSeekOwner) seeking = false
-            _state.value = _state.value.copy(preparing = false)
-            // stage跨越安装finally，清锁后由普通许可接续；同步AUTO的新hold不归旧owner。
-            if (continuousPreparation?.owner === operation) continuousPreparation = null
-            if (continuousTailHold?.owner === operation && pendingContinuous !== continuousTailHold?.request) {
-                retireTailHold(finalize = true)
-            }
-            if (currentOperation === operation) currentOperation = null
-            refreshContinuousBoundary()
-            refreshSeekState()
-            try { if (!isDetached) sessionBridge.logicalStateChanged() }
-            finally { startPendingCommands() }
+            try {
+                preparedWindows.toList().forEach(PreparedPlaybackWindow::close)
+                preparedWindows.clear()
+                preparedMetadata.clear()
+                actions.unlock()
+                if (preserveSeekOwner) seeking = false
+                _state.value = _state.value.copy(preparing = false)
+                // stage跨越安装finally，清锁后由普通许可接续；同步AUTO的新hold不归旧owner。
+                if (continuousPreparation?.owner === operation) continuousPreparation = null
+                if (continuousTailHold?.owner === operation && pendingContinuous !== continuousTailHold?.request) {
+                    retireTailHold(finalize = true)
+                }
+                if (currentOperation === operation) currentOperation = null
+                refreshContinuousBoundary()
+                refreshSeekState()
+                try { if (!isDetached) sessionBridge.logicalStateChanged() }
+                finally { startPendingCommands() }
+            } finally { finishPlayPreparation(preparation) }
         }
     }
 
@@ -2917,6 +2966,7 @@ class QueuePlaybackCoordinator(
         pauseContinuousBoundary()
         intentRevision += 1L
         currentOperation?.cancel()
+        finishPlayPreparation(playPreparation)
     }
 
     private fun authorizePlay(): Boolean {
