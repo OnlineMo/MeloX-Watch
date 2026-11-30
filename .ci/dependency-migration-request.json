@@ -108,7 +108,7 @@
     ".github/workflows/cloud-build.yml": "511098b117e354f880da354459e69d4b775e0159998cc759f984c50c7f01c82f",
     ".github/workflows/pr-policy.yml": "9e3d16f7804733120ceb91c2dc4ee75a4775997531d3cd8935a3b694da4fabb0",
     ".github/workflows/release.yml": "e24ae1b2aa70d60f699609da0b0efb96bc455111e7ce05fcc52f0888efa19428",
-    "android/app/build.gradle.kts": "e86aaace253f4c147c8230fe56f3bf3555445b5a73bd24bf4621f84994a9a99b",
+    "android/app/build.gradle.kts": "10e5f31e3f445efe024db9efd2a8d2f43f29a2080d314799fdd26b2112628753",
     "android/app/lint.xml": "9366fec486ec0551894f6613be365fee254f6af66bcfbbd77a46d28714199e1e",
     "android/app/proguard-rules.pro": "c5dcb6d22a84ce4b2535220d6bdd00df944f944cbcb3fc17b7da37179267406b",
     "android/app/src/debug/AndroidManifest.xml": "f3c0e6bd82f399c1111c015b71c21ac51f128709ac4725442917b3f14d9ba0d6",
@@ -1550,7 +1550,7 @@
     ".ci/toolchain.properties": "4b00fc85046d7ddb66e24db150fa3737dcf32712507f93b9bbd026aebde0f0ca",
     "android/settings.gradle.kts": "2259be7925f665051a7e4dfcea780525fa743af28530461344c9606041c67311",
     "android/build.gradle.kts": "376d6719db8532baf81e9e9591eb02a1794f2f7f994cbb2e8e95e4d8318aadee",
-    "android/app/build.gradle.kts": "e86aaace253f4c147c8230fe56f3bf3555445b5a73bd24bf4621f84994a9a99b",
+    "android/app/build.gradle.kts": "10e5f31e3f445efe024db9efd2a8d2f43f29a2080d314799fdd26b2112628753",
     "android/companion/build.gradle.kts": "1916a2449b943a91011a81b654c5b85a68944952d85c24b357f3ef241b185f60",
     "android/gradle/libs.versions.toml": "136d6ae99f5f92ed2a114ee50066cd028393f87e42e36808b1521d253503102c",
     "android/gradle.properties": "1b91f2cc8134ea6f229a4f08273f85685cb4336cd0eeb39883eb4bb1840c0c44"
