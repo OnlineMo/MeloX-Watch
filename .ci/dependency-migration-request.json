@@ -963,7 +963,7 @@
     "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/fileoperations/FileOperationsRepositoryTest.kt": "2277bef9eb6e3e3d41a06c0f83e0b7233cc45e22fde772ef2750301a8b13291a",
     "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/fileoperations/FileSelectionDraftOwnerTest.kt": "293dcad533523f7f5a908ff616159ca022070b23e36c67b5c8a97e6bed3bb590",
     "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/fileoperations/FileSystemDeletionCallerExitTest.kt": "d7951679e58257203c0e2410fa1fc55326d370888ec0f7a56ba813fdf7666da1",
-    "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/fileoperations/MediaStoreDeletionTestFixture.kt": "c1c7e7ed5ece7d3a55df92d34750a887bfed6f3c518eb213d8588f5e82dc8d44",
+    "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/fileoperations/MediaStoreDeletionTestFixture.kt": "25c151b5de47a0aecfee7436955ca7024f359855e3871159bb155b82ce3d743b",
     "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/fileoperations/MediaStoreOriginalDeletionTest.kt": "619784ee2a49be1ee94f2053acecf79deb06a6b93e9179b8016a8f35141dfa14",
     "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/fileoperations/SafOriginalFileAdapterTest.kt": "e4f5fa309e891a1ddefa2608246f2df68426d15d79ba62e8a83efe5d1b3c2dc6",
     "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/fileoperations/SqliteFileOperationJournalTest.kt": "c4f6aedf19e77c0aef8858c61130f89b39c0cbd3463ad7a050691e8238fe8a0b",
