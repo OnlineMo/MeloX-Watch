@@ -12,6 +12,7 @@ data class LocalRelinkInput(val observation: LocalSourceObservation, val metadat
     override fun toString(): String = "LocalRelinkInput(selectedFile=true)"
 }
 
+@ConsistentCopyVisibility
 data class LocalRelinkPreview internal constructor(
     val token: String,
     val trackKey: TrackKey,
@@ -28,6 +29,7 @@ data class LocalRelinkPreview internal constructor(
     override fun toString(): String = "LocalRelinkPreview(match=$match, oldLocations=$oldLocations, queueEntries=$queueEntries)"
 }
 
+@ConsistentCopyVisibility
 data class LocalRelinkUndoPreview internal constructor(
     val token: String,
     val operationId: String,

@@ -443,10 +443,10 @@ private fun WatchPlaybackProgressTrace(
             val corner = minOf(10.dp.toPx(), half)
             val path = Path().apply {
                 moveTo(centerX, top); lineTo(right - corner, top)
-                quadraticBezierTo(right, top, right, top + corner); lineTo(right, bottom - corner)
-                quadraticBezierTo(right, bottom, right - corner, bottom); lineTo(left + corner, bottom)
-                quadraticBezierTo(left, bottom, left, bottom - corner); lineTo(left, top + corner)
-                quadraticBezierTo(left, top, left + corner, top); lineTo(centerX, top); close()
+                quadraticTo(right, top, right, top + corner); lineTo(right, bottom - corner)
+                quadraticTo(right, bottom, right - corner, bottom); lineTo(left + corner, bottom)
+                quadraticTo(left, top, left, bottom - corner); lineTo(left, top + corner)
+                quadraticTo(left, top, left + corner, top); lineTo(centerX, top); close()
             }
             drawPath(path, colors.background, style = Stroke(stroke * 2f))
             drawPath(path, colors.focus, style = outline)
