@@ -29,7 +29,7 @@ import org.robolectric.RuntimeEnvironment
 /** 独立SQLite的关系表和测试库/来源/扫描表；不注册应用曲库或队列。 */
 @Database(entities = [
     PlaylistMetaEntity::class, PlaylistHeadEntity::class, PlaylistGenerationEntity::class,
-    PlaylistMemberEntity::class, PlaylistViewEntity::class, PlaylistReceiptEntity::class,
+    PlaylistMemberEntity::class, PlaylistViewEntity::class, PlaylistReceiptEntity::class, PlaylistReferenceUndoEntity::class,
     PlaylistFenceLibraryEntity::class, PlaylistFenceSourceEntity::class, PlaylistFenceScanEntity::class,
 ], version = 1, exportSchema = false)
 abstract class PlaylistTestDatabase : RoomDatabase() {

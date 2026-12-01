@@ -179,6 +179,27 @@ interface PlaylistDao {
     @Insert
     suspend fun insertReceipt(receipt: PlaylistReceiptEntity)
 
+    @Query("SELECT * FROM playlist_reference_undo WHERE operationId = :operationId")
+    suspend fun referenceUndo(operationId: String): PlaylistReferenceUndoEntity?
+
+    @Query("""
+        SELECT * FROM playlist_reference_undo WHERE playlistId = :playlistId
+            AND (:afterRevision IS NULL OR appliedRevision < :afterRevision
+                OR (appliedRevision = :afterRevision AND operationId > :afterOperationId))
+            ORDER BY appliedRevision DESC, operationId LIMIT 101
+    """)
+    suspend fun referenceUndoHistory(playlistId: String, afterRevision: Long?, afterOperationId: String?): List<PlaylistReferenceUndoEntity>
+
+    @Insert
+    suspend fun insertReferenceUndo(record: PlaylistReferenceUndoEntity)
+
+    @Query("""
+        UPDATE playlist_reference_undo SET undoOperationId = :undoOperationId, undoRevision = :undoRevision
+        WHERE operationId = :originalOperationId AND playlistId = :playlistId
+            AND undoOperationId IS NULL AND undoRevision IS NULL
+    """)
+    suspend fun markReferenceUndone(originalOperationId: String, playlistId: String, undoOperationId: String, undoRevision: Long): Int
+
     @Query("""
         SELECT g.* FROM playlist_generations g WHERE g.state IN ('ABORTED', 'PUBLISHED')
             AND NOT EXISTS(SELECT 1 FROM playlist_heads h WHERE h.activeGenerationId = g.generationId)

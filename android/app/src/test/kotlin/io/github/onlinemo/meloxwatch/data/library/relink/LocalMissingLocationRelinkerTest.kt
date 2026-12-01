@@ -95,7 +95,7 @@ class LocalMissingLocationRelinkerTest : FileOperationPhysicalTestFixture() {
         open()
         database.withTestWriterSql {
             schema.assertRowsPreserved(before, this)
-            assertEquals(10L, scalarLong("PRAGMA user_version"))
+            assertEquals(11L, scalarLong("PRAGMA user_version"))
             assertEquals(0L, scalarLong("SELECT COUNT(*) FROM local_relink_operations"))
             query("PRAGMA foreign_key_check") { assertFalse(it.step()) }
         }
@@ -177,7 +177,7 @@ class LocalMissingLocationRelinkerTest : FileOperationPhysicalTestFixture() {
         }
         assertFalse(originalFile.exists())
         assertNotNull(relinker.history(key).receipts.single().takeIf { it.undone })
-        assertEquals(10, RoomBackupCapture(database).sourceDatabaseVersion())
+        assertEquals(11, RoomBackupCapture(database).sourceDatabaseVersion())
         val oldHeader = BackupHeader(sourceDatabaseVersion = 9, scopes = setOf(BackupScope.LIBRARY), createdEpochMs = 1L)
         assertEquals(oldHeader, BackupJsonCodec.readHeader(BackupJsonCodec.header(oldHeader)))
     }

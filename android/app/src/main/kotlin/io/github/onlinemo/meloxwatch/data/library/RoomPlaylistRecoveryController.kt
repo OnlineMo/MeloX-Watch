@@ -18,6 +18,13 @@ import io.github.onlinemo.meloxwatch.data.playlists.PlaylistLimits
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistMutation
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistMutationRequest
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReference
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceHistoryCursor
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceHistoryPage
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceHistoryRecord
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceUndoPreview
+import io.github.onlinemo.meloxwatch.data.playlists.model
+import io.github.onlinemo.meloxwatch.data.playlists.reference
+import io.github.onlinemo.meloxwatch.data.playlists.validateReferenceUndo
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistViewOwner
 import io.github.onlinemo.meloxwatch.model.TrackKey
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistPreviewRevision
@@ -153,6 +160,52 @@ class RoomPlaylistRecoveryController(
         if (record != null) closeRecord(record)
         else pendingClose?.takeIf { it.previewId == previewId }?.let { closeOwned(it) }
         Unit
+    }
+
+    override suspend fun history(playlistId: String, after: PlaylistReferenceHistoryCursor?): PlaylistReferenceHistoryPage = exclusive {
+        requireIdentifier(playlistId)
+        database.withPreservedTransaction {
+            val dao = database.playlistDao()
+            val rows = dao.referenceUndoHistory(playlistId, after?.appliedRevision, after?.operationId)
+            val page = rows.take(PlaylistLimits.PAGE_SIZE)
+            val records = page.map { row ->
+                dao.validateReferenceUndo(row)
+                PlaylistReferenceHistoryRecord(row.operationId, row.memberId, row.ordinal, row.appliedRevision,
+                    row.before.reference().titleHint, row.after.reference().titleHint, row.undoOperationId, row.undoRevision)
+            }
+            PlaylistReferenceHistoryPage(records, page.lastOrNull()?.takeIf { rows.size > PlaylistLimits.PAGE_SIZE }?.let {
+                PlaylistReferenceHistoryCursor(it.appliedRevision, it.operationId)
+            })
+        }
+    }
+
+    override suspend fun previewUndo(playlistId: String, originalOperationId: String): PlaylistReferenceUndoPreview = exclusive {
+        requireIdentifier(playlistId); requireIdentifier(originalOperationId)
+        database.withPreservedTransaction {
+            val dao = database.playlistDao()
+            val original = dao.referenceUndo(originalOperationId) ?: fail(PlaylistIssue.NOT_FOUND)
+            dao.validateReferenceUndo(original)
+            if (original.playlistId != playlistId) fail(PlaylistIssue.INVALID_INPUT)
+            if (original.undoOperationId != null) fail(PlaylistIssue.CONFLICT)
+            val head = dao.head(playlistId) ?: fail(PlaylistIssue.NOT_FOUND)
+            val current = dao.currentGeneration(playlistId) ?: fail(PlaylistIssue.CONFLICT)
+            if (head.deleted || current.revision != head.revision || current.model().kind != PlaylistKind.ORDINARY) fail(PlaylistIssue.CONFLICT)
+            val member = dao.member(current.dataGenerationId, original.memberId) ?: fail(PlaylistIssue.CONFLICT)
+            val after = original.after.reference()
+            if (member.ordinal != original.ordinal || member.model().reference != after) fail(PlaylistIssue.CONFLICT)
+            val duplicate = dao.memberByReference(current.dataGenerationId, original.before.referenceKey)
+            if (duplicate != null && duplicate.memberId != member.memberId) fail(PlaylistIssue.DUPLICATE_REFERENCE)
+            PlaylistReferenceUndoPreview(originalOperationId, playlistId, original.memberId, original.ordinal,
+                head.revision, after, original.before.reference().titleHint, after.titleHint)
+        }
+    }
+
+    override suspend fun confirmUndo(operationId: String, preview: PlaylistReferenceUndoPreview, confirmed: Boolean): PlaylistCommit = exclusive {
+        requireIdentifier(operationId)
+        require(confirmed)
+        playlists.apply(PlaylistMutationRequest(operationId, preview.playlistId, preview.expectedRevision,
+            PlaylistMutation.UndoReference(preview.originalOperationId, preview.memberId, preview.ordinal,
+                preview.expectedAfter, confirmed)))
     }
 
     private suspend fun indexedReplacement(view: LibraryViewToken, selected: LibraryTrack): IndexedReplacement =
