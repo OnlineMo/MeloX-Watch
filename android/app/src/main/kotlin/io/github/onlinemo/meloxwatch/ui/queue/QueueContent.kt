@@ -32,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -49,7 +48,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.onlinemo.meloxwatch.R
-import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
 import io.github.onlinemo.meloxwatch.model.LocalAccess
 import io.github.onlinemo.meloxwatch.model.QueueEntry
@@ -111,25 +109,6 @@ fun LazyListScope.queueContent(
         QueueEditorControls(state, model, playbackCommandPending, onMutation)
     }
     if (state.editor != null && !choosingEntry) return
-    if (snapshot != null) {
-        item(key = "queue:summary") {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 目前 en/zh 的 one 只取精确 1；传给格式化器的仍是完整 Long。
-                QueueText(
-                    pluralStringResource(
-                        R.plurals.queue_entry_count,
-                        if (snapshot.entryCount == 1L) 1 else 2,
-                        snapshot.entryCount,
-                    ),
-                    primary = true,
-                )
-                QueueModesSummary(snapshot)
-                if (choosingEntry) QueueManagementPrompt(state, model, playbackCommandPending)
-                else WatchNavigationRow(stringResource(R.string.queue_controls), WatchGlyph.QUEUE,
-                    enabled = state.canSelect && !playbackCommandPending, onClick = model::beginQueueControls)
-            }
-        }
-    }
     if (state.hasLoaded && !state.loading && state.failure == null && state.entries.isEmpty()) {
         item(key = "queue:empty") { QueueText(stringResource(R.string.queue_empty)) }
     }
@@ -171,6 +150,17 @@ fun LazyListScope.queueContent(
                 enabled = state.hasNextPage,
                 onClick = model::nextPage,
             )
+        }
+    }
+    if (snapshot != null) item(key = "queue:summary") {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 数量保留完整 Long；管理与错误不挤占浏览首屏的歌曲行。
+            QueueText(pluralStringResource(R.plurals.queue_entry_count,
+                if (snapshot.entryCount == 1L) 1 else 2, snapshot.entryCount), primary = true)
+            QueueModesSummary(snapshot)
+            if (choosingEntry) QueueManagementPrompt(state, model, playbackCommandPending)
+            else WatchNavigationRow(stringResource(R.string.queue_controls), WatchGlyph.QUEUE,
+                enabled = state.canSelect && !playbackCommandPending, onClick = model::beginQueueControls)
         }
     }
 }
@@ -361,15 +351,14 @@ private fun QueueEntryButton(
 ) {
     val colors = LocalWatchThemeColors.current
     val fonts = LocalWatchThemeFonts.current
-    // 强调色只保证控件3:1；曲名作为文字仍须满足4.5:1，否则保留正文色。
-    val titleColor = if (isCurrent && themeContrast(colors.accent.toArgb(), colors.background.toArgb()) >= 4.5)
-        colors.accent else colors.text
+    // 当前项用独立符号和语义标识；正文不把强调图形的3:1当作照片背景上的文字对比度。
+    val titleColor = colors.text
     val largeText = LocalDensity.current.fontScale >= 1.5f
     val artworkSize = if (largeText) 32.dp else 34.dp
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(watchSpacing(14.dp))
+    val shape = RoundedCornerShape(watchSpacing(19.dp))
     val currentLabel = when {
         isCurrent -> stringResource(R.string.queue_current_entry)
         isSavedCurrent -> stringResource(R.string.queue_saved_current_entry)
@@ -383,7 +372,7 @@ private fun QueueEntryButton(
         stringResource(R.string.queue_artist_detail, artist), orderAndDuration)
     val ordinal = stringResource(R.string.queue_row_number, entry.playbackOrder + 1L)
     Column(
-        Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
+        Modifier.fillMaxWidth().heightIn(min = maxOf(watchRowMinimum(), watchSpacing(56.dp))).clip(shape)
             .background(if (pressed) colors.pressed else Color.Transparent)
             .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier)
             .semantics(mergeDescendants = true) {
@@ -396,11 +385,9 @@ private fun QueueEntryButton(
             .padding(horizontal = watchSpacing(8.dp), vertical = watchSpacing(8.dp)),
         verticalArrangement = Arrangement.spacedBy(watchSpacing(2.dp)),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(watchSpacing(8.dp))) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(watchSpacing(9.dp))) {
             Box(Modifier.size(artworkSize)) {
                 QueueRowArtwork(entry, rowsIdentity, generationId, artworkVisible, artworkPath, artworkSize)
-                if (isCurrent) Box(Modifier.align(Alignment.BottomEnd)
-                    .background(colors.background, RoundedCornerShape(3.dp))) { CurrentEntrySymbol(isPlaying) }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(watchSpacing(2.dp))) {
                 BasicText(
@@ -408,33 +395,34 @@ private fun QueueEntryButton(
                     modifier = Modifier.fillMaxWidth(),
                     style = TextStyle(color = if (!enabled) colors.disabled else if (pressed) colors.text else titleColor,
                         fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight, fontSynthesis = FontSynthesis.None,
-                        fontSize = 16.sp, lineHeight = 22.sp),
+                        fontSize = 16.sp, lineHeight = 20.sp),
                     maxLines = if (largeText) 3 else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(watchSpacing(4.dp))) {
                     // Instance identity remains visible even when a valid long artist is shortened.
-                    if (currentLabel == null) WatchText(ordinal,
+                    if (managing) WatchText(ordinal,
                         Modifier.clearAndSetSemantics { }, enabled = enabled)
                     BasicText(
                         artist,
                         modifier = Modifier.weight(1f).semantics { contentDescription = subtitleDescription },
                         style = TextStyle(color = if (enabled) colors.secondary else colors.disabled,
                             fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight, fontSynthesis = FontSynthesis.None,
-                            fontSize = 14.sp, lineHeight = 20.sp),
+                            fontSize = 14.sp, lineHeight = 17.sp),
                         maxLines = if (largeText) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (currentLabel != null) WatchText(stringResource(R.string.queue_row_current, ordinal, currentLabel),
+                if (isSavedCurrent || managing && currentLabel != null) WatchText(stringResource(R.string.queue_row_current, ordinal, currentLabel.orEmpty()),
                     Modifier.fillMaxWidth().clearAndSetSemantics { }, enabled = enabled)
             }
+            if (isCurrent) CurrentEntrySymbol(isPlaying)
         }
         if (entry.trackKey.providerId != TrackKey.LOCAL_PROVIDER || entry.location == null) {
             QueueText(stringResource(entryStatusText(entry)), error = true)
         }
-        Canvas(Modifier.fillMaxWidth().height(1.dp)) { drawLine(colors.outline, Offset.Zero, Offset(size.width, 0f)) }
+        Canvas(Modifier.fillMaxWidth().height(1.dp)) { drawLine(colors.text.copy(alpha = 0.07f), Offset.Zero, Offset(size.width, 0f)) }
     }
 }
 

@@ -41,6 +41,7 @@ internal fun PlaybackBackgroundSurface(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val actualRound = LocalConfiguration.current.isScreenRound
+    val readingMask = remember(snapshot.effectiveManifest.palette) { readingMaskForPalette(snapshot.effectiveManifest.palette) }
     var position by remember { mutableStateOf<PlaybackSurfacePosition?>(null) }
     val composedPosition = position
     val viewport = composedPosition?.let { playbackBackgroundViewport(it.width, it.height, it.originX, it.originY,
@@ -85,8 +86,8 @@ internal fun PlaybackBackgroundSurface(
             // A synchronous producer can revoke this exact binding after composition and before
             // draw. Decoration drops to the static base while text and controls remain visible.
             if (shown === base || position == composedPosition && exact?.isPresented(shown, viewport) == true) drawContent()
-            else drawWatchPlaybackBackground(base)
-        }, content = {})
+            else drawWatchPlaybackBackground(base, readingMask)
+        }, minimumReadingMask = readingMask, content = {})
         content()
     }
 }

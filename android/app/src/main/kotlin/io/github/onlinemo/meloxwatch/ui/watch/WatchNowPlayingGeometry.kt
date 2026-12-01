@@ -6,6 +6,9 @@ import kotlin.math.sqrt
 
 internal data class HeroText(val top: Float, val width: Float, val height: Float)
 internal data class HeroArtwork(val top: Float, val size: Float)
+internal data class HeroControl(val left: Float, val top: Float, val size: Float,
+    val visualSize: Float, val visualOffsetX: Float = 0f, val visualOffsetY: Float = 0f)
+internal data class HeroTransport(val previous: HeroControl, val center: HeroControl, val next: HeroControl)
 
 internal data class WatchPageMargins(val horizontalDp: Float, val verticalDp: Float)
 
@@ -31,7 +34,78 @@ internal data class NowPlayingGeometry(
     val title: HeroText,
     val artist: HeroText?,
     val artwork: HeroArtwork?,
+    val referenceTransport: HeroTransport? = null,
 )
+
+/** 最终稿的可见圆盘与触区分别定位；窗口、字形或缩放容不下时交给完整滚动路径。 */
+internal fun referenceNowPlayingGeometry(
+    width: Float, height: Float, windowWidth: Float, windowHeight: Float, leftInset: Float, topInset: Float,
+    round: Boolean, titleHeight: Float, artistHeight: Float?, spacingScale: Float,
+): NowPlayingGeometry? {
+    if (listOf(width, height, windowWidth, windowHeight, leftInset, topInset, titleHeight, spacingScale)
+            .any { !it.isFinite() } || artistHeight?.isFinite() == false ||
+        width < 176f || height < 176f || windowWidth <= 0f || windowHeight <= 0f || leftInset < 0f || topInset < 0f ||
+        titleHeight !in 1f..21.5f || artistHeight != null && artistHeight !in 1f..18.5f || abs(spacingScale - 1f) > 0.01f) return null
+    val diameter = minOf(windowWidth, windowHeight)
+    if (round && (abs(width - windowWidth) > 0.5f || abs(height - windowHeight) > 0.5f ||
+            leftInset > 0.5f || topInset > 0.5f || abs(windowWidth - windowHeight) > 0.5f)) return null
+    val w = if (round) diameter else width
+    val h = if (round) diameter else height
+    if (round && w < 192f) return null
+    val cx = if (round) windowWidth / 2f - leftInset else width / 2f
+    val cy = if (round) windowHeight / 2f - topInset else height / 2f
+    val originY = if (round) cy - h / 2f else 0f
+    val art = kotlin.math.round(if (round) maxOf(56f, minOf(140f, 0.729f * w - 84f, w - 148f))
+        else maxOf(56f, minOf(150f, maxOf(minOf(w * 0.4615f, h - 152f), minOf(w - 40f, h - 166f)))))
+    val artTop = originY + kotlin.math.round(if (round) 46f + maxOf(0f, (w - 148f - art) / 2f)
+        else {
+            val top = if (art > w - 111f) 58f else 44f
+            top + maxOf(0f, (h - 60f - top - (art + 47.5f)) / 2f)
+        })
+    val titleTop = artTop + art + if (artistHeight == null) (if (round) 12f else 18f) else (if (round) 5f else 10f)
+    val artistTop = artTop + art + if (round) 24.5f else 30.5f
+    if (artistHeight != null && titleTop + titleHeight > artistTop + 0.5f) return null
+    val primary = HeroControl(cx - 28f, originY + h - (if (round) 64f else 59f), 56f, 46f,
+        visualOffsetY = if (round) 3f else 0f)
+    val sideBottom = if (round) maxOf(28f, kotlin.math.ceil(w / 2f - 17f -
+        sqrt(maxOf(0f, (w / 2f - 27.2f) * (w / 2f - 27.2f) - 2809f)))) else 13f
+    val sideVisual = if (round) 34f else 36f
+    val sideCenterY = originY + h - sideBottom - sideVisual / 2f
+    val previous = HeroControl(if (round) cx - 53f + 2.5f - 24f else 9f,
+        sideCenterY - 24f - (if (round) 4f else 0f), 48f, sideVisual,
+        visualOffsetX = if (round) -2.5f else 0f, visualOffsetY = if (round) 4f else 0f)
+    val next = previous.copy(left = if (round) cx + 53f - 2.5f - 24f else width - 57f,
+        visualOffsetX = -previous.visualOffsetX)
+    val controls = listOf(previous, primary, next)
+    val radius = diameter / 2f - 8f
+    for (control in controls) {
+        val half = control.size / 2f
+        val x = control.left + half
+        val y = control.top + half
+        if (control.left < 0f || control.top < 0f || control.left + control.size > width ||
+            control.top + control.size > height || round && hypot(x - cx, y - cy) + half > radius + 0.01f) return null
+    }
+    for (a in controls.indices) for (b in a + 1 until controls.size) {
+        val first = controls[a]
+        val second = controls[b]
+        if (hypot(first.left + first.size / 2f - second.left - second.size / 2f,
+                first.top + first.size / 2f - second.top - second.size / 2f) < (first.size + second.size) / 2f) return null
+    }
+    val lastTextBottom = artistHeight?.let { artistTop + it } ?: titleTop + titleHeight
+    if (artTop < 0f || artTop + art > height || cx - art / 2f < 0f || cx + art / 2f > width ||
+        lastTextBottom > primary.top + (primary.size - primary.visualSize) / 2f + primary.visualOffsetY - 2f) return null
+    val titleWidth = minOf(width, w - if (round) 60f else 24f)
+    val artistWidth = minOf(width, w - if (round) 76f else 24f)
+    if (cx - titleWidth / 2f < 0f || cx + titleWidth / 2f > width || titleTop < 0f || titleTop + titleHeight > height ||
+        artistHeight != null && (cx - artistWidth / 2f < 0f || cx + artistWidth / 2f > width ||
+            artistTop < 0f || artistTop + artistHeight > height)) return null
+    val menuDisc = if (round) 32f else 34f
+    val menuLeft = if (round) cx - w / 2f + w * 0.1355f + 4f - (48f - menuDisc) / 2f + 3.5f else 8.5f
+    val menuTop = if (round) originY + w * 0.1575f + 2.8f - (48f - menuDisc) / 2f - 6.5f else 11.5f
+    return NowPlayingGeometry(cx, menuLeft, menuTop, primary.top, width, primary.size,
+        HeroText(titleTop, titleWidth, titleHeight), artistHeight?.let { HeroText(artistTop, artistWidth, it) },
+        HeroArtwork(artTop, art), HeroTransport(previous, primary, next))
+}
 
 /**
  * 使用调用方通过 TextMeasurer 得到的当前字形高度，安排一屏的菜单、文字及独立圆形控制。

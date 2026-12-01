@@ -214,7 +214,7 @@ private fun sleepTimerSaveIssueText(issue: SleepTimerStoreIssue?): Int = when (i
     SleepTimerStoreIssue.IO, null -> R.string.sleep_timer_save_failed
 }
 
-private fun sleepTimerCommandIssueText(issue: SleepTimerCommandIssue): Int = when (issue) {
+internal fun sleepTimerCommandIssueText(issue: SleepTimerCommandIssue): Int = when (issue) {
     SleepTimerCommandIssue.CONNECTION -> R.string.sleep_timer_connection_failed
     SleepTimerCommandIssue.BUSY -> R.string.sleep_timer_busy
     SleepTimerCommandIssue.CONFLICT -> R.string.sleep_timer_changed_while_editing

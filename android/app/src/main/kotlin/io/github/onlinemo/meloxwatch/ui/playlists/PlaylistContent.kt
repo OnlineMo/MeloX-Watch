@@ -20,7 +20,6 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -35,6 +34,12 @@ import io.github.onlinemo.meloxwatch.playback.PlaylistQueueAction
 import io.github.onlinemo.meloxwatch.playback.PlaylistQueueCommand
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchCheckRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
+import io.github.onlinemo.meloxwatch.ui.watch.WatchText
+import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
 
 /** 放在已处理圆/方形状、系统inset及首尾中央滚动空间的共享WatchList内。 */
 fun LazyListScope.playlistsContent(
@@ -49,8 +54,9 @@ fun LazyListScope.playlistsContent(
     onChooseExport: (PlaylistTransferFormat, PlaylistTransferEncoding) -> Unit,
     onRecover: (PlaylistRecoveryTarget) -> Unit,
     onAddToPlaylist: (PlaylistMember) -> Unit,
+    showHeading: Boolean = true,
 ) {
-    item(key = "playlists:status") { PlaylistStatus(state, model) }
+    item(key = "playlists:status") { PlaylistStatus(state, model, showHeading) }
     when (state.screen) {
         PlaylistScreen.CATALOG, PlaylistScreen.ADD_TARGETS -> {
             item(key = "playlists:catalog-actions") { PlaylistCatalogActions(state, model, onChooseImport) }
@@ -69,10 +75,13 @@ fun LazyListScope.playlistsContent(
             item(key = "playlists:details-actions") {
                 PlaylistDetailsActions(state, model, queue, mode, commandPending)
             }
+            item(key = "playlists:members-heading") { WatchSectionTitle(stringResource(R.string.playlist_section_members)) }
             items(state.rows, key = { "member:${it.member.memberId}" }) { row ->
-                PlaylistButton(stringResource(R.string.playlist_member_label, row.member.ordinal + 1L,
-                    row.title ?: stringResource(R.string.playlist_unnamed_track)), state.canUseView) { model.selectMember(row) }
-                PlaylistText(stringResource(playlistAvailabilityText(row.availability)))
+                WatchContentRow(enabled = state.canUseView, onClick = { model.selectMember(row) }) {
+                    PlaylistText(stringResource(R.string.playlist_member_label, row.member.ordinal + 1L,
+                        row.title ?: stringResource(R.string.playlist_unnamed_track)), primary = true)
+                    PlaylistText(stringResource(playlistAvailabilityText(row.availability)))
+                }
             }
             item(key = "playlists:member-paging") {
                 if (state.rows.isEmpty() && !state.loading && state.issue == null) PlaylistText(stringResource(R.string.playlist_empty))
@@ -142,9 +151,9 @@ fun PlaylistPageLifecycle(model: PlaylistsViewModel, visible: Boolean) {
 }
 
 @Composable
-private fun PlaylistStatus(state: PlaylistUiState, model: PlaylistsViewModel) {
+private fun PlaylistStatus(state: PlaylistUiState, model: PlaylistsViewModel, showHeading: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PlaylistText(stringResource(R.string.playlist_heading), primary = true)
+        if (showHeading) PlaylistText(stringResource(R.string.playlist_heading), primary = true)
         if (state.loading) PlaylistText(stringResource(R.string.playlist_loading))
         if (state.saving) PlaylistText(stringResource(R.string.playlist_saving))
         if (state.showingPreviousData) PlaylistText(stringResource(R.string.playlist_previous_data))
@@ -180,11 +189,14 @@ private fun PlaylistCatalogActions(state: PlaylistUiState, model: PlaylistsViewM
     }
     val enabled = !state.loading && !state.saving && !state.showingPreviousData && state.catalogPage != null
     val count = state.overview?.favoriteCount
-    PlaylistButton(if (count == null) stringResource(R.string.playlist_favorites) else
-        pluralStringResource(R.plurals.playlist_favorites_count, playlistPluralQuantity(count), count), enabled, model::openFavorites)
+    WatchNavigationRow(if (count == null) stringResource(R.string.playlist_favorites) else
+        pluralStringResource(R.plurals.playlist_favorites_count, playlistPluralQuantity(count), count), WatchGlyph.HEART,
+        enabled = enabled, onClick = model::openFavorites)
+    WatchSectionTitle(stringResource(R.string.playlist_section_manage))
     PlaylistButton(stringResource(R.string.playlist_create), enabled, model::beginCreate)
     PlaylistButton(stringResource(R.string.playlist_create_folder), enabled, model::beginFolderCreate)
     PlaylistButton(stringResource(R.string.playlist_create_keyword), enabled, model::beginKeywordCreate)
+    WatchSectionTitle(stringResource(R.string.playlist_section_exchange))
     PlaylistImportButtons(enabled) { format, encoding ->
         model.beginImport(format, encoding)
         onChooseImport(format, encoding)
@@ -196,19 +208,26 @@ private fun PlaylistCatalogRow(snapshot: PlaylistSnapshot, state: PlaylistUiStat
     val selecting = state.screen == PlaylistScreen.ADD_TARGETS
     val enabled = !state.loading && !state.saving && !state.showingPreviousData &&
         (!selecting || snapshot.kind == PlaylistKind.ORDINARY)
-    PlaylistButton(playlistTitle(snapshot), enabled) {
+    WatchContentRow(enabled = enabled, onClick = {
         if (selecting) model.chooseAddTarget(snapshot) else model.openPlaylist(snapshot)
+    }) {
+        PlaylistText(playlistTitle(snapshot), primary = true)
+        PlaylistText(pluralStringResource(R.plurals.playlist_track_count,
+            playlistPluralQuantity(snapshot.memberCount), snapshot.memberCount))
+        PlaylistText(stringResource(playlistKindText(snapshot.kind)))
     }
-    PlaylistText(pluralStringResource(R.plurals.playlist_track_count, playlistPluralQuantity(snapshot.memberCount), snapshot.memberCount))
-    PlaylistText(stringResource(if (snapshot.kind == PlaylistKind.FOLDER) R.string.playlist_folder_kind else R.string.playlist_manual_kind))
 }
 
 @Composable
 private fun PlaylistDetailsActions(state: PlaylistUiState, model: PlaylistsViewModel, queue: PlaylistQueueBinding?,
     mode: QueueMode?, commandPending: Boolean) {
     PlaylistText(playlistTitle(state.view?.snapshot), primary = true)
-    state.view?.snapshot?.let { PlaylistText(pluralStringResource(R.plurals.playlist_track_count,
-        playlistPluralQuantity(it.memberCount), it.memberCount)) }
+    state.view?.snapshot?.let { snapshot ->
+        PlaylistText(pluralStringResource(R.plurals.playlist_track_count,
+            playlistPluralQuantity(snapshot.memberCount), snapshot.memberCount))
+        PlaylistText(stringResource(playlistKindText(snapshot.kind)))
+    }
+    WatchSectionTitle(stringResource(R.string.playlist_section_playback))
     val canSubmit = playlistQueueControlsEnabled(state, queue, mode, commandPending)
     PlaylistButton(stringResource(R.string.playlist_play_complete), canSubmit) {
         if (queue != null && mode != null) model.preparePlay(queue, mode, PlaylistQueueAction.REPLACE_COMPLETE_LIST, selected = false)
@@ -217,6 +236,7 @@ private fun PlaylistDetailsActions(state: PlaylistUiState, model: PlaylistsViewM
         if (queue != null && mode != null) model.preparePlay(queue, mode, PlaylistQueueAction.INSERT_NEXT, selected = false)
     }
     if (state.view?.snapshot?.kind != PlaylistKind.FAVORITES) {
+        WatchSectionTitle(stringResource(R.string.playlist_section_manage))
         PlaylistButton(stringResource(R.string.playlist_rename), state.canUseView, model::beginRename)
         PlaylistButton(stringResource(R.string.playlist_delete), state.canUseView, model::beginDelete)
     }
@@ -225,6 +245,7 @@ private fun PlaylistDetailsActions(state: PlaylistUiState, model: PlaylistsViewM
         PlaylistButton(stringResource(R.string.playlist_sync_folder), state.canUseView, model::beginFolderSync)
         PlaylistButton(stringResource(R.string.playlist_change_folder), state.canUseView, model::beginFolderRebind)
     }
+    WatchSectionTitle(stringResource(R.string.playlist_section_exchange))
     PlaylistButton(stringResource(R.string.playlist_export_json), state.canUseView) { model.beginExport(PlaylistTransferFormat.JSON) }
     PlaylistButton(stringResource(R.string.playlist_export_m3u8), state.canUseView) { model.beginExport(PlaylistTransferFormat.M3U8) }
     PlaylistButton(stringResource(R.string.playlist_export_m3u), state.canUseView) { model.beginExport(PlaylistTransferFormat.M3U) }
@@ -242,6 +263,7 @@ private fun PlaylistMemberActions(state: PlaylistUiState, model: PlaylistsViewMo
     PlaylistText(row.title ?: stringResource(R.string.playlist_unnamed_track), primary = true)
     PlaylistText(stringResource(R.string.playlist_position, row.member.ordinal + 1L))
     PlaylistText(stringResource(playlistAvailabilityText(row.availability)))
+    WatchSectionTitle(stringResource(R.string.playlist_section_playback))
     val canSubmit = playlistQueueControlsEnabled(state, queue, mode, commandPending)
     PlaylistButton(stringResource(R.string.playlist_play_from_member), canSubmit) {
         if (queue != null && mode != null) model.preparePlay(queue, mode, PlaylistQueueAction.REPLACE_COMPLETE_LIST, selected = true)
@@ -252,11 +274,8 @@ private fun PlaylistMemberActions(state: PlaylistUiState, model: PlaylistsViewMo
     PlaylistButton(stringResource(R.string.playlist_insert_member_play), canSubmit) {
         if (queue != null && mode != null) model.preparePlay(queue, mode, PlaylistQueueAction.INSERT_AND_PLAY, selected = true)
     }
-    if (row.member.reference.trackKey != null) {
-        val favorite = state.favorite
-        PlaylistButton(stringResource(if (favorite == true) R.string.playlist_unfavorite else R.string.playlist_favorite),
-            state.canUseView && favorite != null && !state.favoritePending, model::toggleFavorite)
-        PlaylistButton(stringResource(R.string.playlist_add_to_playlist), state.canUseView) { onAddToPlaylist(row.member) }
+    if (row.availability != PlaylistQueueAvailability.AVAILABLE) {
+        WatchSectionTitle(stringResource(R.string.playlist_section_recovery))
     }
     if (row.availability == PlaylistQueueAvailability.NEEDS_AUTHORIZATION) {
         PlaylistButton(stringResource(R.string.playlist_reauthorize), state.canUseView) {
@@ -268,6 +287,15 @@ private fun PlaylistMemberActions(state: PlaylistUiState, model: PlaylistsViewMo
             model.recoveryTarget(PlaylistRecoveryAction.REASSOCIATE)?.let(onRecover)
         }
         PlaylistText(stringResource(R.string.playlist_reassociation_explanation))
+    }
+    if (row.member.reference.trackKey != null || state.canMoveMembers || state.canEditMembers) {
+        WatchSectionTitle(stringResource(R.string.playlist_section_manage))
+    }
+    if (row.member.reference.trackKey != null) {
+        val favorite = state.favorite
+        PlaylistButton(stringResource(if (favorite == true) R.string.playlist_unfavorite else R.string.playlist_favorite),
+            state.canUseView && favorite != null && !state.favoritePending, model::toggleFavorite)
+        PlaylistButton(stringResource(R.string.playlist_add_to_playlist), state.canUseView) { onAddToPlaylist(row.member) }
     }
     if (state.canMoveMembers) PlaylistButton(stringResource(R.string.playlist_move), true, model::beginMove)
     if (state.view?.snapshot?.kind == PlaylistKind.FOLDER) PlaylistText(stringResource(R.string.playlist_folder_members_explanation))
@@ -448,6 +476,13 @@ private fun playlistTitle(snapshot: PlaylistSnapshot?): String = when {
     else -> snapshot.name
 }
 
+@StringRes
+private fun playlistKindText(kind: PlaylistKind): Int = when (kind) {
+    PlaylistKind.ORDINARY -> R.string.playlist_manual_kind
+    PlaylistKind.FOLDER -> R.string.playlist_folder_kind
+    PlaylistKind.FAVORITES -> R.string.playlist_favorites
+}
+
 @Composable
 private fun PlaylistNameField(name: String, enabled: Boolean, change: (String) -> Unit, done: () -> Unit) {
     PlaylistInput(name, stringResource(R.string.playlist_name), enabled, KeyboardType.Text, change, done)
@@ -481,10 +516,7 @@ private fun PlaylistButton(label: String, enabled: Boolean = true, click: () -> 
 
 @Composable
 private fun PlaylistText(text: String, primary: Boolean = false, error: Boolean = false) {
-    Text(text, Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onBackground,
-        style = if (primary) MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp) else
-            MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp), textAlign = TextAlign.Center)
+    WatchText(text, Modifier.fillMaxWidth().padding(vertical = watchSpacing(4.dp)), primary = primary, error = error)
 }
 
 private fun playlistPluralQuantity(count: Long): Int = count.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()

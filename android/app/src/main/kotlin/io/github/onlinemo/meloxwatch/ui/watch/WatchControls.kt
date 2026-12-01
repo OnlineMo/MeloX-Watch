@@ -7,6 +7,8 @@ import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +16,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -38,10 +42,13 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -50,10 +57,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.onlinemo.meloxwatch.data.themes.themeContrast
+import io.github.onlinemo.meloxwatch.R
 
 /** Static watch surfaces, system fonts and original geometric icons; no remote assets or animation. */
 object WatchPalette {
@@ -89,7 +99,7 @@ fun WatchText(
         fontFamily = LocalWatchThemeFonts.current.originalFamily,
         fontSynthesis = FontSynthesis.None,
         fontSize = if (primary) 16.sp else 14.sp,
-        lineHeight = if (primary) 22.sp else 20.sp,
+        lineHeight = if (primary) 20.sp else 17.sp,
         fontWeight = if (primary) FontWeight.Medium else FontWeight.Normal,
         textAlign = textAlign,
     ))
@@ -105,6 +115,72 @@ fun WatchActionRow(
 ) {
     WatchContentRow(enabled = enabled, primary = primary, selected = selected, onClick = onClick) {
         WatchText(label, Modifier.fillMaxWidth(), primary = true, enabled = enabled)
+    }
+}
+
+/** A whole-row command keeps its current value separate from navigation disclosures. */
+@Composable
+fun WatchValueActionRow(
+    label: String,
+    glyph: WatchGlyph,
+    value: String? = null,
+    enabled: Boolean = true,
+    selected: Boolean? = null,
+    onClick: () -> Unit,
+) {
+    val colors = LocalWatchThemeColors.current
+    val fonts = LocalWatchThemeFonts.current
+    WatchContentRow(enabled = enabled, selected = selected, onClick = onClick) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val iconSize = watchSpacing(24.dp)
+            val gap = watchSpacing(9.dp)
+            val valueWidth = minOf(watchSpacing(80.dp), maxWidth * 0.35f)
+            val titleStyle = TextStyle(color = if (enabled) colors.text else colors.disabled,
+                fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight,
+                fontSynthesis = FontSynthesis.None, fontSize = 16.sp, lineHeight = 20.sp)
+            val valueStyle = titleStyle.copy(color = if (enabled) colors.secondary else colors.disabled,
+                fontSize = 14.sp, lineHeight = 17.sp)
+            val icon: @Composable () -> Unit = {
+                Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
+                    WatchSymbol(glyph, if (enabled) colors.accent else colors.disabled, Modifier.size(watchSpacing(20.dp)))
+                }
+            }
+            val compact = maxWidth - iconSize - gap - (if (value == null) 0.dp else valueWidth + gap) >= 48.dp
+            if (compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(gap)) {
+                icon()
+                BasicText(label, Modifier.weight(1f), style = titleStyle)
+                if (value != null) BasicText(value, Modifier.widthIn(max = valueWidth), style = valueStyle,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                icon()
+                BasicText(label, Modifier.fillMaxWidth(), style = titleStyle)
+                if (value != null) BasicText(value, Modifier.fillMaxWidth(), style = valueStyle)
+            }
+        }
+    }
+}
+
+/** Confirmation remains in the current window, so opening it does not retire the issuing owner. */
+@Composable
+fun WatchConfirmationPanel(
+    title: String,
+    confirmLabel: String,
+    cancelLabel: String,
+    visible: Boolean,
+    confirmEnabled: Boolean = true,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (!visible) return
+    val colors = LocalWatchThemeColors.current
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(watchSpacing(22.dp))).background(colors.surface)
+        .padding(watchSpacing(12.dp)), verticalArrangement = Arrangement.spacedBy(watchSpacing(9.dp))) {
+        WatchText(title, Modifier.semantics { heading() }, primary = true)
+        content()
+        WatchActionRow(confirmLabel, enabled = confirmEnabled, primary = true, onClick = onConfirm)
+        WatchActionRow(cancelLabel, onClick = onCancel)
     }
 }
 
@@ -135,23 +211,25 @@ fun WatchNavigationRow(
         contentAlignment = Alignment.CenterStart,
     ) {
         val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
-        val gap = watchSpacing(8.dp)
+        val gap = watchSpacing(9.dp)
         val iconSize = watchSpacing(24.dp)
-        val disclosureSize = watchSpacing(14.dp)
-        val contentModifier = Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = watchSpacing(12.dp))
+        val disclosureSize = watchSpacing(12.dp)
+        val contentModifier = Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = watchSpacing(8.dp))
         val labelText: @Composable (Modifier) -> Unit = { modifier ->
             BasicText(label, modifier, style = TextStyle(
                 color = if (enabled) colors.text else colors.disabled,
                 fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight,
-                fontSynthesis = FontSynthesis.None, fontSize = 16.sp, lineHeight = 22.sp))
+                fontSynthesis = FontSynthesis.None, fontSize = 16.sp, lineHeight = 20.sp))
         }
         // 大字保留换行；窄列让出披露图标和横向装饰，不压缩文字或触区。
         if (maxWidth - horizontal * 2f >= iconSize + disclosureSize + gap * 2f + 48.dp) {
             Row(contentModifier, verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(gap)) {
-                WatchSymbol(glyph, if (enabled) colors.accent else colors.disabled, Modifier.size(iconSize))
+                Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
+                    WatchSymbol(glyph, if (enabled) colors.accent else colors.disabled, Modifier.size(watchSpacing(20.dp)))
+                }
                 labelText(Modifier.weight(1f))
-                WatchSymbol(WatchGlyph.CHEVRON, if (enabled) colors.secondary else colors.disabled,
+                WatchSymbol(WatchGlyph.CHEVRON, if (enabled) colors.text.copy(alpha = 0.36f) else colors.disabled,
                     Modifier.size(disclosureSize))
             }
         } else {
@@ -171,7 +249,7 @@ fun WatchSectionTitle(title: String) {
             top = watchSpacing(12.dp), bottom = watchSpacing(4.dp)).semantics { heading() },
         style = TextStyle(color = LocalWatchThemeColors.current.secondary,
             fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight,
-            fontSynthesis = FontSynthesis.None, fontSize = 14.sp, lineHeight = 20.sp,
+            fontSynthesis = FontSynthesis.None, fontSize = 14.sp, lineHeight = 18.sp,
             textAlign = if (LocalConfiguration.current.isScreenRound) TextAlign.Center else TextAlign.Start))
 }
 
@@ -201,18 +279,18 @@ fun WatchContentRow(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(watchSpacing(14.dp))
+    val shape = RoundedCornerShape(watchSpacing(19.dp))
     val selection = if (selected == null) Modifier else Modifier.semantics { this.selected = selected }
     BoxWithConstraints(
         modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
             .background(if (pressed) colors.pressed else if (primary) colors.raised else colors.surface)
-            .border(if (focused || selected == true) 2.dp else 1.dp,
-                if (focused) colors.focus else if (selected == true) colors.accent else colors.outline, shape).then(selection)
+            .then(if (focused || selected == true) Modifier.border(2.dp,
+                if (focused) colors.focus else colors.accent, shape) else Modifier).then(selection)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
     ) {
         // 窄列先让出装饰留白，正文保留与完整触区相同的最小可用宽度。
         val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
-        Column(Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = watchSpacing(12.dp)),
+        Column(Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = watchSpacing(8.dp)),
             verticalArrangement = Arrangement.spacedBy(watchSpacing(6.dp)), content = content)
     }
 }
@@ -327,6 +405,7 @@ fun WatchChoiceRow(label: String, selected: Boolean, enabled: Boolean = true, on
 enum class WatchGlyph {
     MENU, BACK, PLAY, PAUSE, PREVIOUS, NEXT, QUEUE, MUSIC, LIBRARY, ALBUM, ARTIST, FOLDER,
     LYRICS, SETTINGS, VOLUME, TIMER, TRANSFER, BACKUP, SEARCH, HELP, INFO, CHEVRON,
+    HEART, HEART_FILLED, SHUFFLE, REPEAT, REPEAT_ONE, SEQUENCE, MOON, OUTPUT,
 }
 
 @Composable
@@ -337,27 +416,54 @@ fun WatchCircleButton(
     enabled: Boolean = true,
     size: Dp = 48.dp,
     emphasized: Boolean = false,
+    visualSize: Dp? = null,
+    visualOffset: DpOffset = DpOffset.Zero,
     onClick: () -> Unit,
 ) {
     val colors = LocalWatchThemeColors.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
+    val diameter = visualSize ?: watchSpacing(if (emphasized) 46.dp else
+        if (glyph == WatchGlyph.PREVIOUS || glyph == WatchGlyph.NEXT || !LocalConfiguration.current.isScreenRound) 34.dp else 32.dp)
+    val rim = remember(colors.text) { Brush.linearGradient(
+        0f to colors.text.copy(alpha = 0.55f), 0.32f to colors.text.copy(alpha = 0.06f),
+        0.66f to colors.text.copy(alpha = 0.05f), 1f to colors.text.copy(alpha = 0.34f)) }
+    // The reference's visible discs sit inside independent, accessible touch areas.
     Box(
-        modifier.size(maxOf(48.dp, size)).clip(CircleShape)
-            .background(if (pressed) colors.pressed else if (emphasized) colors.raised else colors.surface)
-            .border(if (focused) 2.dp else 1.dp, if (focused) colors.focus else colors.outline, CircleShape)
+        modifier.size(maxOf(48.dp, size, diameter)).clip(CircleShape)
             .semantics { contentDescription = label }
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        WatchSymbol(glyph, if (enabled) colors.text else colors.disabled,
-            Modifier.size(watchSpacing(if (emphasized) 28.dp else 22.dp)))
+        Box(Modifier.absoluteOffset(visualOffset.x, visualOffset.y).size(diameter).clip(CircleShape)
+            .background(colors.text.copy(alpha = if (pressed) 0.26f else if (emphasized) 0.17f else 0.11f))
+            .border(BorderStroke(watchSpacing(0.75.dp), rim), CircleShape)
+            .then(if (focused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier),
+            contentAlignment = Alignment.Center) {
+            WatchSymbol(glyph, if (enabled) colors.text else colors.disabled,
+                Modifier.size(watchSpacing(if (emphasized) 19.5.dp else
+                    if (glyph == WatchGlyph.PREVIOUS || glyph == WatchGlyph.NEXT) 15.dp else 16.dp)))
+        }
     }
 }
 
 @Composable
 private fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
+    val drawable = when (glyph) {
+        WatchGlyph.HEART -> R.drawable.watch_heart
+        WatchGlyph.HEART_FILLED -> R.drawable.watch_heart_filled
+        WatchGlyph.SHUFFLE -> R.drawable.watch_shuffle
+        WatchGlyph.REPEAT -> R.drawable.watch_repeat
+        WatchGlyph.REPEAT_ONE -> R.drawable.watch_repeat_one
+        WatchGlyph.MOON -> R.drawable.watch_moon
+        WatchGlyph.OUTPUT -> R.drawable.watch_output
+        else -> null
+    }
+    if (drawable != null) {
+        Image(painterResource(drawable), contentDescription = null, modifier = modifier, colorFilter = ColorFilter.tint(color))
+        return
+    }
     Canvas(modifier) {
         val width = size.width
         val height = size.height
@@ -374,7 +480,14 @@ private fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
             drawPath(path, color)
         }
         when (glyph) {
-            WatchGlyph.MENU, WatchGlyph.QUEUE -> for (y in listOf(0.25f, 0.5f, 0.75f)) line(0.14f, y, 0.86f, y)
+            WatchGlyph.SEQUENCE -> { line(0.2f, 0.5f, 0.8f, 0.5f); line(0.6f, 0.27f, 0.82f, 0.5f); line(0.82f, 0.5f, 0.6f, 0.73f) }
+            WatchGlyph.MENU -> for (x in listOf(5f / 24f, 0.5f, 19f / 24f))
+                drawCircle(color, width / 12f, Offset(width * x, height / 2f))
+            WatchGlyph.QUEUE -> for (y in listOf(6.5f, 12f, 17.5f)) {
+                drawCircle(color, width * 1.7f / 24f, Offset(width * 4.6f / 24f, height * y / 24f))
+                drawRoundRect(color, Offset(width * 8.6f / 24f, height * (y - 1.1f) / 24f),
+                    Size(width * 12.6f / 24f, height * 2.2f / 24f), CornerRadius(width * 1.1f / 24f))
+            }
             WatchGlyph.BACK -> { line(0.65f, 0.15f, 0.3f, 0.5f); line(0.3f, 0.5f, 0.65f, 0.85f) }
             WatchGlyph.CHEVRON -> { line(0.35f, 0.2f, 0.65f, 0.5f); line(0.65f, 0.5f, 0.35f, 0.8f) }
             WatchGlyph.MUSIC -> {
@@ -457,6 +570,8 @@ private fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
             }
             WatchGlyph.PREVIOUS -> { line(0.16f, 0.16f, 0.16f, 0.84f); triangle(0.79f, 0.28f) }
             WatchGlyph.NEXT -> { triangle(0.21f, 0.72f); line(0.84f, 0.16f, 0.84f, 0.84f) }
+            WatchGlyph.HEART, WatchGlyph.HEART_FILLED, WatchGlyph.SHUFFLE, WatchGlyph.REPEAT,
+            WatchGlyph.REPEAT_ONE, WatchGlyph.MOON, WatchGlyph.OUTPUT -> Unit
         }
     }
 }

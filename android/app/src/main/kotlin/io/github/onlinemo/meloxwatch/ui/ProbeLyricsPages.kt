@@ -90,12 +90,13 @@ internal fun ProbeLyricsScreen(
     presented: Boolean,
     onBack: () -> Unit,
     onOptions: () -> Unit,
+    onMenu: () -> Unit,
     confirmation: @Composable (LyricsPlayState, () -> Unit) -> Unit,
 ) {
     val visible = page?.visibleNow == true && presentation?.isCurrent == true
     if (!visible) {
         WatchLyricsPage(null, LyricsPageContent.Missing, -1L, null, shape, visible = presented,
-            fonts = LyricsFonts(), onBack = onBack, onChooseLyrics = onOptions, onSettings = onOptions)
+            fonts = LyricsFonts(), onBack = onBack, onChooseLyrics = onOptions, onSettings = onOptions, onMenu = onMenu)
         return
     }
     val current by entry.uiState.collectAsStateWithLifecycle()
@@ -148,7 +149,8 @@ internal fun ProbeLyricsScreen(
                 canSeek = state.playback.canSeek && !state.playbackCommandPending && !current.loading && !current.saving,
                 onPreviewPlayFromLine = { if (page?.visibleNow == true) entry.previewPlay(it) },
                 onBack = onBack, onChooseLyrics = onOptions.takeIf { current.identity?.trackKey?.providerId != "netease" }, onSettings = onOptions,
-                onRetry = { if (page?.visibleNow == true) entry.retry() }, statusLabel = statusLabel)
+                onRetry = { if (page?.visibleNow == true) entry.retry() }, statusLabel = statusLabel,
+                onMenu = { if (page?.visibleNow == true) onMenu() })
         }
         if (ready != null) ProbePersonalLyricsFonts(app, page, ready) { body(it.fonts) }
         else body(LyricsFonts())

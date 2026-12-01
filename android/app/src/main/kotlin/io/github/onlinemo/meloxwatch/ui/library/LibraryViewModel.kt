@@ -74,6 +74,7 @@ data class LibrarySortEdit(val base: UserPreferences, val context: LibraryListCo
 
 private data class LibrarySearchOrigin(
     val screen: LibraryScreen,
+    val showingHub: Boolean,
     val context: LibraryListContext,
     val query: LibraryQuery,
     val folder: LibraryFolder?,
@@ -92,6 +93,7 @@ data class LibraryPlayDraft(
 
 data class LibraryUiState(
     val screen: LibraryScreen = LibraryScreen.ALL,
+    val showingHub: Boolean = false,
     val context: LibraryListContext = LibraryListContext.ALL,
     val query: LibraryQuery = LibraryQuery(),
     val searchDraft: String = "",
@@ -276,8 +278,20 @@ class LibraryViewModel internal constructor(
         app.artworks.trimUnused()
     }
 
-    fun show(screen: LibraryScreen) {
+    fun showHub() {
+        if (!mutableState.value.showingHub) show(LibraryScreen.ALL, showingHub = true)
+    }
+
+    fun show(screen: LibraryScreen) = show(screen, showingHub = false)
+
+    private fun show(screen: LibraryScreen, showingHub: Boolean) {
         if (screen == LibraryScreen.SEARCH) { beginSearch(); return }
+        val state = mutableState.value
+        // 首页与全部歌曲复用同一完整视图，保留现有分页锚点。
+        val reuseView = state.showingHub != showingHub && screen == LibraryScreen.ALL &&
+            state.screen == LibraryScreen.ALL && state.context == LibraryListContext.ALL &&
+            state.query == LibraryQuery() && state.sortEdit == null && !state.loading &&
+            !state.showingPreviousData && view != null && state.page?.view == view
         stopArtworkForNavigation()
         searchOrigin = null
         parentScreen = LibraryScreen.ALL
@@ -289,10 +303,10 @@ class LibraryViewModel internal constructor(
             LibraryScreen.RECENT -> LibraryQuery(addedSinceEpochMs = System.currentTimeMillis() - RECENT_WINDOW_MS)
             else -> LibraryQuery()
         }
-        selectScreen { it.copy(screen = screen, context = context, query = query, detail = null, folder = null,
+        selectScreen { it.copy(screen = screen, showingHub = showingHub, context = context, query = query, detail = null, folder = null,
             sortEdit = null, searchDraft = "", searchSubmitted = false, searchInputValid = true) }
         rememberNavigation()
-        openView()
+        if (!reuseView) openView()
     }
 
     private fun beginSearch() {
@@ -300,15 +314,15 @@ class LibraryViewModel internal constructor(
         if (state.screen == LibraryScreen.SEARCH) return
         stopArtworkForNavigation()
         if (searchOrigin != null) {
-            selectScreen { it.copy(screen = LibraryScreen.SEARCH, detail = null, sortEdit = null) }
+            selectScreen { it.copy(screen = LibraryScreen.SEARCH, showingHub = false, detail = null, sortEdit = null) }
             openView()
             return
         }
         // The source navigation remains saved; a new process restores it without a search term.
-        searchOrigin = LibrarySearchOrigin(state.screen, state.context, state.query, state.folder, state.detail,
+        searchOrigin = LibrarySearchOrigin(state.screen, state.showingHub, state.context, state.query, state.folder, state.detail,
             parentScreen, state.page?.tracks?.firstOrNull()?.trackKey)
         retireView()
-        selectScreen { it.copy(screen = LibraryScreen.SEARCH, context = LibraryListContext.SEARCH,
+        selectScreen { it.copy(screen = LibraryScreen.SEARCH, showingHub = false, context = LibraryListContext.SEARCH,
             query = LibraryQuery(), searchSubmitted = false, detail = null, folder = null, sortEdit = null,
             page = null, pageStart = 0L, groupPage = null, folderPage = null, sections = emptyList(),
             loading = false, showingPreviousData = false, hasNewData = false, issue = null) }
@@ -344,7 +358,7 @@ class LibraryViewModel internal constructor(
         stopArtworkForNavigation()
         searchOrigin = null
         parentScreen = origin.parentScreen
-        selectScreen { it.copy(screen = origin.screen, context = origin.context, query = origin.query,
+        selectScreen { it.copy(screen = origin.screen, showingHub = origin.showingHub, context = origin.context, query = origin.query,
             folder = origin.folder, detail = origin.detail, searchDraft = "", searchSubmitted = false,
             searchInputValid = true, sortEdit = null, page = null, pageStart = 0L, groupPage = null,
             folderPage = null, sections = emptyList(), loading = false, showingPreviousData = false,
@@ -357,7 +371,7 @@ class LibraryViewModel internal constructor(
         stopArtworkForNavigation()
         parentScreen = if (kind == LibraryGroupKind.ALBUM) LibraryScreen.ALBUMS else LibraryScreen.ARTISTS
         val query = if (kind == LibraryGroupKind.ALBUM) LibraryQuery(albumKey = group.key) else LibraryQuery(artistKey = group.key)
-        selectScreen { it.copy(screen = LibraryScreen.ALL, query = query,
+        selectScreen { it.copy(screen = LibraryScreen.ALL, showingHub = false, query = query,
             context = if (kind == LibraryGroupKind.ALBUM) LibraryListContext.ALBUM else LibraryListContext.ARTIST,
             sortEdit = null, detail = null) }
         rememberNavigation()
@@ -366,7 +380,7 @@ class LibraryViewModel internal constructor(
 
     fun openFolder(folder: LibraryFolder) {
         stopArtworkForNavigation()
-        selectScreen { it.copy(screen = LibraryScreen.FOLDERS, context = LibraryListContext.FOLDER,
+        selectScreen { it.copy(screen = LibraryScreen.FOLDERS, showingHub = false, context = LibraryListContext.FOLDER,
             query = LibraryQuery(sourceId = folder.sourceId, folderNodeId = folder.nodeId), folder = folder, detail = null, sortEdit = null) }
         rememberNavigation()
         openView()
@@ -387,7 +401,7 @@ class LibraryViewModel internal constructor(
         if (!mutableState.value.canPlay) return
         stopArtworkForNavigation()
         parentScreen = mutableState.value.screen
-        selectScreen { it.copy(screen = LibraryScreen.DETAIL, detail = track) }
+        selectScreen { it.copy(screen = LibraryScreen.DETAIL, showingHub = false, detail = track) }
         if (searchOrigin == null) {
             saved["library.detail.provider"] = track.trackKey.providerId
             saved["library.detail.track"] = track.trackKey.trackId
@@ -400,7 +414,7 @@ class LibraryViewModel internal constructor(
         parentScreen = mutableState.value.screen
         saved["library.detail.provider"] = key.providerId
         saved["library.detail.track"] = key.trackId
-        selectScreen { it.copy(screen = LibraryScreen.DETAIL, context = LibraryListContext.ALL,
+        selectScreen { it.copy(screen = LibraryScreen.DETAIL, showingHub = false, context = LibraryListContext.ALL,
             query = LibraryQuery(), folder = null, detail = null, sortEdit = null) }
         rememberNavigation()
         openView(anchor = key)
@@ -410,6 +424,7 @@ class LibraryViewModel internal constructor(
         val state = mutableState.value
         if (state.playDraft != null || state.playPreparing) { cancelPlay(); return true }
         if (state.sortEdit != null) { cancelSort(); return true }
+        if (state.showingHub) return false
         if (state.screen == LibraryScreen.DETAIL) {
             stopArtworkForNavigation()
             selectScreen { it.copy(screen = parentScreen, detail = null) }
@@ -420,8 +435,8 @@ class LibraryViewModel internal constructor(
         if (state.screen == LibraryScreen.SEARCH) { cancelSearch(); return true }
         if (state.screen == LibraryScreen.FOLDERS && state.folder != null) { upFolder(); return true }
         if (state.query.albumKey != null || state.query.artistKey != null) { show(parentScreen); return true }
-        if (state.screen != LibraryScreen.ALL) { show(LibraryScreen.ALL); return true }
-        return false
+        showHub()
+        return true
     }
 
     fun reload() {
@@ -438,7 +453,7 @@ class LibraryViewModel internal constructor(
     private fun selectScreen(change: (LibraryUiState) -> LibraryUiState) {
         val previous = mutableState.value
         val next = change(previous)
-        if (previous.screen != next.screen) {
+        if (previous.screen != next.screen || previous.showingHub != next.showingHub) {
             mutableNavigation.value.retire()
             // Distinct owners preserve a leave/reenter even when StateFlow coalesces both screens.
             mutableNavigation.value = LibraryNavigationOwner()
@@ -610,7 +625,7 @@ class LibraryViewModel internal constructor(
         if (!visible) return
         val state = mutableState.value
         val visibleKeys = keys.toSet()
-        visibleArtwork = if (state.screen == LibraryScreen.DETAIL) {
+        visibleArtwork = if (state.showingHub) emptyList() else if (state.screen == LibraryScreen.DETAIL) {
             listOfNotNull(state.detail)
         } else if (state.layout == LibraryLayout.GRID) {
             state.page?.tracks.orEmpty().chunked(2).filter { "pair:${it.first().trackKey.trackId}" in visibleKeys }.flatten()
@@ -767,6 +782,7 @@ class LibraryViewModel internal constructor(
         val state = mutableState.value
         if (searchOrigin != null || state.context == LibraryListContext.SEARCH) return
         saved["library.screen"] = state.screen.name
+        saved["library.hub"] = state.showingHub
         saved["library.context"] = state.context.name
         saved["library.source"] = state.query.sourceId
         saved["library.folder"] = state.query.folderNodeId
@@ -796,11 +812,14 @@ class LibraryViewModel internal constructor(
                 "library.detail.provider", "library.detail.track")) saved.remove<String>(key)
         }
         val source = saved.get<String>("library.source")
-        return LibraryUiState(screen = screen, context = context, query = LibraryQuery(sourceId = source,
+        val query = LibraryQuery(sourceId = source,
             folderNodeId = saved.get<String>("library.folder").takeIf { source != null },
             albumKey = saved.get<String>("library.album"), artistKey = saved.get<String>("library.artist"),
             addedSinceEpochMs = if (screen == LibraryScreen.RECENT) System.currentTimeMillis() - RECENT_WINDOW_MS else null,
-        ))
+        )
+        val showingHub = saved.get<Any?>("library.hub") as? Boolean != false && screen == LibraryScreen.ALL &&
+            context == LibraryListContext.ALL && query == LibraryQuery()
+        return LibraryUiState(screen = screen, showingHub = showingHub, context = context, query = query)
     }
 
     companion object {

@@ -32,6 +32,7 @@ import io.github.onlinemo.meloxwatch.data.themes.ThemeSnapshot
 import io.github.onlinemo.meloxwatch.data.themes.ThemeTestFixtures
 import io.github.onlinemo.meloxwatch.data.themes.backgroundKey
 import io.github.onlinemo.meloxwatch.data.themes.backgroundImportRequest
+import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 import io.github.onlinemo.meloxwatch.data.themes.nativeBackgroundBitmap
 import io.github.onlinemo.meloxwatch.data.themes.retireBackgroundTestScope
 import java.io.File
@@ -50,6 +51,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -67,6 +69,31 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PlaybackBackgroundRendererTest {
     @get:Rule val temporary = TemporaryFolder()
+
+    @Test fun readableTextProtectionKeepsActualBrightPhotoPixelsAndTheLightPaletteWithinTheirContrastContracts() = runBlocking {
+        val io = LocalProviderIo()
+        val owner = ThemeBitmapOwner()
+        val source = NativeBackgroundSource(io, owner) { x, _ -> if (x == 0) Color.BLACK else Color.WHITE }
+        val renderer = PlaybackBackgroundRenderer(io, source, owner)
+        val darkRequest = backgroundRenderRequest(ThemeBackgroundMode.COVER_BLUR, mask = 0)
+        val lightRequest = backgroundRenderRequest(ThemeBackgroundMode.COVER_BLUR, mask = 0, theme = BuiltinTheme.LIGHT)
+        val dark = renderer.render(darkRequest)
+        val light = renderer.render(lightRequest)
+        val originalPixels = backgroundFramePixels(dark)
+        try {
+            val palette = darkRequest.snapshot.effectiveManifest.palette
+            val pixels = drawnBackgroundPixels(dark, darkRequest, readingMaskForPalette(palette))
+            for (pixel in pixels) {
+                for (text in listOf(palette.textPrimary, palette.textSecondary, palette.disabledText, palette.error)) {
+                    assertTrue(themeContrast(text, pixel) >= 4.5)
+                }
+                for (control in listOf(palette.focus, palette.accent)) assertTrue(themeContrast(control, pixel) >= 3.0)
+            }
+            assertNull(readingMaskForPalette(lightRequest.snapshot.effectiveManifest.palette))
+            assertTrue(drawnBackgroundPixels(light, lightRequest, null).all { it == Color.WHITE })
+            assertArrayEquals(originalPixels, backgroundFramePixels(dark))
+        } finally { dark.close(); light.close(); owner.trimUnused() }
+    }
 
     @Test fun defaultAndBlackHaveRealDistinctLightThemePixelsWithoutLoadingAnImage() = runBlocking {
         val owner = ThemeBitmapOwner()
@@ -414,13 +441,13 @@ internal fun backgroundFramePixels(frame: BackgroundFrameLease): IntArray {
     return IntArray(bitmap.width * bitmap.height).also { bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height) }
 }
 
-internal fun drawnBackgroundPixels(frame: BackgroundFrameLease, request: PlaybackBackgroundRequest): IntArray {
+internal fun drawnBackgroundPixels(frame: BackgroundFrameLease, request: PlaybackBackgroundRequest, minimumReadingMask: Int? = 0): IntArray {
     val width = request.viewport.widthPx
     val height = request.viewport.heightPx
     val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     try {
         CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, ComposeCanvas(output.asImageBitmap()), Size(width.toFloat(), height.toFloat())) {
-            drawWatchPlaybackBackground(PlaybackBackgroundDisplay(request, frame, visible = true))
+            drawWatchPlaybackBackground(PlaybackBackgroundDisplay(request, frame, visible = true), minimumReadingMask)
         }
         return IntArray(width * height).also { output.getPixels(it, 0, width, 0, 0, width, height) }
     } finally { output.recycle() }

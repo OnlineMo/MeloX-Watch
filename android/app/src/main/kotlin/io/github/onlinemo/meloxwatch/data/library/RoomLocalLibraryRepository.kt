@@ -233,6 +233,15 @@ class RoomLocalLibraryRepository(
         }
     }
 
+    override suspend fun trackAtRevision(trackKey: TrackKey, catalogRevision: Long, rulesRevision: Long): LibraryTrack? = access {
+        database.withPreservedTransaction {
+            val current = meta()
+            if (current.revision != catalogRevision || current.rulesRevision != rulesRevision) fail(LibraryIssue.SOURCE_CHANGED)
+            val projection = internalView(current, LibraryQuery(includeHidden = true))
+            dao.rows(LibrarySql.row(projection, trackKey.providerId, trackKey.trackId)).firstOrNull()?.model()
+        }
+    }
+
     /** Resolve only within the exact live lease; a caller-supplied id cannot open latest data. */
     internal suspend fun playlistTracks(context: PlaylistQueueCatalogToken, keys: List<TrackKey>): List<LibraryTrack?> = access {
         if (keys.size > LibraryLimits.PAGE_SIZE) fail(LibraryIssue.INVALID_INPUT)

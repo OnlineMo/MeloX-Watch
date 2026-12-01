@@ -55,6 +55,7 @@ internal fun ProbeLyricsFontPage(
     picker: ProbeFontPickerViewModel,
     launchPicker: (ProbeFontPickerTicket, Intent) -> Unit,
     onBack: () -> Unit,
+    hostOwnsHeader: Boolean = false,
 ) {
     var retry by remember { mutableIntStateOf(0) }
     ProbeLyricsFontEditorHost(app, page, retry) { host ->
@@ -104,6 +105,7 @@ internal fun ProbeLyricsFontPage(
                     onRetrySave = { events.launch { host.edit { it.retrySave(sample) } } },
                     onReadAgain = { if (page.visibleNow) retry++ },
                     onCancel = cancel,
+                    hostOwnsHeader = hostOwnsHeader,
                     preview = { role ->
                         val fonts = host.fonts
                         val explicit = if (role == LyricsFontRole.ORIGINAL) fonts else LyricsFonts(

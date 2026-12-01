@@ -100,6 +100,110 @@ class ProbeNavigationViewModelTest {
         assertFalse(model.uiState.value.playbackCommandPending)
     }
 
+    @Test(timeout = 15_000L)
+    fun audioControlsReturnThroughTheirExactSettingsParentsWithoutPlaybackCommands(): Unit {
+        val model = createModel(SavedStateHandle())
+        val originalPlayback = model.uiState.value.playback
+        for (control in listOf(ProbePage.VOLUME, ProbePage.DSP)) {
+            val routes = mutableListOf<ProbePage>()
+            val binding = model.bindUiPresentation(update = { state ->
+                if (routes.lastOrNull() != state.page) routes += state.page
+            }, retire = {})
+            try {
+                model.openMenu()
+                model.showPage(ProbePage.SETTINGS)
+                model.showPage(ProbePage.SETTINGS_PLAYER)
+                model.showPage(ProbePage.SETTINGS_AUDIO)
+                model.showPage(control)
+                assertEquals(control, model.uiState.value.page)
+                for (parent in listOf(ProbePage.SETTINGS_AUDIO, ProbePage.SETTINGS_PLAYER,
+                    ProbePage.SETTINGS, ProbePage.HOME, ProbePage.PLAYBACK)) {
+                    model.returnFromPage()
+                    assertEquals(parent, model.uiState.value.page)
+                }
+                assertEquals(listOf(ProbePage.PLAYBACK, ProbePage.HOME, ProbePage.SETTINGS,
+                    ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS_AUDIO, control, ProbePage.SETTINGS_AUDIO,
+                    ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS, ProbePage.HOME, ProbePage.PLAYBACK), routes)
+                assertEquals(originalPlayback, model.uiState.value.playback)
+                assertFalse(model.uiState.value.playbackCommandPending)
+            } finally {
+                binding.close()
+            }
+        }
+    }
+
+    @Test(timeout = 15_000L)
+    fun rebuildingNestedAudioSettingsRetainsTheControlAndGroupReturnPaths(): Unit {
+        var saved = SavedStateHandle()
+        var model = createModel(saved)
+        model.openMenu()
+        model.showPage(ProbePage.SETTINGS)
+        model.showPage(ProbePage.SETTINGS_PLAYER)
+        model.showPage(ProbePage.SETTINGS_AUDIO)
+        model.showPage(ProbePage.DSP)
+        saved = snapshot(saved)
+        recreateOwner()
+        model = createModel(saved)
+        assertEquals(ProbePage.DSP, model.uiState.value.page)
+        model.returnFromPage()
+        assertEquals(ProbePage.SETTINGS_AUDIO, model.uiState.value.page)
+        saved = snapshot(saved)
+        recreateOwner()
+        model = createModel(saved)
+        assertEquals(ProbePage.SETTINGS_AUDIO, model.uiState.value.page)
+        for (parent in listOf(ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS, ProbePage.HOME, ProbePage.PLAYBACK)) {
+            model.returnFromPage()
+            assertEquals(parent, model.uiState.value.page)
+        }
+        assertFalse(model.uiState.value.playback.isPlaying)
+        assertFalse(model.uiState.value.playbackCommandPending)
+    }
+
+    @Test(timeout = 15_000L)
+    fun nestedQueueAndLibraryReturnsKeepTheirSettingsOriginsAfterRebuild(): Unit {
+        var saved = SavedStateHandle()
+        var model = createModel(saved)
+        model.openMenu()
+        model.showPage(ProbePage.SETTINGS)
+        model.showPage(ProbePage.SETTINGS_PLAYER)
+        model.showPage(ProbePage.SETTINGS_PLAYBACK)
+        model.showPage(ProbePage.QUEUE)
+        model.openMenu()
+        model.closeMenu()
+        assertEquals(ProbePage.QUEUE, model.uiState.value.page)
+        model.openMenu()
+        model.showPage(ProbePage.VOLUME)
+        model.returnFromPage()
+        assertEquals(ProbePage.HOME, model.uiState.value.page)
+        saved = snapshot(saved)
+        recreateOwner()
+        model = createModel(saved)
+        assertEquals(ProbePage.HOME, model.uiState.value.page)
+        model.closeMenu()
+        assertEquals(ProbePage.QUEUE, model.uiState.value.page)
+        saved = snapshot(saved)
+        recreateOwner()
+        model = createModel(saved)
+        assertEquals(ProbePage.QUEUE, model.uiState.value.page)
+        for (parent in listOf(ProbePage.SETTINGS_PLAYBACK, ProbePage.SETTINGS_PLAYER,
+            ProbePage.SETTINGS, ProbePage.HOME, ProbePage.PLAYBACK)) {
+            model.returnFromPage()
+            assertEquals(parent, model.uiState.value.page)
+        }
+        model.openMenu()
+        model.showPage(ProbePage.SETTINGS)
+        model.showPage(ProbePage.SETTINGS_LIBRARY)
+        model.showPage(ProbePage.LIBRARY)
+        model.showPage(ProbePage.PLAYLISTS)
+        for (parent in listOf(ProbePage.LIBRARY, ProbePage.SETTINGS_LIBRARY,
+            ProbePage.SETTINGS, ProbePage.HOME, ProbePage.PLAYBACK)) {
+            model.returnFromPage()
+            assertEquals(parent, model.uiState.value.page)
+        }
+        assertFalse(model.uiState.value.playback.isPlaying)
+        assertFalse(model.uiState.value.playbackCommandPending)
+    }
+
     private fun createModel(saved: SavedStateHandle): ProbeViewModel = ViewModelProvider(store, viewModelFactory {
         initializer { ProbeViewModel(RuntimeEnvironment.getApplication() as MeloXApplication, saved) }
     })[ProbeViewModel::class.java]

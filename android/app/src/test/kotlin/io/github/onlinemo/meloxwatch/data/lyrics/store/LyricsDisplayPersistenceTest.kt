@@ -57,7 +57,7 @@ internal class LyricsDisplayPersistenceTest : LyricsDisplayFileFixture() {
         val file = preferencesFile()
         val session = openDisplay(file)
         session.ready()
-        val saved = (session.store.save(0L, LyricsDisplayPreferences(textSizeSp = 18f)) as LyricsDisplayWriteResult.Saved).preferences
+        val saved = (session.store.save(0L, LyricsDisplayPreferences(textSizeSp = 24f)) as LyricsDisplayWriteResult.Saved).preferences
         val bytes = file.readBytes()
         assertEquals(LyricsDisplayWriteResult.Conflict(saved), session.store.save(0L, LyricsDisplayPreferences(blockSpacingDp = 20f)))
         assertArrayEquals(bytes, file.readBytes())

@@ -281,7 +281,9 @@ internal object ThemeBuiltins {
         return ThemeManifest(
             "builtin." + theme.name.lowercase(Locale.ROOT), "MeloX Watch " + theme.name.lowercase(Locale.ROOT), "MeloX Watch",
             ThemeLicenseNotice("Built-in", "Original color tokens; see the application license information."),
-            palette, ThemeBackground(ThemeBackgroundMode.DEFAULT), emptyList(), emptyMap(), emptyMap(),
+            palette, if (theme == BuiltinTheme.DARK) ThemeBackground(ThemeBackgroundMode.COVER_BLUR,
+                blurLevel = 18, darkMaskPercent = 62) else ThemeBackground(ThemeBackgroundMode.DEFAULT),
+            emptyList(), emptyMap(), emptyMap(),
         )
     }
 }

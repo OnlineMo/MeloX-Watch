@@ -9,6 +9,41 @@ import org.junit.Test
 
 class WatchNowPlayingGeometryTest {
     @Test
+    fun finalRoundReferenceKeepsTheCoverAndVisibleTransportDiscsAtTheirMeasuredPositions() {
+        val layout = checkNotNull(referenceNowPlayingGeometry(236f, 236f, 236f, 236f, 0f, 0f,
+            true, 19.5f, 17f, 1f))
+        assertEquals(88f, checkNotNull(layout.artwork).size, TOLERANCE)
+        assertEquals(46f, checkNotNull(layout.artwork).top, TOLERANCE)
+        val controls = checkNotNull(layout.referenceTransport)
+        assertTrue(controls.previous.top < controls.center.top)
+        assertEquals(180f, controls.center.top + (controls.center.size - controls.center.visualSize) / 2f +
+            controls.center.visualOffsetY, TOLERANCE)
+        for (control in listOf(controls.previous, controls.center, controls.next)) {
+            assertTrue(control.size >= 48f)
+            assertTrue(hypot(control.left + control.size / 2f - 118f,
+                control.top + control.size / 2f - 118f) + control.size / 2f <= 110f + TOLERANCE)
+        }
+        // Real viewport shrink and larger glyphs must retire this fixed layout.
+        assertNull(referenceNowPlayingGeometry(236f, 120f, 236f, 236f, 0f, 0f, true, 19.5f, 17f, 1f))
+        assertNull(referenceNowPlayingGeometry(236f, 236f, 236f, 236f, 0f, 0f, true, 36f, 28f, 1f))
+    }
+
+    @Test
+    fun finalRectangularReferenceKeepsTheCoverBelowTheHeaderWithoutMovingTheScreenCorners() {
+        val layout = checkNotNull(referenceNowPlayingGeometry(208f, 248f, 208f, 248f, 0f, 0f,
+            false, 19.5f, 17f, 1f))
+        assertEquals(96f, checkNotNull(layout.artwork).size, TOLERANCE)
+        assertEquals(44f, checkNotNull(layout.artwork).top, TOLERANCE)
+        assertEquals(150f, layout.title.top, TOLERANCE)
+        val controls = checkNotNull(layout.referenceTransport)
+        assertEquals(15f, controls.previous.left + (controls.previous.size - controls.previous.visualSize) / 2f, TOLERANCE)
+        assertEquals(199f, controls.previous.top + (controls.previous.size - controls.previous.visualSize) / 2f, TOLERANCE)
+        for (control in listOf(controls.previous, controls.center, controls.next)) {
+            assertTrue(control.left >= 0f && control.top >= 0f && control.left + control.size <= 208f && control.top + control.size <= 248f)
+        }
+    }
+
+    @Test
     fun normalRoundViewportKeepsArtworkAndTheMenuInTheUpperLeft() {
         val window = Window(240f, 240f, round = true)
         val geometry = checkNotNull(layout(window))

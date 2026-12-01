@@ -11,7 +11,7 @@ import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchAppearance
 fun watchSpacing(value: Dp): Dp = value * LocalWatchAppearance.current.scale
 
 @Composable
-fun watchRowMinimum(): Dp = maxOf(48.dp, watchSpacing(56.dp))
+fun watchRowMinimum(): Dp = maxOf(48.dp, watchSpacing(52.dp))
 
 fun protectsPhysicalRoundBounds(preference: ScreenShape, actualRound: Boolean): Boolean =
     actualRound || preference == ScreenShape.ROUND

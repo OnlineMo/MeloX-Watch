@@ -277,6 +277,26 @@ internal fun LazyListScope.sourcesContent(
         }
     }
     item { LibraryButton(stringResource(R.string.library_more_sources), !state.working && state.page?.nextSourceId != null, model::nextSources) }
+}
+
+/** 设置复用来源所有者；过滤草稿和排除项继续走原提交路径。 */
+internal fun LazyListScope.sourcesSettingsContent(state: SourcesUiState, model: SourcesViewModel) {
+    item(key = "sources:settings-status") {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (state.working) LibraryText(stringResource(when {
+                state.stopping -> R.string.library_stopping
+                state.waitingForFileOperation -> R.string.library_busy
+                else -> R.string.library_reading
+            }))
+            state.sourceIssue?.let { LibraryText(stringResource(sourceIssueText(it)), error = true) }
+            state.libraryIssue?.let { LibraryText(stringResource(libraryIssueText(it)), error = true) }
+            state.importIssue?.let { LibraryText(stringResource(importIssueText(it)), error = true) }
+            state.fileIssue?.let { LibraryText(stringResource(fileIssueText(it)), error = true) }
+            state.notice?.let { LibraryText(stringResource(noticeText(it))) }
+            if (state.working) LibraryButton(stringResource(R.string.probe_cancel), !state.stopping, model::cancelRead)
+            LibraryButton(stringResource(R.string.library_reload_sources), !state.working, model::reload)
+        }
+    }
     state.rules?.let { rules -> item(key = "sources:filter") {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             LibraryText(stringResource(R.string.library_filter_scope))
