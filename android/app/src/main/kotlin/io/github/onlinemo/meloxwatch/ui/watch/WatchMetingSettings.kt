@@ -47,10 +47,11 @@ internal fun WatchMetingSettings(
     viewModel: MetingSettingsViewModel,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    hostOwnsHeader: Boolean = false,
 ) {
     if (!visible) return
     Column(modifier, verticalArrangement = Arrangement.spacedBy(watchSpacing(8.dp))) {
-        WatchText(stringResource(R.string.meting_title), primary = true)
+        if (!hostOwnsHeader) WatchText(stringResource(R.string.meting_title), primary = true)
         WatchText(stringResource(R.string.meting_privacy))
         if (state.working) WatchText(stringResource(R.string.meting_working))
         (state.issue ?: state.saved.issue)?.let { WatchText(stringResource(metingIssueText(it)), error = true) }
@@ -132,7 +133,7 @@ internal fun WatchMetingSettings(
             WatchActionRow(stringResource(R.string.meting_cancel), !state.working, onClick = viewModel::cancelEdit)
         }
         // 离页取消测试和清掉编辑；已经接受的密文提交由所有者清理，返回按钮无需锁住用户。
-        WatchActionRow(stringResource(R.string.meting_back), onClick = onBack)
+        if (!hostOwnsHeader) WatchActionRow(stringResource(R.string.meting_back), onClick = onBack)
     }
 }
 

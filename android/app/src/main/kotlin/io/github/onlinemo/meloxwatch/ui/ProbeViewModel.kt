@@ -120,6 +120,15 @@ enum class ProbePage {
     TRANSFER,
     DEVICE,
     SETTINGS,
+    SETTINGS_PLAYER,
+    SETTINGS_APPEARANCE,
+    SETTINGS_LYRICS,
+    SETTINGS_LIBRARY,
+    SETTINGS_WATCH,
+    SETTINGS_DATA,
+    SETTINGS_AUDIO,
+    SETTINGS_PLAYBACK,
+    SETTINGS_CONTROLS,
     DSP,
     QUEUE,
     LIBRARY,
@@ -220,6 +229,11 @@ class ProbeViewModel(
         savedStateHandle.get<Any>(KEY_LYRICS_RETURN) as? String,
         savedStateHandle.get<Any>(KEY_SETTINGS_RETURN) as? String,
         savedStateHandle.get<Any>(KEY_DETAILS_RETURN) as? String,
+        savedStateHandle.get<Any>(KEY_LIBRARY_RETURN) as? String,
+        savedStateHandle.get<Any>(KEY_PLAYLISTS_RETURN) as? String,
+        savedStateHandle.get<Any>(KEY_TOOLS_RETURN) as? String,
+        savedStateHandle.get<Any>(KEY_QUEUE_RETURN) as? String,
+        savedStateHandle.get<Any>(KEY_ONLINE_RETURN) as? String,
     )
     private val _uiState = MutableStateFlow(ProbeUiState(page = restoredPage))
     val uiState = _uiState.asStateFlow()
@@ -527,17 +541,20 @@ class ProbeViewModel(
         showPage(ProbePage.HOME)
     }
 
+    internal fun canUsePage(page: ProbePage): Boolean =
+        _uiState.value.page == page && isForeground && windowFocused && windowPresented
+
     fun closeMenu() {
         if (_uiState.value.page != ProbePage.HOME) return
         val destination = navigationBookmarks.menuReturn
         // 已消费的入口不能再次成为设置返回菜单后的目标；其余固定父页关系继续保留。
         navigationBookmarks = navigationBookmarks.copy(menuReturn = ProbePage.PLAYBACK)
-        showPage(destination)
+        changePage(destination, recordEntry = false)
     }
 
     fun returnFromPage() {
         val page = _uiState.value.page
-        if (page == ProbePage.HOME) closeMenu() else showPage(navigationBookmarks.parentOf(page))
+        if (page == ProbePage.HOME) closeMenu() else changePage(navigationBookmarks.parentOf(page), recordEntry = false)
     }
 
     private fun saveNavigationBookmarks() {
@@ -546,13 +563,21 @@ class ProbeViewModel(
         savedStateHandle[KEY_LYRICS_RETURN] = navigationBookmarks.lyricsReturn.name
         savedStateHandle[KEY_SETTINGS_RETURN] = navigationBookmarks.settingsReturn.name
         savedStateHandle[KEY_DETAILS_RETURN] = navigationBookmarks.detailsReturn.name
+        savedStateHandle[KEY_LIBRARY_RETURN] = navigationBookmarks.libraryReturn.name
+        savedStateHandle[KEY_PLAYLISTS_RETURN] = navigationBookmarks.playlistsReturn.name
+        savedStateHandle[KEY_TOOLS_RETURN] = navigationBookmarks.toolsReturn.name
+        savedStateHandle[KEY_QUEUE_RETURN] = navigationBookmarks.queueReturn.name
+        savedStateHandle[KEY_ONLINE_RETURN] = navigationBookmarks.onlineReturn.name
     }
 
-    fun showPage(page: ProbePage) {
+    fun showPage(page: ProbePage) = changePage(page, recordEntry = true)
+
+    /** Returning to an existing parent must not replace that parent's own entry relationship. */
+    private fun changePage(page: ProbePage, recordEntry: Boolean) {
         val currentState = _uiState.value
         // 连点同一入口不重放采集、输入退休或页面副作用。
         if (currentState.page == page) return
-        navigationBookmarks = navigationBookmarks.entering(currentState.page, page)
+        if (recordEntry) navigationBookmarks = navigationBookmarks.entering(currentState.page, page)
         saveNavigationBookmarks()
         if (currentState.page != page) {
             retirePageInputFocus()
@@ -656,6 +681,8 @@ class ProbeViewModel(
         inputFocusToken = UUID.randomUUID().toString()
         publishUiState { it.copy(inputFocusEpoch = inputFocusToken,
             nowPlayingScrollRequest = if (presented) it.nowPlayingScrollRequest else null) }
+        playbackInput.contextChanged()
+        updateProgressSampling()
     }
 
     fun setWindowFocused(focused: Boolean) {
@@ -690,6 +717,7 @@ class ProbeViewModel(
         playbackInput.invalidate()
         mediaVolume.invalidate()
         updateVolumeVisibility()
+        updateProgressSampling()
     }
 
     fun setPlaybackListPriority(page: ProbePage, priority: Boolean) {
@@ -1112,7 +1140,9 @@ class ProbeViewModel(
         val state = _uiState.value
         return PlaybackPageInputContext(state.seekAuthority?.ownerId,
             inputFocusToken.takeIf { windowFocused && playbackInputFocused },
-            isForeground && windowFocused, state.page == ProbePage.PLAYBACK, state.page == ProbePage.SEEK,
+            isForeground && windowFocused,
+            state.page == ProbePage.PLAYBACK,
+            state.page == ProbePage.SEEK || state.page == ProbePage.HOME && windowPresented,
             playbackPendingForMediaVolume(state.playbackCommandPending, mediaVolume.busy, playbackInput.ownsRotaryVolume),
             state.playback.positionMs, state.playback.durationMs,
             state.inputControls, state.controlsStateKey, state.settingsRevision, playbackListHasPriority, rotaryInputFocused)
@@ -1327,7 +1357,8 @@ class ProbeViewModel(
         progressJob = null
         if (!isForeground || !windowFocused || controller == null) return
         val page = _uiState.value.page
-        if (page !in setOf(ProbePage.PLAYBACK, ProbePage.SEEK, ProbePage.VOLUME, ProbePage.SLEEP_TIMER)) return
+        if (page !in setOf(ProbePage.HOME, ProbePage.PLAYBACK, ProbePage.SEEK, ProbePage.VOLUME, ProbePage.SLEEP_TIMER)) return
+        if (page == ProbePage.HOME && (!windowPresented || !playbackInputFocused)) return
         progressJob = viewModelScope.launch {
             while (isActive) {
                 capturePlayback()
@@ -1362,6 +1393,11 @@ class ProbeViewModel(
         private const val KEY_LYRICS_RETURN = "navigation.lyricsReturn"
         private const val KEY_SETTINGS_RETURN = "navigation.settingsReturn"
         private const val KEY_DETAILS_RETURN = "navigation.detailsReturn"
+        private const val KEY_LIBRARY_RETURN = "navigation.libraryReturn"
+        private const val KEY_PLAYLISTS_RETURN = "navigation.playlistsReturn"
+        private const val KEY_TOOLS_RETURN = "navigation.toolsReturn"
+        private const val KEY_QUEUE_RETURN = "navigation.queueReturn"
+        private const val KEY_ONLINE_RETURN = "navigation.onlineReturn"
         private const val FILE_CHECK_TIMEOUT_MS = 8000L
         private const val PROGRESS_SAMPLE_INTERVAL_MS = 1000L
         private const val INPUT_COMMAND_TIMEOUT_MS = 12_000L

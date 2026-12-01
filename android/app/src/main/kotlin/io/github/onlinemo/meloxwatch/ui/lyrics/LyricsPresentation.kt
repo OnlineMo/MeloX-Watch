@@ -47,7 +47,7 @@ enum class LyricsAlignment { START, CENTER }
  * 数值来自 17/15 的初始候选。边界校正保留系统字体缩放，不修改系统 density。
  */
 data class LyricsDisplayOptions(
-    val textSizeSp: Float = 20f,
+    val textSizeSp: Float = 18f,
     val blockSpacingDp: Float = 12f,
     val alignment: LyricsAlignment = LyricsAlignment.CENTER,
     val anchorFraction: Float = 0.5f,
@@ -56,7 +56,7 @@ data class LyricsDisplayOptions(
     val emphasizeWords: Boolean = false,
 ) {
     internal fun bounded(): LyricsDisplayOptions = copy(
-        textSizeSp = boundedValue(textSizeSp, 14f, 32f, 20f),
+        textSizeSp = boundedValue(textSizeSp, 14f, 32f, 18f),
         blockSpacingDp = boundedValue(blockSpacingDp, 4f, 24f, 12f),
         anchorFraction = boundedValue(anchorFraction, 0.25f, 0.75f, 0.5f),
         horizontalMarginDp = boundedValue(horizontalMarginDp, 0f, 24f, 0f),

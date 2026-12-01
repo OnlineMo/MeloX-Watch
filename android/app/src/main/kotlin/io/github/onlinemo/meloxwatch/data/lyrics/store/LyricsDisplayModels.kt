@@ -19,7 +19,7 @@ enum class LyricsDisplayAlignment { START, CENTER }
 /** Only persisted display choices; actual system font scale and round-safe layout remain in UI. */
 data class LyricsDisplayPreferences(
     val revision: Long = 0L,
-    val textSizeSp: Float = 20f,
+    val textSizeSp: Float = 18f,
     val blockSpacingDp: Float = 12f,
     val alignment: LyricsDisplayAlignment = LyricsDisplayAlignment.CENTER,
     val anchorFraction: Float = 0.5f,

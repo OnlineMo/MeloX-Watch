@@ -34,24 +34,32 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchSwitchRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.storage.StorageControls
 
-private enum class PreferencesSection { OVERVIEW, GENERAL, PLAYBACK, CONTROLS, STORAGE }
+internal enum class PreferencesSection { OVERVIEW, GENERAL, AUDIO, PLAYBACK, CONTROLS, LIBRARY, STORAGE }
 
 /** 放入宿主的可滚动 item；宿主负责标题、真实窗口避让与导航 enterEditor/clearDraft。 */
 @Composable
-fun PreferencesControls(viewModel: PreferencesViewModel, onCancel: () -> Unit, onBluetoothLyrics: () -> Unit = {}) {
+internal fun PreferencesControls(
+    viewModel: PreferencesViewModel,
+    onCancel: () -> Unit,
+    onBluetoothLyrics: () -> Unit = {},
+    initialSection: PreferencesSection = PreferencesSection.OVERVIEW,
+    showSectionNavigation: Boolean = true,
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var sectionName by rememberSaveable { mutableStateOf(PreferencesSection.OVERVIEW.name) }
-    var showSavedValues by rememberSaveable { mutableStateOf(false) }
-    val section = PreferencesSection.entries.firstOrNull { it.name == sectionName } ?: PreferencesSection.OVERVIEW
+    var sectionName by rememberSaveable(initialSection, showSectionNavigation) { mutableStateOf(initialSection.name) }
+    var showSavedValues by rememberSaveable(initialSection, showSectionNavigation) { mutableStateOf(false) }
+    val section = if (showSectionNavigation) {
+        PreferencesSection.entries.firstOrNull { it.name == sectionName } ?: initialSection
+    } else initialSection
     val requiresSavedValues = state.failure != null || state.hasConflict || state.storage !is PreferencesState.Ready ||
         (state.storage as? PreferencesState.Ready)?.recovery != null
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         StorageStatus(state, onRetryRead = viewModel::retryRead)
         EditorStatus(state, onReload = viewModel::reloadCurrentValues)
-        if (section != PreferencesSection.OVERVIEW) {
+        if (showSectionNavigation && section != PreferencesSection.OVERVIEW) {
             PreferenceButton(stringResource(R.string.prefs_back_to_sections)) { sectionName = PreferencesSection.OVERVIEW.name }
         }
-        if (section == PreferencesSection.OVERVIEW) {
+        if (showSectionNavigation && section == PreferencesSection.OVERVIEW) {
             PreferenceButton(stringResource(R.string.storage_title)) { sectionName = PreferencesSection.STORAGE.name }
         }
         if (section == PreferencesSection.STORAGE) StorageControls()
@@ -65,17 +73,21 @@ fun PreferencesControls(viewModel: PreferencesViewModel, onCancel: () -> Unit, o
         if (state.isEditing && draft != null && section != PreferencesSection.STORAGE) {
             Heading(stringResource(R.string.prefs_edit_values))
             when (section) {
-                PreferencesSection.OVERVIEW -> {
+                PreferencesSection.OVERVIEW -> if (showSectionNavigation) {
                     PreferenceButton(stringResource(R.string.prefs_section_general)) { sectionName = PreferencesSection.GENERAL.name }
+                    PreferenceButton(stringResource(R.string.prefs_playback_backend)) { sectionName = PreferencesSection.AUDIO.name }
                     PreferenceButton(stringResource(R.string.prefs_section_playback)) { sectionName = PreferencesSection.PLAYBACK.name }
                     PreferenceButton(stringResource(R.string.prefs_section_controls)) { sectionName = PreferencesSection.CONTROLS.name }
+                    PreferenceButton(stringResource(R.string.library_title)) { sectionName = PreferencesSection.LIBRARY.name }
                 }
                 PreferencesSection.GENERAL -> GeneralSettingsEditor(draft, state.canEdit, viewModel)
+                PreferencesSection.AUDIO -> AudioSettingsEditor(draft, state.canEdit, viewModel)
                 PreferencesSection.PLAYBACK -> {
                     PlaybackSettingsEditor(draft, state.canEdit, viewModel)
                     PreferenceButton(stringResource(R.string.bluetooth_lyrics_title), onClick = onBluetoothLyrics)
                 }
                 PreferencesSection.CONTROLS -> ControlsSettingsEditor(draft, state.canEdit, viewModel)
+                PreferencesSection.LIBRARY -> LibrarySettingsEditor(draft, state.canEdit, viewModel)
                 PreferencesSection.STORAGE -> Unit
             }
             Explanation(stringResource(R.string.prefs_save_scope))
@@ -116,8 +128,6 @@ fun PreferencesControls(viewModel: PreferencesViewModel, onCancel: () -> Unit, o
 
 @Composable
 private fun GeneralSettingsEditor(draft: UserPreferencesDraft, enabled: Boolean, viewModel: PreferencesViewModel) {
-    PreferenceToggle(stringResource(R.string.prefs_restore_position), draft.restorePosition, enabled, viewModel::setRestorePosition)
-    Explanation(stringResource(R.string.prefs_restore_position_scope))
     Heading(stringResource(R.string.prefs_screen_shape))
     Explanation(stringResource(R.string.prefs_screen_shape_scope))
     Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -125,6 +135,11 @@ private fun GeneralSettingsEditor(draft: UserPreferencesDraft, enabled: Boolean,
             PreferenceChoice(shapeLabel(shape), draft.screenShape == shape, enabled) { viewModel.setScreenShape(shape) }
         }
     }
+    PreferenceToggle(stringResource(R.string.prefs_rotary_haptics), draft.controls.rotaryHaptics, enabled, viewModel::setRotaryHaptics)
+}
+
+@Composable
+private fun LibrarySettingsEditor(draft: UserPreferencesDraft, enabled: Boolean, viewModel: PreferencesViewModel) {
     Heading(stringResource(R.string.library_layout))
     Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         LibraryLayout.entries.forEach { layout ->
@@ -187,6 +202,8 @@ private fun CurrentPreferences(state: PreferencesEditorState) {
 
 @Composable
 private fun PlaybackSettingsEditor(draft: UserPreferencesDraft, enabled: Boolean, viewModel: PreferencesViewModel) {
+    PreferenceToggle(stringResource(R.string.prefs_restore_position), draft.restorePosition, enabled, viewModel::setRestorePosition)
+    Explanation(stringResource(R.string.prefs_restore_position_scope))
     Heading(stringResource(R.string.prefs_song_tap))
     Column(Modifier.fillMaxWidth().selectableGroup()) {
         SongTapPolicy.entries.forEach { policy ->
@@ -196,6 +213,10 @@ private fun PlaybackSettingsEditor(draft: UserPreferencesDraft, enabled: Boolean
         }
     }
     Explanation(stringResource(R.string.prefs_song_tap_scope))
+}
+
+@Composable
+private fun AudioSettingsEditor(draft: UserPreferencesDraft, enabled: Boolean, viewModel: PreferencesViewModel) {
     Heading(stringResource(R.string.prefs_playback_backend))
     Column(Modifier.fillMaxWidth().selectableGroup()) {
         PlaybackBackendKind.entries.forEach { backend ->
@@ -252,7 +273,6 @@ private fun ControlsSettingsEditor(draft: UserPreferencesDraft, enabled: Boolean
             }
         }
     }
-    PreferenceToggle(stringResource(R.string.prefs_rotary_haptics), controls.rotaryHaptics, enabled, viewModel::setRotaryHaptics)
     Explanation(stringResource(R.string.prefs_rotary_scope))
     Heading(stringResource(R.string.prefs_sleep_summary))
     PreferenceToggle(stringResource(R.string.prefs_sleep_summary), controls.sleepTimerSummary, enabled, viewModel::setSleepTimerSummary)

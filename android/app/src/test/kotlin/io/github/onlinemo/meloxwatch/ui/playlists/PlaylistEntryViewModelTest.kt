@@ -15,10 +15,16 @@ import io.github.onlinemo.meloxwatch.data.playlistsexchange.PlaylistExchangeExce
 import io.github.onlinemo.meloxwatch.data.playlistsexchange.PlaylistExchangeIssue
 import io.github.onlinemo.meloxwatch.model.FrozenQueueView
 import io.github.onlinemo.meloxwatch.model.QueueMode
+import io.github.onlinemo.meloxwatch.ui.ProbePage
+import io.github.onlinemo.meloxwatch.ui.ProbePageRuntimeTestFixture
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -500,6 +506,140 @@ class PlaylistEntryViewModelTest {
             assertNull(fixture.entry.uiState.value.playingTrack)
             assertTrue(fixture.ui.ports.playlists.requests.isEmpty())
         } finally { fixture.close() }
+    }
+
+    @Test(timeout = 30_000L)
+    fun backgroundMetadataUsesTheExactKeyAndRevisionsWithoutListReadsOrFavoriteSubscriptions() = runBlocking {
+        val fixture = PlaylistEntryTestFixture(this)
+        try {
+            val track = fixture.library.track(4L)
+            val revision = fixture.ui.ports.library.overviewState.value
+            fixture.ui.ports.playlists.favoriteState.value = true
+            fixture.queues.current(track.trackKey)
+            fixture.entry.setPlayingEntry("current")
+            fixture.entry.onVisible(PlaylistEntrySurface.PLAYBACK_BACKGROUND)
+            val background = fixture.await { it.playingTrack != null }
+            yield()
+            assertEquals(track, background.playingTrack)
+            assertEquals(listOf(EntryLibrary.TrackRevisionRead(track.trackKey, revision.revision, revision.rulesRevision)),
+                fixture.library.trackAtRevisionCalls)
+            assertEquals(0, fixture.library.openViewCalls)
+            assertTrue(fixture.library.locateCalls.isEmpty())
+            assertEquals(0, fixture.library.pageCalls)
+            assertEquals(0, fixture.ui.ports.playlists.favoriteObserverCount.value)
+            assertEquals(0, fixture.ui.ports.playlists.favoriteState.subscriptionCount.value)
+            assertNull(fixture.entry.uiState.value.favoriteReference)
+            assertNull(fixture.entry.uiState.value.favorite)
+
+            fixture.entry.onVisible(PlaylistEntrySurface.PLAYBACK)
+            val playing = fixture.await { it.favoriteReference?.trackKey == track.trackKey && it.favorite == true }
+            assertEquals(track, playing.playingTrack)
+            assertEquals(1, fixture.library.openViewCalls)
+            assertEquals(listOf(track.trackKey), fixture.library.locateCalls)
+            assertEquals(0, fixture.library.pageCalls)
+            assertEquals(1, fixture.library.trackAtRevisionCalls.size)
+            assertEquals(1, fixture.ui.ports.playlists.favoriteState.subscriptionCount.value)
+            assertTrue(fixture.ui.ports.playlists.requests.isEmpty())
+        } finally { fixture.close() }
+    }
+
+    @Test(timeout = 30_000L)
+    fun lateBackgroundMetadataCannotPublishAfterTheQueueChangesOrTheSurfaceHides() = runBlocking {
+        val fixture = PlaylistEntryTestFixture(this)
+        val originalStarted = CompletableDeferred<Unit>()
+        val releaseOriginal = CompletableDeferred<Unit>()
+        val replacementStarted = CompletableDeferred<Unit>()
+        val releaseReplacement = CompletableDeferred<Unit>()
+        val replacementReturned = CompletableDeferred<Unit>()
+        try {
+            val originalTrack = fixture.library.track(1L)
+            val replacementTrack = fixture.library.track(2L)
+            val original = fixture.queues.current(originalTrack.trackKey)
+            fixture.library.beforeTrackAtRevision = { read ->
+                withContext(NonCancellable) {
+                    if (read.trackKey == originalTrack.trackKey) {
+                        originalStarted.complete(Unit)
+                        releaseOriginal.await()
+                    } else if (read.trackKey == replacementTrack.trackKey) {
+                        replacementStarted.complete(Unit)
+                        releaseReplacement.await()
+                        replacementReturned.complete(Unit)
+                    }
+                }
+            }
+            fixture.entry.setPlayingEntry("current")
+            fixture.entry.onVisible(PlaylistEntrySurface.PLAYBACK_BACKGROUND)
+            originalStarted.await()
+            fixture.queues.windowTransform = { window -> window.copy(entries = window.entries.map {
+                it.copy(trackKey = replacementTrack.trackKey)
+            }) }
+            fixture.queues.state.value = original.copy(queueRevision = original.queueRevision + 1L)
+            fixture.await { it.queue?.revision == original.queueRevision + 1L }
+            assertNull(fixture.entry.uiState.value.playingTrack)
+            releaseOriginal.complete(Unit)
+            replacementStarted.await()
+            assertNull(fixture.entry.uiState.value.playingTrack)
+
+            fixture.entry.onHidden()
+            releaseReplacement.complete(Unit)
+            replacementReturned.await()
+            yield()
+            assertNull(fixture.entry.uiState.value.queue)
+            assertNull(fixture.entry.uiState.value.playingTrack)
+            assertNull(fixture.entry.uiState.value.favoriteReference)
+            assertEquals(listOf(originalTrack.trackKey, replacementTrack.trackKey),
+                fixture.library.trackAtRevisionCalls.map { it.trackKey })
+            assertEquals(0, fixture.library.openViewCalls)
+            assertTrue(fixture.library.locateCalls.isEmpty())
+            assertEquals(0, fixture.library.pageCalls)
+            assertEquals(0, fixture.ui.ports.playlists.favoriteState.subscriptionCount.value)
+            assertTrue(fixture.ui.ports.playlists.requests.isEmpty())
+        } finally { releaseOriginal.complete(Unit); releaseReplacement.complete(Unit); fixture.close() }
+    }
+
+    @Test(timeout = 30_000L)
+    fun actualPagerInvalidationCancelsTheKeyedReadBeforeReturningAndLateMetadataCannotPublish() = runBlocking {
+        val fixture = PlaylistEntryTestFixture(this)
+        val runtime = ProbePageRuntimeTestFixture()
+        val caller = CompletableDeferred<Job>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            fixture.queues.current(fixture.library.track(4L).trackKey)
+            fixture.library.beforeTrackAtRevision = {
+                caller.complete(checkNotNull(currentCoroutineContext()[Job]))
+                withContext(NonCancellable) { release.await() }
+            }
+            fixture.entry.setPlayingEntry("current")
+            val page = runtime.page()
+            val registration = checkNotNull(page.installOverviewObservers(fixture.entry::onHidden))
+            assertTrue(registration.isCurrent)
+            fixture.entry.onVisible(PlaylistEntrySurface.PLAYBACK_BACKGROUND)
+            val lookup = withTimeout(5_000L) { caller.await() }
+            assertEquals(1, fixture.ui.ports.library.overviewState.subscriptionCount.value)
+            runtime.selection.invalidate()
+            assertEquals(ProbePage.LYRICS, runtime.state.page)
+            assertFalse(page.visibleNow)
+            assertFalse(registration.isCurrent)
+            assertTrue(lookup.isCancelled)
+            assertFalse(lookup.isCompleted)
+            assertNull(fixture.entry.uiState.value.queue)
+            assertNull(fixture.entry.uiState.value.playingTrack)
+            awaitEntryCondition {
+                fixture.ui.ports.library.overviewState.subscriptionCount.value == 0 &&
+                    fixture.queues.state.subscriptionCount.value == 0
+            }
+            release.complete(Unit)
+            withTimeout(5_000L) { lookup.join() }
+            assertNull(fixture.entry.uiState.value.queue)
+            assertNull(fixture.entry.uiState.value.playingTrack)
+            assertNull(fixture.entry.uiState.value.favoriteReference)
+            assertEquals(1, fixture.library.trackAtRevisionCalls.size)
+            assertEquals(0, fixture.library.openViewCalls)
+            assertTrue(fixture.library.locateCalls.isEmpty())
+            assertEquals(0, fixture.library.pageCalls)
+            assertTrue(fixture.ui.ports.playlists.requests.isEmpty())
+            registration.close()
+        } finally { release.complete(Unit); runtime.close(); fixture.close() }
     }
 
     @Test(timeout = 30_000L)

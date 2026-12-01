@@ -3,6 +3,11 @@ package io.github.onlinemo.meloxwatch.data.library
 import io.github.onlinemo.meloxwatch.data.queue.QueuePageSource
 import io.github.onlinemo.meloxwatch.model.TrackKey
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+
+private const val CURRENT_TRACK_LEASE_CLOSE_TIMEOUT_MS = 5_000L
 
 /** Local database queries only. This interface never logs in, scans or fetches network metadata. */
 interface LocalLibraryRepository {
@@ -25,6 +30,19 @@ interface LocalLibraryRepository {
     suspend fun folder(view: LibraryViewToken, nodeId: String): LibraryFolder?
     suspend fun sections(view: LibraryViewToken): List<LibrarySection>
     suspend fun locate(view: LibraryViewToken, trackKey: TrackKey): LibraryLocation?
+    /** Current-track metadata at an exact revision; Room uses a keyed projection without paging. */
+    suspend fun trackAtRevision(trackKey: TrackKey, catalogRevision: Long, rulesRevision: Long): LibraryTrack? {
+        val view = withContext(NonCancellable) { openView(LibraryQuery(includeHidden = true)) }
+        try {
+            if (view.revision != catalogRevision || view.rulesRevision != rulesRevision) {
+                throw LibraryException(LibraryIssue.SOURCE_CHANGED)
+            }
+            return locate(view, trackKey)?.track
+        } finally {
+            // Legacy adapters still close the exact lease if their caller is cancelled.
+            withContext(NonCancellable) { withTimeout(CURRENT_TRACK_LEASE_CLOSE_TIMEOUT_MS) { closeView(view.viewId) } }
+        }
+    }
     suspend fun closeView(viewId: String)
     fun queueSource(view: LibraryViewToken): QueuePageSource
     suspend fun resolveLocalRead(trackKey: TrackKey, expectedLocationId: String? = null, expectedContentRevision: Long? = null): LocalReadDescriptor

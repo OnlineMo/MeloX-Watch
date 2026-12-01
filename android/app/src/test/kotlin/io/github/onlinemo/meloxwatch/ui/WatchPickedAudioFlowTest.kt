@@ -166,8 +166,10 @@ class WatchPickedAudioFlowTest {
                             WatchNowPlayingPage(ScreenShape.ROUND,
                                 state.playback.title ?: app.getString(R.string.watch_choose_music), null,
                                 app.getString(R.string.watch_open_menu), model::openMenu,
+                                volumeLabel = app.getString(R.string.input_media_volume_title),
+                                onVolume = { model.showPage(ProbePage.VOLUME) },
                                 artwork = { size -> Box(Modifier.size(size)) },
-                                transport = { size, horizontal -> WatchTransport(state, model, size, horizontal) },
+                                transport = { size, horizontal, reference -> WatchTransport(state, model, size, horizontal, reference) },
                                 visible = visible, scrollRequest = state.nowPlayingScrollRequest,
                                 isScrollRequestCurrent = model::isNowPlayingScrollRequestCurrent) {
                                 repeat(24) { WatchText("Ordinary hero action $it") }

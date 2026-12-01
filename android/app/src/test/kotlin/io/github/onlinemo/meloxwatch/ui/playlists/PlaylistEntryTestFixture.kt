@@ -119,6 +119,8 @@ internal class EntryDocuments : PlaylistDocumentPort {
 }
 
 internal class EntryLibrary(private val base: LocalLibraryRepository) : LocalLibraryRepository by base {
+    data class TrackRevisionRead(val trackKey: TrackKey, val catalogRevision: Long, val rulesRevision: Long)
+
     val root = LibraryFolder("indexed-root", "tree", "Library root", null)
     val child = LibraryFolder("indexed-child", "tree", "Subfolder", root.nodeId)
     var sourceState = LibrarySourceState.ACTIVE
@@ -126,10 +128,13 @@ internal class EntryLibrary(private val base: LocalLibraryRepository) : LocalLib
     var sourceEnumerate = ObservedCapability.AVAILABLE
     var openViewCalls = 0
     var beforeOpenView: suspend () -> Unit = {}
+    var pageCalls = 0
     var missingTrack = false
     var locateGate: CompletableDeferred<Unit>? = null
     val locateCalls = mutableListOf<TrackKey>()
     var beforeLocate: suspend (TrackKey) -> Unit = { locateGate?.await(); Unit }
+    val trackAtRevisionCalls = mutableListOf<TrackRevisionRead>()
+    var beforeTrackAtRevision: suspend (TrackRevisionRead) -> Unit = {}
     val queueSourceViews = mutableListOf<LibraryViewToken>()
     val queueOffsets = mutableListOf<Long>()
     val queueSizes = mutableListOf<Int>()
@@ -167,8 +172,10 @@ internal class EntryLibrary(private val base: LocalLibraryRepository) : LocalLib
     override suspend fun folder(view: LibraryViewToken, nodeId: String): LibraryFolder? =
         listOf(root, child).firstOrNull { it.nodeId == nodeId }
 
-    override suspend fun page(view: LibraryViewToken, after: LibraryCursor?, limit: Int): LibraryPage =
-        LibraryPage(view, listOf(track()), null)
+    override suspend fun page(view: LibraryViewToken, after: LibraryCursor?, limit: Int): LibraryPage {
+        pageCalls += 1
+        return LibraryPage(view, listOf(track()), null)
+    }
 
     override suspend fun previousPage(view: LibraryViewToken, before: LibraryCursor, limit: Int): LibraryPage =
         LibraryPage(view, listOf(track()), null)
@@ -179,6 +186,19 @@ internal class EntryLibrary(private val base: LocalLibraryRepository) : LocalLib
         if (missingTrack || trackKey.providerId != TrackKey.LOCAL_PROVIDER) return null
         val ordinal = trackKey.trackId.substringAfterLast('-').toLongOrNull() ?: return null
         return LibraryLocation(track(ordinal), ordinal, null)
+    }
+
+    override suspend fun trackAtRevision(trackKey: TrackKey, catalogRevision: Long, rulesRevision: Long): LibraryTrack? {
+        val read = TrackRevisionRead(trackKey, catalogRevision, rulesRevision)
+        trackAtRevisionCalls.add(read)
+        beforeTrackAtRevision(read)
+        val overview = base.overview()
+        if (overview.revision != catalogRevision || overview.rulesRevision != rulesRevision) {
+            throw LibraryException(LibraryIssue.SOURCE_CHANGED)
+        }
+        if (missingTrack || trackKey.providerId != TrackKey.LOCAL_PROVIDER) return null
+        val ordinal = trackKey.trackId.substringAfterLast('-').toLongOrNull() ?: return null
+        return track(ordinal)
     }
 
     override fun queueSource(view: LibraryViewToken): QueuePageSource {

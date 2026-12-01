@@ -8,7 +8,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,6 +21,11 @@ import io.github.onlinemo.meloxwatch.data.library.LibraryAvailability
 import io.github.onlinemo.meloxwatch.data.library.LibrarySource
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchCheckRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchText
+import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
 
 /** Adds rows to the shared watch list so keyboard, round edges and the last control stay reachable. */
 fun LazyListScope.playlistPickerContent(
@@ -45,7 +49,8 @@ fun LazyListScope.playlistPickerContent(
                 }
             }
             items(state.folders?.folders.orEmpty(), key = { "playlist-entry:folder:${it.nodeId}" }) { folder ->
-                EntryButton(folder.name ?: stringResource(R.string.library_unnamed_folder), !state.loading && !state.saving) {
+                WatchNavigationRow(folder.name ?: stringResource(R.string.library_unnamed_folder), WatchGlyph.FOLDER,
+                    enabled = !state.loading && !state.saving) {
                     model.browseFolder(folder)
                 }
             }
@@ -73,9 +78,11 @@ fun LazyListScope.playlistPickerContent(
                 }
             }
             items(state.replacements?.tracks.orEmpty(), key = { "playlist-entry:replacement:${it.trackKey.trackId}" }) { track ->
-                EntryButton(track.title, !state.loading && !state.saving) { model.previewReplacement(track) }
-                track.displayArtist?.let { EntryText(it) }
-                EntryText(stringResource(entryAvailabilityText(track.availability)))
+                WatchContentRow(enabled = !state.loading && !state.saving, onClick = { model.previewReplacement(track) }) {
+                    EntryText(track.title, primary = true)
+                    track.displayArtist?.let { EntryText(it) }
+                    EntryText(stringResource(entryAvailabilityText(track.availability)))
+                }
             }
             item(key = "playlist-entry:replacement-paging") {
                 if (state.replacements?.tracks?.isEmpty() == true && !state.loading) EntryText(stringResource(R.string.library_empty))
@@ -108,7 +115,7 @@ fun LazyListScope.playlistPickerContent(
         PlaylistPickerScreen.REAUTHORIZE -> item(key = "playlist-entry:reauthorization") {
             EntryText(stringResource(R.string.playlist_reauthorize), primary = true)
             state.reauthorization?.let { source ->
-                EntryText(source.displayName ?: stringResource(R.string.library_unknown))
+                EntryText(source.displayName ?: stringResource(R.string.library_unknown), primary = true)
                 EntryText(stringResource(R.string.playlist_entry_reauthorization_explanation))
                 EntryButton(stringResource(R.string.playlist_entry_open_reauthorization), !state.loading && !state.saving) {
                     model.openReauthorization(onReauthorize)
@@ -124,13 +131,15 @@ fun LazyListScope.playlistPickerContent(
                 if (state.referenceUndoConflict) EntryText(stringResource(R.string.playlist_reference_undo_changed), error = true)
             }
             items(state.referenceHistory?.records.orEmpty(), key = { "playlist-entry:reference-history:${it.operationId}" }) { record ->
-                EntryText(stringResource(R.string.playlist_reference_before, record.ordinal + 1L,
-                    record.beforeTitle?.takeUnless(String::isBlank) ?: stringResource(R.string.playlist_unnamed_track)), primary = true)
-                EntryText(stringResource(R.string.playlist_reference_after,
-                    record.afterTitle?.takeUnless(String::isBlank) ?: stringResource(R.string.playlist_unnamed_track)))
-                if (record.undone) EntryText(stringResource(R.string.playlist_reference_undone))
-                else EntryButton(stringResource(R.string.playlist_reference_undo_open), !state.loading && !state.saving) {
-                    referenceBinding?.let { model.previewReferenceUndo(it, record) }
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(watchSpacing(8.dp))) {
+                    EntryText(stringResource(R.string.playlist_reference_before, record.ordinal + 1L,
+                        record.beforeTitle?.takeUnless(String::isBlank) ?: stringResource(R.string.playlist_unnamed_track)), primary = true)
+                    EntryText(stringResource(R.string.playlist_reference_after,
+                        record.afterTitle?.takeUnless(String::isBlank) ?: stringResource(R.string.playlist_unnamed_track)))
+                    if (record.undone) EntryText(stringResource(R.string.playlist_reference_undone))
+                    else EntryButton(stringResource(R.string.playlist_reference_undo_open), !state.loading && !state.saving) {
+                        referenceBinding?.let { model.previewReferenceUndo(it, record) }
+                    }
                 }
             }
             item(key = "playlist-entry:reference-history-paging") {
@@ -190,7 +199,8 @@ fun PlaylistEntryStatus(state: PlaylistEntryUiState, model: PlaylistEntryViewMod
             EntryButton(stringResource(R.string.playlist_entry_dismiss), true, model::clearNotice)
         }
         if (state.canReviewReassociations && state.screen == PlaylistPickerScreen.NONE) {
-            EntryButton(stringResource(R.string.playlist_reference_history_open), !state.loading && !state.saving, model::openReferenceHistory)
+            WatchNavigationRow(stringResource(R.string.playlist_reference_history_open), WatchGlyph.INFO,
+                enabled = !state.loading && !state.saving, onClick = model::openReferenceHistory)
         }
         state.queueIssue?.let {
             EntryText(stringResource(entryIssueText(it)), error = true)
@@ -212,7 +222,7 @@ fun PlaylistTrackControls(state: PlaylistEntryUiState, model: PlaylistEntryViewM
         EntryButton(stringResource(if (state.favorite == true) R.string.playlist_unfavorite else R.string.playlist_favorite),
             state.favorite != null && !state.favoritePending, { if (isPresented()) model.toggleFavorite() })
         EntryButton(stringResource(R.string.playlist_add_to_playlist), canAdd && state.favoriteReference != null && !state.addPreparing, { if (isPresented()) onAdd() })
-        EntryButton(stringResource(R.string.playlist_entry_browse), true, { if (isPresented()) onPlaylists() })
+        WatchNavigationRow(stringResource(R.string.playlist_entry_browse), WatchGlyph.QUEUE) { if (isPresented()) onPlaylists() }
     }
 }
 
@@ -223,9 +233,7 @@ private fun EntryButton(label: String, enabled: Boolean = true, onClick: () -> U
 
 @Composable
 private fun EntryText(text: String, primary: Boolean = false, error: Boolean = false) {
-    Text(text, modifier = Modifier.fillMaxWidth(),
-        style = if (primary) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
-        color = if (error) MaterialTheme.colorScheme.error else if (primary) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+    WatchText(text, Modifier.fillMaxWidth(), primary = primary, error = error)
 }
 
 private fun entryAvailabilityText(value: LibraryAvailability): Int = when (value) {

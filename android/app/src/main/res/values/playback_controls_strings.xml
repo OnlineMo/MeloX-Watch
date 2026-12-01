@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="prefs_section_general">Library and display</string>
+    <string name="prefs_section_general">Display and haptics</string>
     <string name="prefs_section_playback">Playback</string>
     <string name="prefs_section_controls">Progress, crown and timer</string>
     <string name="prefs_back_to_sections">Back to settings</string>

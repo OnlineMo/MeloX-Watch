@@ -74,13 +74,14 @@ internal fun WatchDspSettings(
     visible: Boolean,
     fontText: DspVisibleFontText? = null,
     onBack: () -> Unit,
+    hostOwnsHeader: Boolean = false,
 ) {
     if (!visible) return
     var sectionName by rememberSaveable { mutableStateOf(DspSection.OVERVIEW.name) }
     var confirmRecovery by remember(state.saved.recoveryToken) { mutableStateOf(false) }
     val section = DspSection.entries.firstOrNull { it.name == sectionName } ?: DspSection.OVERVIEW
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(watchSpacing(10.dp))) {
-        WatchSettingTitle(stringResource(R.string.dsp_title))
+        if (!hostOwnsHeader) WatchSettingTitle(stringResource(R.string.dsp_title))
         DspActualSummary(actual)
         if (state.working) WatchText(stringResource(R.string.dsp_working))
         if (state.backupBusy) WatchText(stringResource(R.string.dsp_backup_busy))
@@ -130,7 +131,7 @@ internal fun WatchDspSettings(
             WatchActionRow(stringResource(R.string.dsp_defaults), state.editable, onClick = model::defaults)
             WatchActionRow(stringResource(R.string.dsp_cancel), !state.working, onClick = model::cancel)
         }
-        WatchActionRow(stringResource(R.string.dsp_back), onClick = onBack)
+        if (!hostOwnsHeader) WatchActionRow(stringResource(R.string.dsp_back), onClick = onBack)
     }
 }
 

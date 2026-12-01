@@ -31,6 +31,7 @@ fun WatchLyricsDisplaySettings(
     onCancel: () -> Unit,
     preview: @Composable (LyricsDisplayPreferences) -> Unit,
     modifier: Modifier = Modifier,
+    hostOwnsHeader: Boolean = false,
 ) {
     if (!visible) return
     val saved = when (settings) {
@@ -40,7 +41,7 @@ fun WatchLyricsDisplaySettings(
     }
     val shown = state.draft ?: saved
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        WatchSettingTitle(stringResource(R.string.lyrics_display_title))
+        if (!hostOwnsHeader) WatchSettingTitle(stringResource(R.string.lyrics_display_title))
         if (state.working) WatchText(stringResource(R.string.lyrics_settings_working))
         state.notice?.let { notice ->
             WatchText(stringResource(when (notice) {
@@ -142,8 +143,9 @@ fun WatchLyricsDisplaySettings(
         } else {
             R.string.lyrics_settings_cancel
         }
-        WatchActionRow(stringResource(exitLabel),
-            enabled = !state.working, onClick = onCancel)
+        if (!hostOwnsHeader || draft != null || state.retry != null) {
+            WatchActionRow(stringResource(exitLabel), enabled = !state.working, onClick = onCancel)
+        }
     }
 }
 

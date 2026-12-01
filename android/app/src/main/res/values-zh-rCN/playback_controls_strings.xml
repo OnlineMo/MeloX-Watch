@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="prefs_section_general">音乐库与显示</string>
+    <string name="prefs_section_general">显示与触感</string>
     <string name="prefs_section_playback">播放</string>
     <string name="prefs_section_controls">进度、表冠与定时</string>
     <string name="prefs_back_to_sections">返回设置分类</string>

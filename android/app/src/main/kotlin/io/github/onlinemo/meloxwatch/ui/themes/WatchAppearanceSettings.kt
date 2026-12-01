@@ -46,6 +46,7 @@ fun WatchAppearanceSettings(
     onBack: () -> Unit,
     preview: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    hostOwnsHeader: Boolean = false,
 ) {
     if (!visible) return
     var sectionName by rememberSaveable { mutableStateOf(AppearanceSection.OVERVIEW.name) }
@@ -53,7 +54,7 @@ fun WatchAppearanceSettings(
     var confirmRecovery by remember(state.appearance.recoveryToken) { mutableStateOf(false) }
     val section = AppearanceSection.entries.firstOrNull { it.name == sectionName } ?: AppearanceSection.OVERVIEW
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        WatchSettingTitle(stringResource(R.string.appearance_title))
+        if (!hostOwnsHeader) WatchSettingTitle(stringResource(R.string.appearance_title))
         if (state.busy) WatchText(stringResource(R.string.appearance_working))
         if (state.pickerResultPending) WatchText(stringResource(R.string.appearance_picker_pending))
         else if (state.picker != null) WatchText(stringResource(R.string.appearance_picker_open))
@@ -116,6 +117,7 @@ fun WatchAppearanceSettings(
                 AppearanceSection.OVERVIEW -> Unit
             }
         }
+        // 取消会撤销资源预览和草稿，不能由宿主的纯导航页头替代。
         WatchActionRow(stringResource(R.string.appearance_cancel_and_back), onClick = {
             model.cancelDraft()
             onBack()

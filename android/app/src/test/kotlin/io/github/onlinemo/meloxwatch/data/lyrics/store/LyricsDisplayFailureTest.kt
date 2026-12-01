@@ -24,7 +24,7 @@ internal class LyricsDisplayFailureTest : LyricsDisplayFileFixture() {
         val file = preferencesFile()
         val session = openDisplay(file)
         session.ready()
-        val current = (session.store.save(0L, LyricsDisplayPreferences(textSizeSp = 18f)) as LyricsDisplayWriteResult.Saved).preferences
+        val current = (session.store.save(0L, LyricsDisplayPreferences(textSizeSp = 24f)) as LyricsDisplayWriteResult.Saved).preferences
         val bytes = file.readBytes()
         val scratch = File(file.absolutePath + ".tmp")
         assertTrue(scratch.mkdir())
@@ -128,7 +128,7 @@ internal class LyricsDisplayFailureTest : LyricsDisplayFileFixture() {
         val storage = LyricsDisplayPhysicalStorage(file)
         val session = openPhysicalDisplay(storage)
         session.ready()
-        val current = (session.store.save(0L, LyricsDisplayPreferences(textSizeSp = 18f)) as LyricsDisplayWriteResult.Saved).preferences
+        val current = (session.store.save(0L, LyricsDisplayPreferences(textSizeSp = 24f)) as LyricsDisplayWriteResult.Saved).preferences
         val bytes = file.readBytes()
         val writes = storage.writeScopes.get()
         val exited = storage.exitedWrites.get()
@@ -168,7 +168,7 @@ internal class LyricsDisplayFailureTest : LyricsDisplayFileFixture() {
         val storage = LyricsDisplayPhysicalStorage(file)
         val session = openPhysicalDisplay(storage)
         session.ready()
-        val current = (session.store.save(0L, LyricsDisplayPreferences(textSizeSp = 18f)) as LyricsDisplayWriteResult.Saved).preferences
+        val current = (session.store.save(0L, LyricsDisplayPreferences(textSizeSp = 24f)) as LyricsDisplayWriteResult.Saved).preferences
         val bytes = file.readBytes()
         val exited = storage.exitedWrites.get()
         val committed = storage.committedWrites.get()
@@ -218,7 +218,7 @@ internal class LyricsDisplayFailureTest : LyricsDisplayFileFixture() {
         val storage = LyricsDisplayPhysicalStorage(file)
         val session = openPhysicalDisplay(storage)
         session.ready()
-        val current = (session.store.save(0L, LyricsDisplayPreferences(textSizeSp = 18f)) as LyricsDisplayWriteResult.Saved).preferences
+        val current = (session.store.save(0L, LyricsDisplayPreferences(textSizeSp = 24f)) as LyricsDisplayWriteResult.Saved).preferences
         val bytes = file.readBytes()
         val committed = storage.committedWrites.get()
         val gate = LyricsDisplayPhysicalWriteGate(afterScratchWrite = true)

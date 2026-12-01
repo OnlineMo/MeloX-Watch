@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsTimedLine
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsWordPosition
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
+import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 
 /**
  * 只消费调用层已经校验、解码并保有的两个 face；组件不打开文件、不下载字体、不缓存轴组合。
@@ -83,6 +85,8 @@ internal fun LyricsTextBlock(
     onPreview: (() -> Unit)?,
     visible: Boolean,
     modifier: Modifier = Modifier,
+    transparent: Boolean = false,
+    showActionLabel: Boolean = true,
 ) {
     val colors = LocalWatchThemeColors.current
     val interaction = remember { MutableInteractionSource() }
@@ -96,16 +100,18 @@ internal fun LyricsTextBlock(
     } else false
     val shape = RoundedCornerShape(8.dp)
     val alignment = if (options.alignment == LyricsAlignment.CENTER) TextAlign.Center else TextAlign.Start
-    val color = if (active) colors.text else colors.secondary
-    val original = remember(text, wordRange, pressed, colors) {
+    val color = if (active && !(transparent && wordRange != null)) colors.text else colors.secondary
+    val safeAccent = if (themeContrast(colors.accent.toArgb(),
+        (if (pressed) colors.pressed else colors.surface).toArgb()) >= 4.5) colors.accent else colors.text
+    val original = remember(text, wordRange, pressed, colors, transparent, safeAccent) {
         buildAnnotatedString {
             append(text)
-            if (wordRange != null) addStyle(
-                SpanStyle(color = if (pressed) colors.text else colors.accent,
-                    textDecoration = TextDecoration.Underline),
-                wordRange.start,
-                wordRange.endExclusive,
-            )
+            if (wordRange != null) {
+                // 已唱前缀只来自当前真实字时间；照片上的强调文字使用白色，不把图形强调色当文字。
+                addStyle(SpanStyle(color = if (transparent || pressed) colors.text else safeAccent,
+                    textDecoration = if (transparent) TextDecoration.None else TextDecoration.Underline),
+                    if (transparent) 0 else wordRange.start, wordRange.endExclusive)
+            }
         }
     }
     val intent = if (onPreview == null) Modifier else Modifier.clickable(
@@ -119,7 +125,7 @@ internal fun LyricsTextBlock(
     Column(
         modifier.fillMaxWidth().heightIn(min = if (actionLabel != null) 48.dp else 0.dp)
             .clip(shape)
-            .background(if (pressed) colors.pressed else colors.surface)
+            .background(if (pressed) colors.pressed else if (transparent) Color.Transparent else colors.surface)
             .border(if (focused) 2.dp else 0.dp, if (focused) colors.focus else Color.Transparent, shape)
             .semantics(mergeDescendants = true) {
                 if (actionLabel != null && onPreview == null) disabled()
@@ -141,7 +147,7 @@ internal fun LyricsTextBlock(
                 fontWeight = fonts.originalWeight,
                 fontSynthesis = FontSynthesis.None,
                 fontSize = options.textSizeSp.sp,
-                lineHeight = (options.textSizeSp * 1.4f).sp,
+                lineHeight = (options.textSizeSp * if (transparent) 1.2f else 1.4f).sp,
                 textAlign = alignment,
             ),
         )
@@ -158,7 +164,7 @@ internal fun LyricsTextBlock(
                 textAlign = alignment,
             ),
         )
-        if (actionLabel != null) Row(
+        if (actionLabel != null && showActionLabel) Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
