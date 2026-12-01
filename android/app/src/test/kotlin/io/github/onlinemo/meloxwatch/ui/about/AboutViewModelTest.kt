@@ -2,6 +2,10 @@ package io.github.onlinemo.meloxwatch.ui.about
 
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.data.preferences.PreferencesField
 import io.github.onlinemo.meloxwatch.data.preferences.PreferencesRecovery
@@ -17,6 +21,7 @@ import io.github.onlinemo.meloxwatch.model.UserPreferencesDraft
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -48,11 +53,26 @@ import org.robolectric.annotation.Config
 @Config(sdk = [30], application = MeloXApplication::class, manifest = Config.NONE)
 class AboutViewModelTest {
     private val models = ArrayList<AboutViewModel>()
+    private val stores = ArrayList<ViewModelStore>()
+    private var mainInstalled = false
 
-    @Before fun mainDispatcher() { Dispatchers.setMain(UnconfinedTestDispatcher()) }
-    @After fun retireModels() {
+    @Before fun mainDispatcher() = runBlocking {
+        val application = RuntimeEnvironment.getApplication() as MeloXApplication
+        // 真实异步启动会构造读取Main的owner；先等原启动任务退出，不能与setMain并发。
+        withTimeout(5_000L) { application.requireBackupStorageReady() }
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        mainInstalled = true
+    }
+
+    @After fun retireModels() = runBlocking {
+        if (!mainInstalled) return@runBlocking
+        val owners = models.map { checkNotNull(it.viewModelScope.coroutineContext[Job]) }
         models.forEach { it.setVisible(false) }
+        stores.forEach(ViewModelStore::clear)
+        // 页面隐藏只请求取消；真实scope退出后才能恢复全局Main dispatcher。
+        withTimeout(5_000L) { owners.forEach { it.join() } }
         Dispatchers.resetMain()
+        mainInstalled = false
     }
 
     @Test(timeout = 15_000L)
@@ -187,8 +207,17 @@ class AboutViewModelTest {
         assertEquals(1, preferences.writes)
     }
 
-    private fun model(store: Store = Store(), saved: SavedStateHandle = SavedStateHandle()): AboutViewModel =
-        AboutViewModel(RuntimeEnvironment.getApplication(), saved, store).also(models::add)
+    private fun model(store: Store = Store(), saved: SavedStateHandle = SavedStateHandle()): AboutViewModel {
+        val owner = ViewModelStore().also(stores::add)
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                require(modelClass == AboutViewModel::class.java)
+                return AboutViewModel(RuntimeEnvironment.getApplication(), saved, store) as T
+            }
+        }
+        return ViewModelProvider(owner, factory)[AboutViewModel::class.java].also(models::add)
+    }
 
     private suspend fun diagnostics(model: AboutViewModel) {
         model.show(HelpPage.DIAGNOSTICS)
