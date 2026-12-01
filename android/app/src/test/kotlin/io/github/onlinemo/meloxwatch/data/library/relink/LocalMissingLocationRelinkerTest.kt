@@ -100,7 +100,7 @@ class LocalMissingLocationRelinkerTest : FileOperationPhysicalTestFixture() {
             query("PRAGMA foreign_key_check") { assertFalse(it.step()) }
         }
         initialize()
-        val (key, selected, originalId) = missingTrack()
+        val (key, selected, originalFile) = missingTrack()
         val targetKey = registerTrack(selected)
         assertTrue(targetKey != key)
         seedRelationships(key)
@@ -175,7 +175,7 @@ class LocalMissingLocationRelinkerTest : FileOperationPhysicalTestFixture() {
         for (start in listOf(0L, 100L, 200L)) for (entry in queues.page(after.generationId, start, 100)) {
             assertEquals(originalReference, entry.location)
         }
-        assertFalse(tree.file(originalId).exists())
+        assertFalse(originalFile.exists())
         assertNotNull(relinker.history(key).receipts.single().takeIf { it.undone })
         assertEquals(10, RoomBackupCapture(database).sourceDatabaseVersion())
         val oldHeader = BackupHeader(sourceDatabaseVersion = 9, scopes = setOf(BackupScope.LIBRARY), createdEpochMs = 1L)
@@ -266,17 +266,18 @@ class LocalMissingLocationRelinkerTest : FileOperationPhysicalTestFixture() {
         val values = metadata.read(observed.root)
         return LocalRelinkTargetVerifier(sources, metadata).verify(LocalRelinkInput(observed, values, token))
     }
-    private suspend fun missingTrack(): Triple<TrackKey, LocalRelinkInput, String> {
+    private suspend fun missingTrack(): Triple<TrackKey, LocalRelinkInput, File> {
         val bytes = AudioWriteFixtures.mp3()
         val originalId = tree.putAudio("relink-original.mp3", bytes, "audio/mpeg")
         val replacementId = tree.putAudio("relink-replacement.mp3", bytes, "audio/mpeg")
         val original = input(originalId)
         val key = registerTrack(original)
         originalReference = library.resolveLocalRead(key).location
-        assertTrue(tree.file(originalId).delete())
+        val originalFile = tree.file(originalId)
+        assertTrue(originalFile.delete())
         val source = checkNotNull(library.source(original.observation.source.sourceId))
         library.setSourceIssue(source.spec.sourceId, source.authEpoch, SourceReadIssue.FILE_MISSING)
-        return Triple(key, input(replacementId), originalId)
+        return Triple(key, input(replacementId), originalFile)
     }
     private suspend fun registerTrack(selected: LocalRelinkInput): TrackKey {
         val source = library.registerSource(selected.observation.source, selected.observation.access)

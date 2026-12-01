@@ -223,8 +223,9 @@ internal class LyricsMigrationThreeToFourTest {
 
     private suspend fun assertV3Unchanged(database: RoomDatabase, before: V3Observation) = database.withTestWriterSql {
         val version = scalarLong("PRAGMA user_version")
-        val codecAdded = version in 7L..9L
-        val cueAdded = version in 8L..9L
+        // 后续版本保留已迁移的列和索引，旧DDL的精确变换仍须继续参与比较。
+        val codecAdded = version >= 7L
+        val cueAdded = version >= 8L
         val codecCatalog = if (codecAdded) catalogWithCodecColumn(before.fullCatalog) else before.fullCatalog
         val expectedCatalog = if (cueAdded) catalogWithCueAdditions(codecCatalog) else codecCatalog
         assertEquals(expectedCatalog, query(FULL_V3_CATALOG_QUERY, block = ::statementRows))
