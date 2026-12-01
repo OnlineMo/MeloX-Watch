@@ -2155,7 +2155,7 @@ private fun OperationStatus(state: ProbeUiState, onCancel: () -> Unit, onRetryQu
         }
         val issue = state.fileIssue
         if (issue != null) BodyText(stringResource(fileIssueText(issue)), isError = true)
-        state.queueIssue?.let { queueIssue ->
+        (state.queueIssue ?: QueuePlaybackIssue.RECOVERY_REQUIRED.takeIf { state.startupRecoveryRequired })?.let { queueIssue ->
             BodyText(stringResource(queueIssueText(queueIssue)), isError = true)
             ProbeButton(
                 stringResource(R.string.playback_reload_queue),

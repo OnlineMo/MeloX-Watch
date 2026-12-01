@@ -465,6 +465,8 @@ class SourcesViewModelTest {
         val first = fixture("shared-first")
         val intermediate = fixture("shared-intermediate")
         val latest = fixture("shared-latest")
+        // Complete the real startup owner before the reader blocks subsequent selection reads.
+        visibleSources()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val shared = sharedReader(scope, "foreground-journal")
         try {

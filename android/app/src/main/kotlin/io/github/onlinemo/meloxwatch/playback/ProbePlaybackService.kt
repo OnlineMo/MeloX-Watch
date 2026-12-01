@@ -114,6 +114,7 @@ class ProbePlaybackService : MediaSessionService() {
     private var resourceStatusObserver: Job? = null
     private var initializing = true
     private var initializationComplete = false
+    private var initializationRecoveryRequired = false
     private var mediaButtonsEnabled = true
     private var destroyed = false
     private var quiescing = false
@@ -157,6 +158,7 @@ class ProbePlaybackService : MediaSessionService() {
         }
         initializing = true
         initializationComplete = false
+        initializationRecoveryRequired = false
         quiescing = false
         resourcesClosed = false
         closing = null
@@ -352,6 +354,7 @@ class ProbePlaybackService : MediaSessionService() {
         val startup = checkNotNull(playbackStartup)
         initializing = true
         initializationComplete = false
+        initializationRecoveryRequired = false
         try {
             startup.stage = "BACKUP_STORAGE"
             application.requireBackupStorageReady()
@@ -387,7 +390,6 @@ class ProbePlaybackService : MediaSessionService() {
             if (destroyed || quiescing || playbackOwner !== owner) {
                 throw CancellationException("Playback service owner retired")
             }
-            initializationComplete = true
             startup.stage = "LYRICS_BINDING"
             if (lyricsPlaybackBinding == null) {
                 lyricsPlaybackBinding = application.lyricsEntryOwner.playback.bindService(queues.sessionPlayer)
@@ -395,10 +397,13 @@ class ProbePlaybackService : MediaSessionService() {
             startup.stage = "OBSERVERS"
             dsp.observe()
             owner.observePreferences()
+            initializationComplete = true
             startup.stage = "COMPLETE"
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
+            initializationComplete = false
+            initializationRecoveryRequired = true
             // Exception messages can contain source identifiers; record only the fixed stage and type.
             Log.e("MeloXPlayback", "startup:${startup.stage}:${error.javaClass.simpleName}")
             throw error
@@ -555,6 +560,8 @@ class ProbePlaybackService : MediaSessionService() {
     }
 
     private fun sessionExtras(): Bundle = Bundle(playbackOwner?.sessionExtras() ?: Bundle.EMPTY).apply {
+        // An error event can precede controller connection; retain recovery availability in the snapshot.
+        putBoolean(PlaybackCommands.STARTUP_RECOVERY_REQUIRED, initializationRecoveryRequired)
         coordinator?.let { putAll(it.seekSessionState().toSessionExtras()) }
         coordinator?.state?.value?.resourceStatus?.let { putAll(it.toSessionExtras()) }
         sleepTimer?.let { putAll(SleepTimerSessionState.fromService(it.state.value).toSessionExtras()) }
