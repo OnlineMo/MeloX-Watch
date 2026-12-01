@@ -70,6 +70,9 @@ import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryViewModel
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistTrackControls
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsControls
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileSelectionTrackChoice
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileTrackActions
@@ -105,7 +108,7 @@ fun LazyListScope.libraryContent(
 ) {
     item(key = "library:navigation") {
         LibraryNavigation(state, model)
-        LibraryButton(stringResource(R.string.playlist_entry_browse), true, onPlaylists)
+        WatchNavigationRow(stringResource(R.string.playlist_entry_browse), WatchGlyph.QUEUE, onClick = onPlaylists)
         PlaylistEntryStatus(playlistEntry, playlistEntryModel)
         FileOperationsControls(if (state.canPlay && state.screen !in setOf(LibraryScreen.SOURCES, LibraryScreen.HISTORY,
             LibraryScreen.STATISTICS)) state.page?.view?.viewId else null)
@@ -261,16 +264,21 @@ private fun LibraryPlayConfirmation(
 
 @Composable
 internal fun LibraryNavigation(state: LibraryUiState, model: LibraryViewModel) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(true) }
     val keyboard = LocalSoftwareKeyboardController.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        LibraryText(stringResource(libraryScreenTitle(state.screen)), primary = true)
-        LibraryButton(stringResource(R.string.library_browse), true) { expanded = !expanded }
+        WatchNavigationRow(stringResource(R.string.library_browse), WatchGlyph.LIBRARY) { expanded = !expanded }
         if (expanded) {
-            for (screen in LibraryScreen.entries.filter { it != LibraryScreen.DETAIL }) {
-                LibraryButton(stringResource(libraryScreenTitle(screen)), true) { expanded = false; model.show(screen) }
+            // 分类只改变浏览范围，活动队列仍由唯一播放会话持有。
+            val sections = listOf(LibraryScreen.ALL, LibraryScreen.ARTISTS, LibraryScreen.ALBUMS,
+                LibraryScreen.FOLDERS, LibraryScreen.RECENT, LibraryScreen.SEARCH, LibraryScreen.HISTORY,
+                LibraryScreen.STATISTICS, LibraryScreen.SOURCES)
+            for (screen in sections) {
+                WatchNavigationRow(stringResource(libraryScreenTitle(screen)), libraryNavigationGlyph(screen),
+                    selected = state.screen == screen) { expanded = false; model.show(screen) }
             }
         }
+        WatchSectionTitle(stringResource(libraryScreenTitle(state.screen)))
         if (state.screen == LibraryScreen.SEARCH) {
             OutlinedTextField(
                 value = state.searchDraft, onValueChange = model::updateSearch,
@@ -291,6 +299,16 @@ internal fun LibraryNavigation(state: LibraryUiState, model: LibraryViewModel) {
             LibraryButton(stringResource(R.string.library_all), !state.loading) { model.show(LibraryScreen.ALL) }
         }
     }
+}
+
+private fun libraryNavigationGlyph(screen: LibraryScreen): WatchGlyph = when (screen) {
+    LibraryScreen.ALL -> WatchGlyph.MUSIC
+    LibraryScreen.ARTISTS -> WatchGlyph.ARTIST
+    LibraryScreen.ALBUMS -> WatchGlyph.ALBUM
+    LibraryScreen.FOLDERS, LibraryScreen.SOURCES -> WatchGlyph.FOLDER
+    LibraryScreen.RECENT, LibraryScreen.HISTORY -> WatchGlyph.TIMER
+    LibraryScreen.SEARCH -> WatchGlyph.SEARCH
+    LibraryScreen.STATISTICS, LibraryScreen.DETAIL -> WatchGlyph.INFO
 }
 
 @Composable
@@ -418,6 +436,12 @@ private fun LazyListScope.detailContent(state: LibraryUiState, model: LibraryVie
     item(key = "library:detail-art") { TrackArtwork(track, state.preferences.artworkReadPath, revision = state.artworkRevision) }
     item { LibraryText(track.title, primary = true) }
     item(key = "library:detail-file-actions") { FileTrackActions(track, state.page?.view?.revision ?: 0L) }
+    if (track.cueReference == null && track.availability != LibraryAvailability.REMOVED) item(key = "library:detail-relink") {
+        LibraryButton(stringResource(R.string.library_relink_title), !pending) {
+            sources.beginRelink(track.trackKey, track.title)
+            model.show(LibraryScreen.SOURCES)
+        }
+    }
     item { LibraryText(stringResource(R.string.library_display_artist_value, track.displayArtist ?: stringResource(R.string.library_unknown_artist))) }
     item { LibraryText(stringResource(R.string.library_display_album_value, track.displayAlbum ?: stringResource(R.string.library_unknown_album))) }
     item { LibraryText(stringResource(R.string.library_file_value, track.filename)) }

@@ -43,7 +43,7 @@ class CodecParametersMigrationTest {
         try {
             database.withTestWriterSql {
                 schema.assertRowsPreserved(before.rows, this)
-                assertEquals(9L, scalarLong("PRAGMA user_version"))
+                assertEquals(10L, scalarLong("PRAGMA user_version"))
                 assertEquals("ok", scalarText("PRAGMA integrity_check"))
                 query("PRAGMA foreign_key_check") { assertFalse(it.step()) }
                 assertEquals(1L, scalarLong("SELECT COUNT(*) FROM local_track_versions WHERE codecParameters IS NULL"))
@@ -174,7 +174,7 @@ class CodecParametersMigrationTest {
 
     private fun open(file: File, last: Migration = MeloXDatabase.MIGRATION_6_7): MeloXDatabase = Room.databaseBuilder(
         context, MeloXDatabase::class.java, file.absolutePath,
-    ).setDriver(BundledSQLiteDriver()).addMigrations(last, MeloXDatabase.MIGRATION_7_8, MeloXDatabase.MIGRATION_8_9).build()
+    ).setDriver(BundledSQLiteDriver()).addMigrations(last, MeloXDatabase.MIGRATION_7_8, MeloXDatabase.MIGRATION_8_9, MeloXDatabase.MIGRATION_9_10).build()
 
     private fun supportOpen(file: File, fail: Boolean): SupportSQLiteOpenHelper {
         val callback = object : SupportSQLiteOpenHelper.Callback(7) {
@@ -212,6 +212,6 @@ class CodecParametersMigrationTest {
         private const val UNCHANGED_V9_CATALOG = "SELECT sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' " +
             "AND name NOT IN ('room_master_table', 'android_metadata', 'local_track_versions', 'queue_entries', 'playlist_members', 'playlist_exchange_rows', " +
             "'local_cue_documents', 'local_cue_group_versions', 'local_cue_native_segments', 'local_cue_aliases', " +
-            "'local_cue_alias_versions', 'local_cue_alias_segments', 'local_metadata_associations') AND type = 'table' ORDER BY name"
+            "'local_cue_alias_versions', 'local_cue_alias_segments', 'local_metadata_associations', 'local_relink_operations', 'local_relink_locations_before', 'local_relink_queue_before') AND type = 'table' ORDER BY name"
     }
 }

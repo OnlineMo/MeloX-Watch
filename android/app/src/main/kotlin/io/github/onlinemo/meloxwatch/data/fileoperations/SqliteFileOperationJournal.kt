@@ -195,6 +195,12 @@ class SqliteFileOperationJournal private constructor(private val connection: SQL
     }
 
     override fun updateItem(item: FileOperationItem) = access {
+        // 系统容量检查与票据写入是同一 SQLite 事务；普通 SAF 行保持原写入路径。
+        if (item.artifacts.systemDeletion != null) transaction { updateItemRow(item) }
+        else updateItemRow(item)
+    }
+
+    private fun updateItemRow(item: FileOperationItem) {
         val old = prepared("SELECT operationId,ordinal,target,phase,artifacts,issue,reconcileAfter,schemaVersion FROM file_units " +
             "WHERE operationId=? AND unitKey=? AND ordinal=?", item.operationId, item.target.unitKey, item.ordinal) {
             check(it.step())
@@ -202,6 +208,10 @@ class SqliteFileOperationJournal private constructor(private val connection: SQL
         }
         require(FileOperationCodec.target(old.target) == FileOperationCodec.target(item.target))
         require(item.phase in itemTransitions(old.phase))
+        if (item.phase == FileItemPhase.REQUESTED && old.phase in setOf(FileItemPhase.NEEDS_RECOVERY, FileItemPhase.CANCELLED)) {
+            requireSystemDeletionRetry(old, item)
+        }
+        validateSystemDeletion(old, item)
         if (old.phase == FileItemPhase.APPLYING && item.phase == FileItemPhase.INDEX_RECONCILED) {
             require(requireRecord(item.operationId).command.kind in setOf(FileOperationKind.REMOVE_FROM_INDEX, FileOperationKind.REMOVE_SOURCE))
         }
@@ -217,6 +227,77 @@ class SqliteFileOperationJournal private constructor(private val connection: SQL
             "WHERE operationId=? AND ordinal>? ORDER BY ordinal LIMIT ?", operationId, afterOrdinal ?: -1L, limit) { statement ->
             buildList { while (statement.step()) add(readItem(statement)) }
         }
+    }
+
+    private fun validateSystemDeletion(old: FileOperationItem, item: FileOperationItem) {
+        val previous = old.artifacts.systemDeletion
+        val ticket = item.artifacts.systemDeletion
+        if (ticket == null) {
+            if (previous != null) requireSystemDeletionRetry(old, item)
+            return
+        }
+        requireSystemDeletionIdentity(item, ticket)
+        if (previous == null) {
+            require(old.phase == FileItemPhase.APPLYING && ticket.state == FileSystemDeletionState.PREPARED)
+        } else {
+            require(previous.copy(state = ticket.state) == ticket)
+            val next = when (previous.state) {
+                FileSystemDeletionState.PREPARED -> setOf(FileSystemDeletionState.LAUNCHED, FileSystemDeletionState.LAUNCH_FAILED)
+                FileSystemDeletionState.LAUNCHED -> setOf(FileSystemDeletionState.ACCEPTED, FileSystemDeletionState.REJECTED,
+                    FileSystemDeletionState.LAUNCH_FAILED, FileSystemDeletionState.CALLER_LOST, FileSystemDeletionState.REMOVAL_OBSERVED)
+                FileSystemDeletionState.CALLER_LOST -> setOf(FileSystemDeletionState.ACCEPTED, FileSystemDeletionState.REJECTED,
+                    FileSystemDeletionState.REMOVAL_OBSERVED)
+                FileSystemDeletionState.REMOVAL_OBSERVED -> setOf(FileSystemDeletionState.ACCEPTED, FileSystemDeletionState.REJECTED)
+                FileSystemDeletionState.ACCEPTED, FileSystemDeletionState.REJECTED, FileSystemDeletionState.LAUNCH_FAILED -> emptySet()
+            }
+            require(ticket.state == previous.state || ticket.state in next)
+        }
+        if (ticket.state == FileSystemDeletionState.REMOVAL_OBSERVED) require(item.artifacts.sourceDeletionStarted && item.artifacts.originalDeleted)
+        if (item.phase == FileItemPhase.INDEX_RECONCILED) require(item.artifacts.originalDeleted &&
+            ticket.state in setOf(FileSystemDeletionState.ACCEPTED, FileSystemDeletionState.REJECTED, FileSystemDeletionState.REMOVAL_OBSERVED))
+        if (item.phase in setOf(FileItemPhase.CANCELLED, FileItemPhase.FAILED)) require(!item.artifacts.originalDeleted &&
+            (ticket.state in setOf(FileSystemDeletionState.PREPARED, FileSystemDeletionState.REJECTED, FileSystemDeletionState.LAUNCH_FAILED) ||
+                ticket.state == FileSystemDeletionState.ACCEPTED && ticket.mode == FileSystemDeletionMode.AUTHORIZE_RETRY))
+        if (previous == null || previous.state != FileSystemDeletionState.LAUNCHED && ticket.state == FileSystemDeletionState.LAUNCHED) {
+            if (pendingSystemDeletion(ticket) != null) throw FileOperationException(FileOperationIssue.RECOVERY_REQUIRED)
+        }
+    }
+
+    private fun requireSystemDeletionIdentity(item: FileOperationItem, ticket: FileSystemDeletionTicket) {
+        val record = requireRecord(item.operationId)
+        require(record.command.kind == FileOperationKind.DELETE_ORIGINAL && item.target.ownership == FileResourceOwnership.EXTERNAL_ORIGINAL &&
+            item.target.descriptor?.source?.spec?.kind == io.github.onlinemo.meloxwatch.data.local.LocalSourceKind.MEDIA_STORE && item.target.proof != null)
+        require(ticket.operationId == item.operationId && ticket.unitKey == item.target.unitKey &&
+            ticket.binding == fileSystemDeletionBinding(record, item))
+    }
+
+    override fun pendingSystemDeletion(excludingTicket: FileSystemDeletionTicket?): FileSystemDeletionTicket? = access {
+        prepared("""SELECT u.operationId,u.ordinal,u.target,u.phase,u.artifacts,u.issue,u.reconcileAfter,u.schemaVersion
+            FROM file_units u JOIN file_operations o ON o.operationId=u.operationId
+            WHERE o.commandKind='DELETE_ORIGINAL' AND u.phase IN ('APPLYING','EXTERNAL_APPLIED','NEEDS_RECOVERY','INDEX_RECONCILED')
+            ORDER BY u.operationId,u.ordinal""") { cursor ->
+            var pending: FileSystemDeletionTicket? = null
+            while (cursor.step()) {
+                val item = readItem(cursor)
+                val ticket = item.artifacts.systemDeletion ?: continue
+                requireSystemDeletionIdentity(item, ticket)
+                // 物理/索引完成不等于平台回执已消费；只保留尚无真实回执的原系统槽。
+                if (item.phase == FileItemPhase.INDEX_RECONCILED && ticket.state != FileSystemDeletionState.REMOVAL_OBSERVED) continue
+                if (pending != null && !pending.sameRequest(ticket)) throw FileOperationException(FileOperationIssue.RECOVERY_REQUIRED)
+                pending = ticket
+            }
+            pending?.takeUnless { excludingTicket != null && it.sameRequest(excludingTicket) }
+        }
+    }
+
+    private fun requireSystemDeletionRetry(old: FileOperationItem, item: FileOperationItem) {
+        val record = requireRecord(item.operationId)
+        require(record.command.kind == FileOperationKind.DELETE_ORIGINAL &&
+            record.phase in setOf(FileOperationPhase.FAILED, FileOperationPhase.PARTIAL, FileOperationPhase.NEEDS_RECOVERY) &&
+            old.phase in setOf(FileItemPhase.NEEDS_RECOVERY, FileItemPhase.CANCELLED) &&
+            old.artifacts.systemDeletion?.state == FileSystemDeletionState.ACCEPTED &&
+            !old.artifacts.originalDeleted && item.phase == FileItemPhase.REQUESTED &&
+            item.artifacts == FileOperationArtifacts() && item.issue == null)
     }
 
     override fun unit(operationId: String, unitKey: String): FileOperationItem? = access {
@@ -278,6 +359,45 @@ class SqliteFileOperationJournal private constructor(private val connection: SQL
             check(it.step())
             it.getLong(0) != 0L
         }
+    }
+
+    override fun hasUncoordinatedPlaybackWork(): Boolean = access {
+        prepared("SELECT operationId,ordinal,target,phase,artifacts,issue,reconcileAfter,schemaVersion FROM file_units " +
+            "WHERE phase IN ('STAGING','VALIDATED','APPLYING','EXTERNAL_APPLIED','COPY_VALIDATED','NEEDS_RECOVERY') ORDER BY operationId,ordinal") { cursor ->
+            var blocked = false
+            while (cursor.step()) {
+                if (!isolatedCallerLost(readItem(cursor))) { blocked = true; break }
+            }
+            blocked
+        }
+    }
+
+    override fun hasPendingPlaybackTarget(locationId: String?, uri: String): Boolean = access {
+        require(uri.isNotBlank() && uri.length <= 8192)
+        prepared("SELECT operationId,ordinal,target,phase,artifacts,issue,reconcileAfter,schemaVersion FROM file_units " +
+            "WHERE phase='NEEDS_RECOVERY' ORDER BY operationId,ordinal") { cursor ->
+            var blocked = false
+            while (cursor.step()) {
+                val item = readItem(cursor)
+                if (isolatedCallerLost(item)) {
+                    val original = checkNotNull(item.target.descriptor).location
+                    if (locationId != null && locationId == original.locationId || uri == original.uri) { blocked = true; break }
+                }
+            }
+            blocked
+        }
+    }
+
+    private fun isolatedCallerLost(item: FileOperationItem): Boolean {
+        val ticket = item.artifacts.systemDeletion ?: return false
+        if (item.phase != FileItemPhase.NEEDS_RECOVERY || ticket.state != FileSystemDeletionState.CALLER_LOST ||
+            item.target.ownership != FileResourceOwnership.EXTERNAL_ORIGINAL ||
+            item.target.descriptor?.source?.spec?.kind != io.github.onlinemo.meloxwatch.data.local.LocalSourceKind.MEDIA_STORE ||
+            item.target.proof == null || !item.artifacts.sourceDeletionStarted ||
+            item.artifacts != FileOperationArtifacts(sourceDeletionStarted = true, systemDeletion = ticket)) return false
+        val record = requireRecord(item.operationId)
+        return record.command.kind == FileOperationKind.DELETE_ORIGINAL && ticket.operationId == item.operationId &&
+            ticket.unitKey == item.target.unitKey && ticket.binding == fileSystemDeletionBinding(record, item)
     }
 
     override fun sourceDeletionPreview(operationId: String): FileOperationPreview = access {
@@ -574,9 +694,9 @@ class SqliteFileOperationJournal private constructor(private val connection: SQL
         FileItemPhase.COPY_INDEX_RECONCILED -> setOf(FileItemPhase.APPLYING, FileItemPhase.NEEDS_RECOVERY)
         FileItemPhase.INDEX_RECONCILED -> setOf(FileItemPhase.CANCELLED, FileItemPhase.NEEDS_RECOVERY)
         FileItemPhase.NEEDS_RECOVERY -> setOf(FileItemPhase.APPLYING, FileItemPhase.EXTERNAL_APPLIED, FileItemPhase.COPY_VALIDATED,
-            FileItemPhase.INDEX_RECONCILED, FileItemPhase.CANCELLED)
+            FileItemPhase.INDEX_RECONCILED, FileItemPhase.CANCELLED, FileItemPhase.REQUESTED)
         FileItemPhase.FAILED -> setOf(FileItemPhase.REQUESTED)
-        FileItemPhase.CANCELLED -> emptySet()
+        FileItemPhase.CANCELLED -> setOf(FileItemPhase.REQUESTED)
     }
 
     companion object {

@@ -71,6 +71,9 @@ import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
 import io.github.onlinemo.meloxwatch.data.library.LocalContentValidation
 import io.github.onlinemo.meloxwatch.data.library.RoomImportLedger
 import io.github.onlinemo.meloxwatch.data.library.RoomLocalLibraryRepository
+import io.github.onlinemo.meloxwatch.data.library.relink.LocalMissingLocationRelinker
+import io.github.onlinemo.meloxwatch.data.library.relink.LocalRelinkTargetVerifier
+import io.github.onlinemo.meloxwatch.data.library.relink.RoomLocalRelinkStore
 import io.github.onlinemo.meloxwatch.data.library.RoomFolderPlaylistController
 import io.github.onlinemo.meloxwatch.data.library.RoomFolderPlaylistMaintainer
 import io.github.onlinemo.meloxwatch.data.library.RoomKeywordPlaylistController
@@ -399,6 +402,11 @@ class MeloXApplication : Application() {
             lyricsContexts.isCurrent(context)
     }
     val localMetadata by lazy { LocalMetadataReader(this, localProviderIo) }
+    internal val missingLocationRelinker by lazy {
+        LocalMissingLocationRelinker(RoomLocalRelinkStore(database, library), roomQueues,
+            fileOperations, backupMutationBarrier, localProviderIo,
+            LocalRelinkTargetVerifier(localSources, localMetadata))
+    }
     private val cueScanReader by lazy {
         CueScanReader(fileOperations.cueMutations, CuePathMatcher(localSources),
             AndroidCueLocalDocuments(localSources))

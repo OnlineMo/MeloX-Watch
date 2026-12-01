@@ -121,9 +121,11 @@ class AppCopyDeletionAdapter(private val context: Context) : FileOperationPhysic
 internal class RoutingFileOperationAdapter(
     private val originals: FileOperationPhysicalAdapter,
     private val copies: FileOperationPhysicalAdapter,
+    private val mediaStore: FileOperationPhysicalAdapter? = null,
 ) : FileOperationPhysicalAdapter {
     private fun owner(target: FileOperationTarget) = when (target.ownership) {
-        FileResourceOwnership.EXTERNAL_ORIGINAL -> originals
+        FileResourceOwnership.EXTERNAL_ORIGINAL -> if (target.descriptor?.source?.spec?.kind == LocalSourceKind.MEDIA_STORE)
+            mediaStore ?: throw FileOperationException(FileOperationIssue.UNSUPPORTED_PROVIDER) else originals
         FileResourceOwnership.APP_COPY -> copies
         null -> throw FileOperationException(FileOperationIssue.INVALID_INPUT)
     }
@@ -131,6 +133,10 @@ internal class RoutingFileOperationAdapter(
     override fun readTagFields(target: FileOperationTarget, cancellation: CancellationSignal) = owner(target).readTagFields(target, cancellation)
     override fun apply(item: FileOperationItem, command: FileOperationCommand, sourceDeletionConfirmed: Boolean, cancellation: CancellationSignal,
         save: (FileOperationItem) -> Unit) = owner(item.target).apply(item, command, sourceDeletionConfirmed, cancellation, save)
+    override fun validateSystemDeletion(item: FileOperationItem, cancellation: CancellationSignal) =
+        owner(item.target).validateSystemDeletion(item, cancellation)
+    override fun resolveSystemDeletion(item: FileOperationItem, allowAuthorizationRetry: Boolean, cancellation: CancellationSignal,
+        save: (FileOperationItem) -> Unit) = owner(item.target).resolveSystemDeletion(item, allowAuthorizationRetry, cancellation, save)
     override fun recover(item: FileOperationItem, command: FileOperationCommand, cancellation: CancellationSignal,
         save: (FileOperationItem) -> Unit) = owner(item.target).recover(item, command, cancellation, save)
     override fun restoreRetainedOriginal(item: FileOperationItem, command: FileOperationCommand, cancellation: CancellationSignal,

@@ -1,5 +1,6 @@
 package io.github.onlinemo.meloxwatch.ui.watch
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.stopScroll
@@ -28,7 +29,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -46,6 +46,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -56,6 +63,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -64,6 +72,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
 import io.github.onlinemo.meloxwatch.model.ScreenShape
 import io.github.onlinemo.meloxwatch.ui.ProbePage
 import io.github.onlinemo.meloxwatch.ui.ProbePageRuntime
@@ -235,6 +245,8 @@ fun WatchNowPlayingPage(
     onRotaryPlayback: (RotaryScrollEvent) -> Boolean = { false },
     scrollRequest: String? = null,
     isScrollRequestCurrent: (String) -> Boolean = { false },
+    progressFraction: Double? = null,
+    physicalCircle: BackgroundRoundClip? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val listState = rememberLazyListState()
@@ -266,9 +278,9 @@ fun WatchNowPlayingPage(
     val topInset = drawingInsets.calculateTopPadding().value
     val round = protectsPhysicalRoundBounds(screenShape, configuration.isScreenRound)
     val displayTitle = compactPlaybackTitle(title, appearance.compactPlaybackTitle)
-    val titleStyle = MaterialTheme.typography.titleLarge.copy(color = colors.text,
+    val titleStyle = TextStyle(color = colors.text, fontSize = 16.sp, lineHeight = 20.sp,
         fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight, fontSynthesis = FontSynthesis.None)
-    val artistStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.secondary,
+    val artistStyle = TextStyle(color = colors.secondary, fontSize = 14.sp, lineHeight = 20.sp,
         fontFamily = fonts.translationFamily, fontWeight = fonts.translationWeight, fontSynthesis = FontSynthesis.None)
     val captionHorizontal = watchSpacing(4.dp)
     val captionVertical = watchSpacing(2.dp)
@@ -333,6 +345,8 @@ fun WatchNowPlayingPage(
                 item(key = "playback:hero") {
                     if (geometry != null) {
                         Box(Modifier.fillMaxWidth().height(maxHeight), contentAlignment = AbsoluteAlignment.TopLeft) {
+                            WatchPlaybackProgressTrace(progressFraction, round, geometry, physicalCircle,
+                                windowWidth, windowHeight, leftInset + margins.horizontalDp, topInset + margins.verticalDp)
                             WatchCircleButton(menuLabel, WatchGlyph.MENU, modifier = Modifier.absoluteOffset(
                                 geometry.menuLeft.dp, geometry.menuTop.dp), onClick = onMenu)
                             geometry.artwork?.let { cover ->
@@ -373,6 +387,74 @@ fun WatchNowPlayingPage(
                         .clip(RoundedCornerShape(watchSpacing(12.dp))).background(colors.surface)
                         .padding(horizontal = detailsHorizontal, vertical = detailsPadding),
                         verticalArrangement = Arrangement.spacedBy(gap), content = content)
+                }
+            }
+        }
+    }
+}
+
+/** Snapshot decoration only: the existing 48dp progress control owns every seek intent. */
+@Composable
+private fun WatchPlaybackProgressTrace(
+    value: Double?,
+    round: Boolean,
+    geometry: NowPlayingGeometry,
+    physicalCircle: BackgroundRoundClip?,
+    windowWidth: Float,
+    windowHeight: Float,
+    leftInset: Float,
+    topInset: Float,
+) {
+    val fraction = value?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: return
+    if (!round && geometry.artwork == null) return
+    val colors = LocalWatchThemeColors.current
+    var originInWindow by remember { mutableStateOf<Offset?>(null) }
+    Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }
+        .onGloballyPositioned { coordinates ->
+            val origin = coordinates.positionInWindow()
+            if (origin != originInWindow) originInWindow = origin
+        }) {
+        val stroke = 2.dp.toPx()
+        val outline = Stroke(stroke, cap = StrokeCap.Round)
+        if (round) {
+            // 真实圆心使用窗口坐标；IME与应用边距仅平移原点，不生成新的小圆。
+            val origin = originInWindow
+            val center = if (physicalCircle != null) {
+                if (origin == null) return@Canvas
+                Offset(physicalCircle.centerX - origin.x, physicalCircle.centerY - origin.y)
+            } else Offset((windowWidth / 2f - leftInset).dp.toPx(), (windowHeight / 2f - topInset).dp.toPx())
+            val radius = (physicalCircle?.radius ?: (minOf(windowWidth, windowHeight) / 2f).dp.toPx()) - 4.dp.toPx()
+            if (!radius.isFinite() || radius <= stroke || !center.x.isFinite() || !center.y.isFinite()) return@Canvas
+            val topLeft = Offset(center.x - radius, center.y - radius)
+            val bounds = Size(radius * 2f, radius * 2f)
+            drawArc(colors.background, -90f, 360f, false, topLeft, bounds, style = Stroke(stroke * 2f))
+            drawArc(colors.focus, -90f, 360f, false, topLeft, bounds, style = outline)
+            if (fraction > 0.0) drawArc(colors.text, -90f, (360.0 * fraction).toFloat(), false,
+                topLeft, bounds, style = outline)
+        } else {
+            val cover = geometry.artwork ?: return@Canvas
+            val edge = 4.dp.toPx()
+            val centerX = geometry.centerX.dp.toPx()
+            val half = cover.size.dp.toPx() / 2f + edge
+            val left = centerX - half
+            val right = centerX + half
+            val top = cover.top.dp.toPx() - edge
+            val bottom = top + half * 2f
+            val corner = minOf(10.dp.toPx(), half)
+            val path = Path().apply {
+                moveTo(centerX, top); lineTo(right - corner, top)
+                quadraticTo(right, top, right, top + corner); lineTo(right, bottom - corner)
+                quadraticTo(right, bottom, right - corner, bottom); lineTo(left + corner, bottom)
+                quadraticTo(left, top, left, bottom - corner); lineTo(left, top + corner)
+                quadraticTo(left, top, left + corner, top); lineTo(centerX, top); close()
+            }
+            drawPath(path, colors.background, style = Stroke(stroke * 2f))
+            drawPath(path, colors.focus, style = outline)
+            if (fraction > 0.0) {
+                val measure = PathMeasure().apply { setPath(path, true) }
+                val filled = Path()
+                if (measure.getSegment(0f, measure.length * fraction.toFloat(), filled, true)) {
+                    drawPath(filled, colors.text, style = outline)
                 }
             }
         }

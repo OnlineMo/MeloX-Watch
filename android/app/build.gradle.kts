@@ -158,7 +158,11 @@ val prepareCompanionInteropTestSources by tasks.registering(Sync::class) {
     into(companionInteropTestDirectory)
 }
 android.sourceSets.getByName("test").java.srcDir(companionInteropTestDirectory)
-tasks.matching { it.name.contains("UnitTest") && (it.name.startsWith("compile") || it.name.startsWith("ksp")) }
+// Lint models and analysis also consume these generated sources independently of compilation.
+tasks.matching {
+    it.name.contains("UnitTest") && (it.name.startsWith("compile") || it.name.startsWith("ksp") ||
+        it.name.endsWith("LintModel") || it.name.startsWith("lint"))
+}
     .configureEach { dependsOn(prepareCompanionInteropTestSources) }
 tasks.withType<Test>().configureEach {
     dependsOn(prepareRobolectricSdk)

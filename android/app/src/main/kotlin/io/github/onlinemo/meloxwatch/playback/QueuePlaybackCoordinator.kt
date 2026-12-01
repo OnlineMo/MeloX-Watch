@@ -128,6 +128,12 @@ class QueuePlaybackCoordinator(
     // One accepted explicit Play remains visible while its existing owner prepares paused.
     private data class PlayPreparation(val owner: Job, val intent: Long)
     private var playPreparation: PlayPreparation? = null
+    private class SessionPreparation(val owner: Job, val intent: Long, val backendGeneration: Long,
+        val window: QueueWindow) {
+        var playRequested = false
+        var projection: PlayPreparation? = null
+    }
+    private var sessionPreparation: SessionPreparation? = null
     private var playbackCycle = 0L
     private var handledNaturalCycle = -1L
     private var manualEndCycle = -1L
@@ -894,6 +900,23 @@ class QueuePlaybackCoordinator(
         backend.duration != C.TIME_UNSET && backend.duration > 0L &&
         backend.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
 
+    private fun ownsSessionPreparation(preparation: SessionPreparation): Boolean {
+        val saved = _state.value.snapshot ?: return false
+        val loaded = loadedWindow ?: return false
+        return sessionPreparation === preparation && acceptsSessionCommands() && _state.value.preparing &&
+            preparation.owner === currentOperation && preparation.owner.isActive && preparation.intent == intentRevision &&
+            preparation.backendGeneration == backendGeneration && saved.generationId == preparation.window.generationId &&
+            saved.queueRevision == preparation.window.queueRevision && saved.currentEntryId == preparation.window.current.queueEntryId &&
+            loaded.generationId == preparation.window.generationId && loaded.queueRevision == preparation.window.queueRevision &&
+            sameSource(loaded.current, preparation.window.current)
+    }
+
+    private fun requestedSessionPreparationPlay(preparation: SessionPreparation?, saved: QueueSnapshot,
+        window: QueueWindow): Boolean = preparation != null && preparation.playRequested && ownsSessionPreparation(preparation) &&
+        saved.generationId == preparation.window.generationId && saved.queueRevision == preparation.window.queueRevision &&
+        saved.currentEntryId == preparation.window.current.queueEntryId && window.generationId == preparation.window.generationId &&
+        window.queueRevision == preparation.window.queueRevision && sameSource(window.current, preparation.window.current)
+
     internal fun prepareFromSession() {
         assertMain()
         if (!acceptsSessionCommands() || _state.value.preparing) return
@@ -901,12 +924,50 @@ class QueuePlaybackCoordinator(
         if (backend.playbackState == Player.STATE_READY && backend.playerError == null) return
         launchCommand {
             action { token ->
-                val live = activeSnapshot()
-                val entryId = live.currentEntryId ?: return@action
-                val window = queueStore.window(live.generationId, entryId)
-                pauseForWindowChange()
-                if (window.current.trackKey.providerId != TrackKey.LOCAL_PROVIDER) restoreOnlineReference(live, window)
-                else applyWindow(live, window, live.positionMs, explicitPlay = false, token, newRound = false)
+                // MediaSession's IDLE Play calls Prepare first; capture its owner before Room can suspend.
+                val captured = loadedWindow?.takeIf { window ->
+                    val saved = _state.value.snapshot
+                    saved != null && saved.generationId == window.generationId && saved.queueRevision == window.queueRevision &&
+                        saved.currentEntryId == window.current.queueEntryId
+                }
+                val preparation = currentOperation?.let { owner -> captured?.let { SessionPreparation(owner, token, backendGeneration, it) } }
+                if (preparation != null) sessionPreparation = preparation
+                try {
+                    val live = activeSnapshot()
+                    val entryId = live.currentEntryId ?: return@action
+                    val window = queueStore.window(live.generationId, entryId)
+                    currentCoroutineContext().ensureActive()
+                    val play = requestedSessionPreparationPlay(preparation, live, window)
+                    if (preparation?.playRequested == true && !play) throw QueueStoreException(QueueStoreIssue.CONFLICT)
+                    fun atEnd(): Boolean = backend.playbackState == Player.STATE_ENDED ||
+                        (backend.duration != C.TIME_UNSET && backend.duration > 0L && backend.currentPosition >= backend.duration)
+                    val replay = play && atEnd()
+                    pauseForWindowChange()
+                    if (replay) {
+                        onUserIntentChanged()
+                        selectInternal(live.generationId, live.queueRevision, entryId, true, 0, token, manualTrackChange = true)
+                    } else {
+                        if (window.current.trackKey.providerId != TrackKey.LOCAL_PROVIDER) restoreOnlineReference(live, window)
+                        if (window.current.trackKey.providerId == TrackKey.LOCAL_PROVIDER || play)
+                            applyWindow(live, window, live.positionMs, explicitPlay = play, token, newRound = false)
+                    }
+                    // A later explicit Play can join this paused Prepare, never another action's work.
+                    if (!play && requestedSessionPreparationPlay(preparation, live, window)) {
+                        if (atEnd()) {
+                            onUserIntentChanged()
+                            selectInternal(live.generationId, live.queueRevision, entryId, true, 0, token, manualTrackChange = true)
+                        } else if (sessionPausedOnlineReference() != null || backend.playbackState != Player.STATE_READY) {
+                            applyWindow(live, window, live.positionMs, explicitPlay = true, token, newRound = false)
+                        } else {
+                            resumeIntent = true
+                            if (!resumeFinalizedRollingStream(token) && requestedSessionPreparationPlay(preparation, live, window)) authorizePlay()
+                            updateTicker()
+                        }
+                    }
+                } finally {
+                    if (preparation != null && sessionPreparation === preparation) sessionPreparation = null
+                    finishPlayPreparation(preparation?.projection)
+                }
             }
         }
     }
@@ -1042,7 +1103,16 @@ class QueuePlaybackCoordinator(
         // 显式播放按实际音源放行网络意图；可用适配器及账户权限仍由 SourcePlaybackResolver 核验。
         val provider = loadedWindow?.current?.trackKey?.providerId
         if (provider != null && provider != TrackKey.LOCAL_PROVIDER) sourceIntent = PlaybackSourceIntent.ONLINE_ALLOWED
-        if (_state.value.preparing) return
+        if (_state.value.preparing) {
+            val preparation = sessionPreparation
+            if (preparation != null && ownsSessionPreparation(preparation) && !preparation.playRequested) {
+                val projection = beginPlayPreparation(explicitPlay = true, preparation.intent) ?: return
+                preparation.projection = projection
+                preparation.playRequested = true
+                resetRecoveryBudget()
+            }
+            return
+        }
         val reference = sessionPausedOnlineReference()
         if (reference != null) {
             resetRecoveryBudget()

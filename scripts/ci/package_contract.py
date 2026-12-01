@@ -200,7 +200,7 @@ def historical_schema_paths(main_version):
     require(type(main_version) is int and 0 < main_version <= 2147483647,
             'Watch history requires one actual integer main schema version')
     versions = (HISTORICAL_SCHEMA_VERSIONS + ((7,) if main_version >= 8 else ()) +
-                ((8,) if main_version >= 9 else ()))
+                ((8,) if main_version >= 9 else ()) + ((9,) if main_version >= 10 else ()))
     return {SCHEMA_DIRECTORY + '/' + str(version) + '.json' for version in versions}
 
 

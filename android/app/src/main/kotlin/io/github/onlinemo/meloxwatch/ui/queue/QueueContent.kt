@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.onlinemo.meloxwatch.R
+import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
 import io.github.onlinemo.meloxwatch.model.LocalAccess
 import io.github.onlinemo.meloxwatch.model.QueueEntry
@@ -56,6 +58,8 @@ import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
 import io.github.onlinemo.meloxwatch.model.QueueSnapshot
 import io.github.onlinemo.meloxwatch.model.TrackKey
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
@@ -121,8 +125,8 @@ fun LazyListScope.queueContent(
                 )
                 QueueModesSummary(snapshot)
                 if (choosingEntry) QueueManagementPrompt(state, model, playbackCommandPending)
-                else QueueButton(stringResource(R.string.queue_controls),
-                    state.canSelect && !playbackCommandPending, model::beginQueueControls)
+                else WatchNavigationRow(stringResource(R.string.queue_controls), WatchGlyph.QUEUE,
+                    enabled = state.canSelect && !playbackCommandPending, onClick = model::beginQueueControls)
             }
         }
     }
@@ -357,12 +361,15 @@ private fun QueueEntryButton(
 ) {
     val colors = LocalWatchThemeColors.current
     val fonts = LocalWatchThemeFonts.current
+    // 强调色只保证控件3:1；曲名作为文字仍须满足4.5:1，否则保留正文色。
+    val titleColor = if (isCurrent && themeContrast(colors.accent.toArgb(), colors.background.toArgb()) >= 4.5)
+        colors.accent else colors.text
     val largeText = LocalDensity.current.fontScale >= 1.5f
-    val artworkSize = if (largeText) 32.dp else 36.dp
+    val artworkSize = if (largeText) 32.dp else 34.dp
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(watchSpacing(8.dp))
+    val shape = RoundedCornerShape(watchSpacing(14.dp))
     val currentLabel = when {
         isCurrent -> stringResource(R.string.queue_current_entry)
         isSavedCurrent -> stringResource(R.string.queue_saved_current_entry)
@@ -399,7 +406,7 @@ private fun QueueEntryButton(
                 BasicText(
                     entry.displayName?.takeIf { it.isNotBlank() } ?: stringResource(R.string.queue_unnamed_entry),
                     modifier = Modifier.fillMaxWidth(),
-                    style = TextStyle(color = if (enabled) colors.text else colors.disabled,
+                    style = TextStyle(color = if (!enabled) colors.disabled else if (pressed) colors.text else titleColor,
                         fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight, fontSynthesis = FontSynthesis.None,
                         fontSize = 16.sp, lineHeight = 22.sp),
                     maxLines = if (largeText) 3 else 2,

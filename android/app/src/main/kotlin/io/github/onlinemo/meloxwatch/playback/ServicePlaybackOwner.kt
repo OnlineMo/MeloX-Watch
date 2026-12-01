@@ -21,6 +21,9 @@ import io.github.onlinemo.meloxwatch.data.local.LocalProviderIo
 import io.github.onlinemo.meloxwatch.model.PlaybackBackendKind
 import io.github.onlinemo.meloxwatch.model.UserPreferences
 import io.github.onlinemo.meloxwatch.playback.route.AndroidMusicVolume
+import io.github.onlinemo.meloxwatch.playback.route.AndroidPlaybackOutputDevices
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputDevices
+import io.github.onlinemo.meloxwatch.playback.route.ServicePlaybackOutputSafety
 import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeResult
 import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeSetRequest
 import io.github.onlinemo.meloxwatch.playback.route.MusicVolumePort
@@ -74,6 +77,7 @@ internal class ServicePlaybackOwner(
     runtimeResources: RuntimePlaybackResources = RuntimePlaybackResources(),
     private val mayCreateBackend: () -> Boolean = { true },
     private val dspRuntime: DspRuntime = DspRuntime(),
+    outputDevices: PlaybackOutputDevices = AndroidPlaybackOutputDevices(context.applicationContext, Handler(Looper.getMainLooper())),
 ) {
     private class Backend(
         val kind: PlaybackBackendKind,
@@ -120,6 +124,8 @@ internal class ServicePlaybackOwner(
     private val mediaVolume = ServiceMediaVolume(musicVolumePort, ::readCurrentRoute)
     private var quarantined: Backend? = null
     private val pausedBackend = QuarantinedPlaybackBackend(releaseGuard)
+    private val outputSafety = ServicePlaybackOutputSafety(outputDevices, ::pauseForOutputSafety)
+    val outputSafetyState get() = outputSafety.state
     private var active: Backend? = createInitialBackend()
     private var coordinator: QueuePlaybackCoordinator? = null
     private var listening: ServiceListeningObserver? = null
@@ -143,6 +149,7 @@ internal class ServicePlaybackOwner(
         checkpoint = { coordinator?.requestCheckpoint() },
         resumeQueue = { coordinator?.playFromSession() },
         onFailure = ::report,
+        onNoisy = outputSafety::noisy,
     ) } catch (error: Exception) {
         val failed = active
         active = null
@@ -156,6 +163,7 @@ internal class ServicePlaybackOwner(
             _state.value = _state.value.copy(actualBackend = active?.kind, generation = 1L)
             active?.let(::bindObserver)
         } catch (error: Exception) {
+            preserveFailure(error, outputSafety::close)
             preserveFailure(error, focus::close)
             preserveFailure(error, ::unbindObserver)
             val failed = active
@@ -187,6 +195,7 @@ internal class ServicePlaybackOwner(
         val queues = checkNotNull(coordinator)
         return _state.value.copy(generation = queues.sessionBackendGeneration()).toSessionExtras().apply {
             putAll(currentRouteSessionState().toSessionExtras())
+            putAll(outputSafety.state.value.toSessionExtras())
         }
     }
 
@@ -229,7 +238,8 @@ internal class ServicePlaybackOwner(
     }
 
     fun requestPlay(): Boolean {
-        if (!hasUsableBackend || !preferencesInitialized) return false
+        checkMain()
+        if (!hasUsableBackend || !preferencesInitialized || !outputSafety.requestPlay()) return false
         val accepted = focus.requestPlay()
         if (accepted) _state.value = _state.value.copy(issue =
             if (active?.kind == currentPreferences.playbackBackend) null else PlaybackBackendIssue.SWITCH_FAILED)
@@ -237,14 +247,29 @@ internal class ServicePlaybackOwner(
         return accepted
     }
 
+    fun confirmOutput(token: String): Boolean {
+        checkMain()
+        if (!hasUsableBackend || !preferencesInitialized || coordinator?.state?.value?.preparing != false) return false
+        return outputSafety.confirmOutput(token)
+    }
+
+    private fun pauseForOutputSafety() {
+        if (closed) return
+        try { userPause() } finally { coordinator?.pauseForInterruption() }
+    }
+
     fun userPause() {
         checkMain()
+        outputSafety.userPause()
         active?.route?.setPlaybackActive(false)
         refreshRouteState()
         focus.userPause()
     }
 
-    fun userIntentChanged() = focus.cancelResumeIntent()
+    fun userIntentChanged() {
+        outputSafety.userIntentChanged()
+        focus.cancelResumeIntent()
+    }
 
     fun foregroundDenied() {
         userPause()
@@ -286,6 +311,7 @@ internal class ServicePlaybackOwner(
                 if (first == null) failure = error else if (first !== error) first.addSuppressed(error)
             }
         }
+        attempt(outputSafety::close)
         attempt { previous?.route?.close() }
         if (retained !== previous) attempt { retained?.route?.close() }
         refreshRouteState()
@@ -507,6 +533,7 @@ internal class ServicePlaybackOwner(
     }
 
     private fun bindObserver(backend: Backend) {
+        outputSafety.bindBackend(backend)
         if (backend.kind == PlaybackBackendKind.SYSTEM_MEDIA_PLAYER) dspRuntime.unavailable(DspRuntimeIssue.BACKEND_UNSUPPORTED)
         val generation = _state.value.generation
         val listener = object : Player.Listener {
@@ -549,6 +576,7 @@ internal class ServicePlaybackOwner(
     }
 
     private fun unbindObserver() {
+        outputSafety.bindBackend(null)
         speedObserver?.cancel()
         speedObserver = null
         val previous = active
@@ -587,6 +615,10 @@ internal class ServicePlaybackOwner(
     private fun refreshRouteState() {
         checkMain()
         _routeState.value = currentRouteSessionState()
+        val backend = active
+        val playing = hasUsableBackend && try { backend?.player?.isPlaying == true } catch (_: RuntimeException) { false }
+        outputSafety.actualRouteChanged(backend?.route?.cachedDeviceId(), playing,
+            observationFailed = hasUsableBackend && backend?.route?.safetyObservationFailed() == true)
     }
 
     private fun unavailableMediaVolume() = MediaVolumeResult(null, ServiceMediaVolumeIssue.UNAVAILABLE)
