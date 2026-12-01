@@ -1380,25 +1380,25 @@ private fun ProbeApp(
                             }
                             ProbePage.SETTINGS_PLAYER -> {
                                 settingsNavigation("settings:audio", R.string.watch_settings_audio, WatchGlyph.VOLUME,
-                                    ProbePage.SETTINGS_AUDIO, viewModel, visiblePage)
+                                    ProbePage.SETTINGS_AUDIO, viewModel, visiblePage, origin = page)
                                 settingsNavigation("settings:behavior", R.string.watch_settings_behavior, WatchGlyph.REPEAT,
-                                    ProbePage.SETTINGS_PLAYBACK, viewModel, visiblePage)
+                                    ProbePage.SETTINGS_PLAYBACK, viewModel, visiblePage, origin = page)
                                 settingsNavigation("settings:controls", R.string.watch_settings_controls, WatchGlyph.PLAY,
-                                    ProbePage.SETTINGS_CONTROLS, viewModel, visiblePage)
+                                    ProbePage.SETTINGS_CONTROLS, viewModel, visiblePage, origin = page)
                             }
                             ProbePage.SETTINGS_AUDIO -> {
                                 settingsNavigation("settings:volume", R.string.input_media_volume_title, WatchGlyph.VOLUME,
-                                    ProbePage.VOLUME, viewModel, visiblePage)
+                                    ProbePage.VOLUME, viewModel, visiblePage, origin = page)
                                 settingsNavigation("settings:dsp", R.string.dsp_title, WatchGlyph.SETTINGS,
-                                    ProbePage.DSP, viewModel, visiblePage)
+                                    ProbePage.DSP, viewModel, visiblePage, origin = page)
                                 item { PreferencesControls(preferencesViewModel, onCancel = back,
                                     initialSection = PreferencesSection.AUDIO, showSectionNavigation = false) }
                             }
                             ProbePage.SETTINGS_PLAYBACK -> {
                                 settingsNavigation("settings:queue", R.string.watch_menu_queue_modes, WatchGlyph.QUEUE,
-                                    ProbePage.QUEUE, viewModel, visiblePage)
+                                    ProbePage.QUEUE, viewModel, visiblePage, origin = page)
                                 settingsNavigation("settings:timer", R.string.sleep_timer_title, WatchGlyph.MOON,
-                                    ProbePage.SLEEP_TIMER, viewModel, visiblePage)
+                                    ProbePage.SLEEP_TIMER, viewModel, visiblePage, origin = page)
                                 item { PreferencesControls(preferencesViewModel, onCancel = back,
                                     initialSection = PreferencesSection.PLAYBACK, showSectionNavigation = false,
                                     onBluetoothLyrics = { if (viewModel.canUsePage(ProbePage.SETTINGS_PLAYBACK)) {
@@ -1411,11 +1411,11 @@ private fun ProbeApp(
                             }
                             ProbePage.SETTINGS_APPEARANCE -> {
                                 settingsNavigation("settings:appearance", R.string.appearance_title, WatchGlyph.ALBUM,
-                                    ProbePage.APPEARANCE, viewModel, visiblePage)
+                                    ProbePage.APPEARANCE, viewModel, visiblePage, origin = page)
                             }
                             ProbePage.SETTINGS_LYRICS -> {
                                 settingsNavigation("settings:lyrics", R.string.lyrics_settings, WatchGlyph.LYRICS,
-                                    ProbePage.LYRICS_OPTIONS, viewModel, visiblePage)
+                                    ProbePage.LYRICS_OPTIONS, viewModel, visiblePage, origin = page)
                             }
                             ProbePage.SETTINGS_LIBRARY -> {
                                 item { WatchNavigationRow(stringResource(R.string.library_sources), WatchGlyph.FOLDER,
@@ -1433,11 +1433,11 @@ private fun ProbeApp(
                                     }
                                 } }
                                 settingsNavigation("settings:exchange", R.string.watch_settings_exchange, WatchGlyph.QUEUE,
-                                    ProbePage.PLAYLISTS, viewModel, visiblePage)
+                                    ProbePage.PLAYLISTS, viewModel, visiblePage, origin = page)
                                 settingsNavigation("settings:transfer", R.string.transfer_title, WatchGlyph.TRANSFER,
-                                    ProbePage.TRANSFER, viewModel, visiblePage)
+                                    ProbePage.TRANSFER, viewModel, visiblePage, origin = page)
                                 settingsNavigation("settings:meting", R.string.online_meting, WatchGlyph.MUSIC,
-                                    ProbePage.METING, viewModel, visiblePage)
+                                    ProbePage.METING, viewModel, visiblePage, origin = page)
                                 item { PreferencesControls(preferencesViewModel, onCancel = back,
                                     initialSection = PreferencesSection.LIBRARY, showSectionNavigation = false) }
                                 sourcesSettingsContent(sources, sourcesViewModel)
@@ -1451,9 +1451,9 @@ private fun ProbeApp(
                             ProbePage.SETTINGS_DATA -> {
                                 item { StorageControls() }
                                 settingsNavigation("settings:backup", R.string.backup_ui_title, WatchGlyph.BACKUP,
-                                    ProbePage.BACKUP, viewModel, visiblePage)
+                                    ProbePage.BACKUP, viewModel, visiblePage, origin = page)
                                 settingsNavigation("settings:about", R.string.help_title, WatchGlyph.INFO,
-                                    ProbePage.HELP, viewModel, visiblePage)
+                                    ProbePage.HELP, viewModel, visiblePage, origin = page)
                             }
                             ProbePage.DSP -> item(key = "dsp:settings") {
                                 WatchDspSettings(dsp, dspActual, dspViewModel, visiblePage, fontText = dspFontText,
@@ -1681,9 +1681,9 @@ private fun LazyListScope.homeSection(key: String, title: Int) {
 }
 
 private fun LazyListScope.settingsNavigation(key: String, title: Int, glyph: WatchGlyph, destination: ProbePage,
-    model: ProbeViewModel, visible: Boolean) {
+    model: ProbeViewModel, visible: Boolean, origin: ProbePage) {
+    // 来源由父组合已有的页面订阅确定；迟到点击仍校验该来源，不能借新页面导航。
     item(key = key) {
-        val origin = model.uiState.value.page
         WatchNavigationRow(stringResource(title), glyph, enabled = visible) {
             if (model.canUsePage(origin)) model.showPage(destination)
         }
@@ -1693,17 +1693,17 @@ private fun LazyListScope.settingsNavigation(key: String, title: Int, glyph: Wat
 private fun LazyListScope.settingsRootContent(model: ProbeViewModel, visible: Boolean, visibleNow: () -> Boolean) {
     val enabled = visible && visibleNow()
     settingsNavigation("settings:group:player", R.string.watch_settings_player, WatchGlyph.PLAY,
-        ProbePage.SETTINGS_PLAYER, model, enabled)
+        ProbePage.SETTINGS_PLAYER, model, enabled, origin = ProbePage.SETTINGS)
     settingsNavigation("settings:group:appearance", R.string.watch_settings_appearance, WatchGlyph.ALBUM,
-        ProbePage.SETTINGS_APPEARANCE, model, enabled)
+        ProbePage.SETTINGS_APPEARANCE, model, enabled, origin = ProbePage.SETTINGS)
     settingsNavigation("settings:group:lyrics", R.string.watch_settings_lyrics, WatchGlyph.LYRICS,
-        ProbePage.SETTINGS_LYRICS, model, enabled)
+        ProbePage.SETTINGS_LYRICS, model, enabled, origin = ProbePage.SETTINGS)
     settingsNavigation("settings:group:library", R.string.watch_settings_library, WatchGlyph.LIBRARY,
-        ProbePage.SETTINGS_LIBRARY, model, enabled)
+        ProbePage.SETTINGS_LIBRARY, model, enabled, origin = ProbePage.SETTINGS)
     settingsNavigation("settings:group:watch", R.string.watch_settings_watch, WatchGlyph.INFO,
-        ProbePage.SETTINGS_WATCH, model, enabled)
+        ProbePage.SETTINGS_WATCH, model, enabled, origin = ProbePage.SETTINGS)
     settingsNavigation("settings:group:data", R.string.watch_settings_data, WatchGlyph.BACKUP,
-        ProbePage.SETTINGS_DATA, model, enabled)
+        ProbePage.SETTINGS_DATA, model, enabled, origin = ProbePage.SETTINGS)
 }
 
 private fun LazyListScope.deviceChecksContent(state: ProbeUiState, model: ProbeViewModel,

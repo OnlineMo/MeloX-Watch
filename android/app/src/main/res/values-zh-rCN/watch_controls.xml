@@ -16,7 +16,6 @@
     <string name="watch_playback_empty">从曲库或来源选择音乐。播放控制需要当前曲目。</string>
     <string name="watch_seek_unavailable">当前会话无法跳转进度，仍可调整媒体音量、查看队列和设置。</string>
     <string name="watch_settings_general">基础、播放与控制</string>
-    <string name="watch_menu_playback_actions">播放操作与本地收藏</string>
     <string name="watch_menu_favorite_scope">本地收藏使用当前曲库曲目；账号喜欢在在线音乐中查看。</string>
     <string name="watch_menu_queue_modes">队列与播放模式</string>
 </resources>
