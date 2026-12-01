@@ -112,6 +112,9 @@ sealed interface PlaylistMutation {
     data class SynchronizeFolder(val synchronization: PlaylistFolderSynchronization) : PlaylistMutation
     data class RebindFolder(val synchronization: PlaylistFolderSynchronization, val confirmed: Boolean) : PlaylistMutation
     data class ReplaceReference(val memberId: String, val reference: PlaylistReference, val confirmed: Boolean) : PlaylistMutation
+    /** 旧引用仅从原操作持久前像恢复；调用方只提交已核对的成员、顺序和替换后像。 */
+    data class UndoReference(val originalOperationId: String, val memberId: String, val ordinal: Long,
+        val expectedAfter: PlaylistReference, val confirmed: Boolean) : PlaylistMutation
 }
 
 data class PlaylistMutationRequest(
@@ -137,6 +140,11 @@ data class PlaylistMutationRequest(
                 requirePlaylistIdentifier(mutation.memberId)
                 require(mutation.reference.trackKey != null)
             }
+            is PlaylistMutation.UndoReference -> {
+                requirePlaylistIdentifier(mutation.originalOperationId)
+                requirePlaylistIdentifier(mutation.memberId)
+                require(mutation.ordinal >= 0L)
+            }
             else -> Unit
         }
     }
@@ -144,7 +152,7 @@ data class PlaylistMutationRequest(
 
 enum class PlaylistOperationResult {
     CREATED, RENAMED, DELETED, ADDED, REMOVED, MOVED, FAVORITE_SET, UNCHANGED,
-    SYNCHRONIZED, REBOUND, REFERENCE_REPLACED,
+    SYNCHRONIZED, REBOUND, REFERENCE_REPLACED, REFERENCE_RESTORED,
 }
 
 /** receipt保留原操作结果，snapshot反映当前列表；重放不会恢复被删除/后来编辑的列表。 */

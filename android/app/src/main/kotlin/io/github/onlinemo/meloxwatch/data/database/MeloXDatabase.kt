@@ -74,6 +74,8 @@ import io.github.onlinemo.meloxwatch.data.playlists.PlaylistMemberEntity
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistMetaEntity
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistMigrations
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReceiptEntity
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceUndoEntity
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceUndoMigrations
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistViewEntity
 import io.github.onlinemo.meloxwatch.data.playlistsexchange.PlaylistExchangeDao
 import io.github.onlinemo.meloxwatch.data.playlistsexchange.PlaylistExchangeMigrations
@@ -105,7 +107,7 @@ import io.github.onlinemo.meloxwatch.data.themes.TransferredThemeMigrations
         ListeningMetaEntity::class, ListeningRoundEntity::class, ListeningSegmentEntity::class,
         ListeningHistoryEntity::class, ListeningTrackEntity::class, ListeningDayEntity::class,
         PlaylistMetaEntity::class, PlaylistHeadEntity::class, PlaylistGenerationEntity::class,
-        PlaylistMemberEntity::class, PlaylistViewEntity::class, PlaylistReceiptEntity::class,
+        PlaylistMemberEntity::class, PlaylistViewEntity::class, PlaylistReceiptEntity::class, PlaylistReferenceUndoEntity::class,
         PlaylistExchangePreviewEntity::class, PlaylistExchangeRowEntity::class, PlaylistExportReceiptEntity::class,
         LyricsTrackPreferencesEntity::class, LocalMetadataAssociationEntity::class, LibraryTransferredImportEntity::class,
         DisplayGroupEntity::class, DisplayNameEntity::class, DisplayAlbumLinkEntity::class,
@@ -114,7 +116,7 @@ import io.github.onlinemo.meloxwatch.data.themes.TransferredThemeMigrations
         TransferredThemeCandidateEntity::class, CueDocumentEntity::class, CueGroupVersionEntity::class,
         CueNativeSegmentEntity::class, CueAliasEntity::class, CueAliasVersionEntity::class, CueAliasSegmentEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class MeloXDatabase : RoomDatabase() {
@@ -213,12 +215,17 @@ abstract class MeloXDatabase : RoomDatabase() {
             override fun migrate(connection: SQLiteConnection) { LocalRelinkMigrations.applyV9ToV10(connection) }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) { PlaylistReferenceUndoMigrations.applyV10ToV11(db) }
+            override fun migrate(connection: SQLiteConnection) { PlaylistReferenceUndoMigrations.applyV10ToV11(connection) }
+        }
+
         fun open(context: Context, backupBarrier: BackupMutationBarrier? = null): MeloXDatabase = Room.databaseBuilder(
             context.applicationContext,
             MeloXDatabase::class.java,
             FILE_NAME,
         ).setDriver(BundledSQLiteDriver()).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-            MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+            MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
             .build().also { it.backupMutationBarrier = backupBarrier }
     }
 }

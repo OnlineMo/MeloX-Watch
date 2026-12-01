@@ -302,10 +302,10 @@ class RoomMigrationOneToTwoTest {
             requireNotNull(path)
         }
         assertEquals(file.canonicalPath, File(mainPath).canonicalPath)
-        assertEquals(10L, scalarLong("PRAGMA user_version"))
+        assertEquals(11L, scalarLong("PRAGMA user_version"))
         assertEquals(
             VERSION_THREE_TABLES + setOf("lyrics_track_preferences", "transferred_import_operations") +
-                VERSION_SIX_NEW_TABLES + VERSION_EIGHT_CUE_TABLES + VERSION_NINE_METADATA_TABLES + VERSION_TEN_RELINK_TABLES,
+                VERSION_SIX_NEW_TABLES + VERSION_EIGHT_CUE_TABLES + VERSION_NINE_METADATA_TABLES + VERSION_TEN_RELINK_TABLES + setOf("playlist_reference_undo"),
             query(TABLES_QUERY, block = ::applicationTables),
         )
         val identity = query(IDENTITY_QUERY) { rows ->
@@ -319,7 +319,7 @@ class RoomMigrationOneToTwoTest {
         }
         assertEquals(0L, scalarLong("SELECT COUNT(*) FROM lyrics_track_preferences"))
         assertEquals(0L, scalarLong("SELECT COUNT(*) FROM transferred_import_operations"))
-        for (table in VERSION_SIX_NEW_TABLES + VERSION_EIGHT_CUE_TABLES + VERSION_NINE_METADATA_TABLES + VERSION_TEN_RELINK_TABLES) {
+        for (table in VERSION_SIX_NEW_TABLES + VERSION_EIGHT_CUE_TABLES + VERSION_NINE_METADATA_TABLES + VERSION_TEN_RELINK_TABLES + setOf("playlist_reference_undo")) {
             assertEquals(0L, scalarLong("SELECT COUNT(*) FROM `$table`"))
         }
         query("PRAGMA foreign_key_check", block = ::assertNoForeignKeyViolations)

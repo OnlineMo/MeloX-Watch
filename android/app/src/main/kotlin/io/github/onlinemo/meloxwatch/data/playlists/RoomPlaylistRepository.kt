@@ -306,7 +306,7 @@ class RoomPlaylistRepository(
             throw PlaylistException(PlaylistIssue.INVALID_INPUT)
         }
         if (model.kind == PlaylistKind.FOLDER && (edit is PlaylistMutation.Add || edit is PlaylistMutation.Remove ||
-                edit is PlaylistMutation.ReplaceReference)) {
+                edit is PlaylistMutation.ReplaceReference || edit is PlaylistMutation.UndoReference)) {
             throw PlaylistException(PlaylistIssue.AUTOMATIC_MEMBERS)
         }
         return when (edit) {
@@ -360,7 +360,18 @@ class RoomPlaylistRepository(
                 }
                 PlaylistMutationPlan(old, old.name, old.nameKey, PlaylistOperationResult.REFERENCE_REPLACED,
                     replacementMemberId = member.memberId, replacementReference = edit.reference,
-                    unchanged = member.model().reference == edit.reference)
+                    referenceBefore = member.model(), unchanged = member.model().reference == edit.reference)
+            }
+            is PlaylistMutation.UndoReference -> {
+                require(edit.confirmed && model.kind == PlaylistKind.ORDINARY)
+                val original = requireReferenceUndo(request.playlistId, edit)
+                val member = requireUndoMember(old, original)
+                val before = original.before.reference()
+                val duplicate = dao.memberByReference(old.dataGenerationId, before.identityKey())
+                if (duplicate != null && duplicate.memberId != member.memberId) throw PlaylistException(PlaylistIssue.DUPLICATE_REFERENCE)
+                PlaylistMutationPlan(old, old.name, old.nameKey, PlaylistOperationResult.REFERENCE_RESTORED,
+                    replacementMemberId = member.memberId, replacementReference = before,
+                    referenceBefore = member.model(), undoReference = original)
             }
             is PlaylistMutation.Create, is PlaylistMutation.CreateFolder -> error("Creation was handled before the existing-list branch")
         }
@@ -617,6 +628,7 @@ class RoomPlaylistRepository(
                 replay(request, fingerprint, participant)?.let { return@withPreservedTransaction it }
                 verifyExpectedHead(request, plan.old)
                 verifyTransactionFences(request)
+                verifyReferenceMutation(request, plan)
                 if (dao.generation(staged.generationId) != staged.copy(state = "SEALED", memberCount = counts.count)) {
                     throw PlaylistException(PlaylistIssue.RECOVERY_REQUIRED)
                 }
@@ -654,6 +666,7 @@ class RoomPlaylistRepository(
                 val receipt = PlaylistReceiptEntity(request.operationId, request.playlistId, fingerprint, staged.revision,
                     plan.result.name, counts.added, counts.removed, counts.duplicates, sameName)
                 dao.insertReceipt(receipt)
+                recordReferenceMutation(request, plan, staged.revision)
                 receipt.model(currentSnapshot(request.playlistId), wasReplay = false).also {
                     participant?.recordCommit(it)
                 }
@@ -766,6 +779,56 @@ class RoomPlaylistRepository(
         is PlaylistMutation.SynchronizeFolder -> PlaylistOperationResult.SYNCHRONIZED
         is PlaylistMutation.ReplaceReference -> PlaylistOperationResult.REFERENCE_REPLACED
         else -> PlaylistOperationResult.UNCHANGED
+    }
+
+    private suspend fun requireReferenceUndo(playlistId: String, edit: PlaylistMutation.UndoReference): PlaylistReferenceUndoEntity {
+        val original = dao.referenceUndo(edit.originalOperationId) ?: throw PlaylistException(PlaylistIssue.NOT_FOUND)
+        dao.validateReferenceUndo(original)
+        if (original.playlistId != playlistId || original.memberId != edit.memberId || original.ordinal != edit.ordinal ||
+            original.after.reference() != edit.expectedAfter) throw PlaylistException(PlaylistIssue.INVALID_INPUT)
+        if (original.undoOperationId != null) throw PlaylistException(PlaylistIssue.CONFLICT)
+        return original
+    }
+
+    private suspend fun requireUndoMember(old: PlaylistGenerationEntity, original: PlaylistReferenceUndoEntity): PlaylistMemberEntity {
+        val member = dao.member(old.dataGenerationId, original.memberId) ?: throw PlaylistException(PlaylistIssue.CONFLICT)
+        if (member.ordinal != original.ordinal || member.model().reference != original.after.reference()) {
+            throw PlaylistException(PlaylistIssue.CONFLICT)
+        }
+        return member
+    }
+
+    /** 前像和逆向CAS在实际writer内重核，不能借staging期间的旧读取覆盖后来编辑。 */
+    private suspend fun verifyReferenceMutation(request: PlaylistMutationRequest, plan: PlaylistMutationPlan) {
+        val before = plan.referenceBefore ?: return
+        val old = checkNotNull(plan.old)
+        val current = dao.member(old.dataGenerationId, before.memberId)?.model()
+        if (current != before) throw PlaylistException(PlaylistIssue.CONFLICT)
+        val edit = request.mutation as? PlaylistMutation.UndoReference ?: return
+        val original = requireReferenceUndo(request.playlistId, edit)
+        if (original != plan.undoReference) throw PlaylistException(PlaylistIssue.CONFLICT)
+        requireUndoMember(old, original)
+        val duplicate = dao.memberByReference(old.dataGenerationId, original.before.referenceKey)
+        if (duplicate != null && duplicate.memberId != before.memberId) throw PlaylistException(PlaylistIssue.DUPLICATE_REFERENCE)
+    }
+
+    /** receipt、成员head和前像/UNDONE同时提交；取消后的显式重试只读原receipt。 */
+    private suspend fun recordReferenceMutation(request: PlaylistMutationRequest, plan: PlaylistMutationPlan, revision: Long) {
+        when (request.mutation) {
+            is PlaylistMutation.ReplaceReference -> {
+                val before = checkNotNull(plan.referenceBefore)
+                dao.insertReferenceUndo(PlaylistReferenceUndoEntity(request.operationId, request.playlistId,
+                    before.memberId, before.ordinal, revision, before.reference.undoImage(),
+                    checkNotNull(plan.replacementReference).undoImage()))
+            }
+            is PlaylistMutation.UndoReference -> {
+                val original = checkNotNull(plan.undoReference)
+                if (dao.markReferenceUndone(original.operationId, request.playlistId, request.operationId, revision) != 1) {
+                    throw PlaylistException(PlaylistIssue.CONFLICT)
+                }
+            }
+            else -> Unit
+        }
     }
 
     private suspend fun currentSnapshot(id: String): PlaylistSnapshot? {

@@ -10,7 +10,7 @@ import io.github.onlinemo.meloxwatch.data.imports.ImportLimits
 object BackupLimits {
     const val FORMAT_VERSION = 1
     const val LOGICAL_VERSION = 1
-    const val DATABASE_VERSION = 10
+    const val DATABASE_VERSION = 11
     const val LOGICAL_ARCHIVE_BYTES = 100L * 1024 * 1024
     const val EXPANDED_LOGICAL_BYTES = 200L * 1024 * 1024
     const val CHUNK_BYTES = 2 * 1024 * 1024

@@ -16,6 +16,8 @@ internal data class PlaylistMutationPlan(
     val replaceMembers: Boolean = false,
     val replacementMemberId: String? = null,
     val replacementReference: PlaylistReference? = null,
+    val referenceBefore: PlaylistMember? = null,
+    val undoReference: PlaylistReferenceUndoEntity? = null,
     val shareData: Boolean = false,
     val unchanged: Boolean = false,
 ) {
@@ -131,6 +133,14 @@ internal fun PlaylistMutationRequest.fingerprint(): String {
             fields.add(edit.memberId)
             fields.add(edit.confirmed.toString())
             reference(edit.reference)
+        }
+        is PlaylistMutation.UndoReference -> {
+            fields.add("undo-reference-v1")
+            fields.add(edit.originalOperationId)
+            fields.add(edit.memberId)
+            fields.add(edit.ordinal.toString())
+            fields.add(edit.confirmed.toString())
+            reference(edit.expectedAfter)
         }
     }
     // 没有新增围栏时保持已保存v1 receipt的字节语义；新增版本明确进入操作指纹。

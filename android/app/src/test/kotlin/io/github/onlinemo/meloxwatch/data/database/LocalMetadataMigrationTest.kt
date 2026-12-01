@@ -131,7 +131,7 @@ class LocalMetadataMigrationTest {
 
     private fun open(file: File, last: Migration = MeloXDatabase.MIGRATION_8_9): MeloXDatabase = Room.databaseBuilder(
         context, MeloXDatabase::class.java, file.absolutePath,
-    ).setDriver(BundledSQLiteDriver()).addMigrations(last, MeloXDatabase.MIGRATION_9_10).build()
+    ).setDriver(BundledSQLiteDriver()).addMigrations(last, MeloXDatabase.MIGRATION_9_10, MeloXDatabase.MIGRATION_10_11).build()
 
     private fun supportOpen(file: File, fail: Boolean = false,
         onMigrated: (SupportSQLiteDatabase) -> Unit = {}): SupportSQLiteOpenHelper =
@@ -148,13 +148,13 @@ class LocalMetadataMigrationTest {
 
     private suspend fun assertCurrent(current: MeloXDatabase, before: Before) = current.withTestWriterSql {
         schema.assertRowsPreserved(before.rows, this)
-        assertEquals(10L, scalarLong("PRAGMA user_version"))
+        assertEquals(11L, scalarLong("PRAGMA user_version"))
         assertEquals(0L, scalarLong("SELECT COUNT(*) FROM local_metadata_associations"))
         assertEquals("ok", scalarText("PRAGMA integrity_check"))
         query("PRAGMA foreign_key_check") { assertFalse(it.step()) }
         assertTrue(scalarText(IDENTITY) != OLD_IDENTITY)
         assertEquals(before.catalog, query(CATALOG) { rows -> buildList { while (rows.step()) add(rows.getText(0)) } })
-        assertEquals(schema.tableNames.size.toLong() + 4L, scalarLong("SELECT COUNT(*) FROM sqlite_master WHERE type='table' " +
+        assertEquals(schema.tableNames.size.toLong() + 5L, scalarLong("SELECT COUNT(*) FROM sqlite_master WHERE type='table' " +
             "AND name NOT LIKE 'sqlite_%' AND name NOT IN ('room_master_table','android_metadata')"))
     }
 
@@ -174,6 +174,6 @@ class LocalMetadataMigrationTest {
             "AND tbl_name='local_metadata_associations' AND name IN " +
             "('index_local_metadata_associations_trackId','index_local_metadata_associations_assetId_purpose')"
         const val CATALOG = "SELECT sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' " +
-            "AND name NOT IN ('room_master_table','android_metadata') AND tbl_name NOT IN ('local_metadata_associations', 'local_relink_operations', 'local_relink_locations_before', 'local_relink_queue_before') ORDER BY type,name"
+            "AND name NOT IN ('room_master_table','android_metadata') AND tbl_name NOT IN ('local_metadata_associations', 'local_relink_operations', 'local_relink_locations_before', 'local_relink_queue_before', 'playlist_reference_undo') ORDER BY type,name"
     }
 }

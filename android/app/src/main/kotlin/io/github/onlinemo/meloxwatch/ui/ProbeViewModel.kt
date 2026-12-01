@@ -1004,10 +1004,12 @@ class ProbeViewModel(
         onResult: ((SessionResult) -> Unit)? = null, request: suspend () -> Pair<SessionCommand, Bundle>) {
         val active = controller
         if (active == null || !isForeground) {
+            publishUiState { state -> state.copy(queueIssue = QueuePlaybackIssue.SOURCE_UNAVAILABLE) }
             onFailure("SOURCE_UNAVAILABLE")
             return
         }
         if (playbackCommandJob != null) {
+            publishUiState { state -> state.copy(queueIssue = QueuePlaybackIssue.BUSY) }
             onFailure("BUSY")
             return
         }
