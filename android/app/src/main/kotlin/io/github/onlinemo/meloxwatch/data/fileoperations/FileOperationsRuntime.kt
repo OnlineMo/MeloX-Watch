@@ -1,6 +1,8 @@
 package io.github.onlinemo.meloxwatch.data.fileoperations
 
 import android.content.Context
+import android.os.CancellationSignal
+import android.os.SystemClock
 import io.github.onlinemo.meloxwatch.data.cue.CueScanStore
 import io.github.onlinemo.meloxwatch.data.library.LibraryException
 import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
@@ -8,6 +10,7 @@ import io.github.onlinemo.meloxwatch.data.library.LibraryMutationStore
 import io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor
 import io.github.onlinemo.meloxwatch.data.library.RoomLocalLibraryRepository
 import io.github.onlinemo.meloxwatch.data.local.LocalProviderIo
+import io.github.onlinemo.meloxwatch.data.local.SourceReadException
 import io.github.onlinemo.meloxwatch.data.queue.RoomQueueStore
 import io.github.onlinemo.meloxwatch.data.storage.FileStoragePhysical
 import io.github.onlinemo.meloxwatch.data.storage.StorageCategory
@@ -20,7 +23,9 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.attribute.BasicFileAttributes
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -29,11 +34,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 
 sealed interface FileOperationsState {
     data object Loading : FileOperationsState
@@ -56,6 +64,8 @@ class FileOperationsRuntime(
     private data class Components(val journal: FileOperationJournal, val guard: FileOperationMutationGuard,
         val library: RoomFileOperationLibrary, val repository: FileOperationsRepository, val selections: FileSelectionDraftOwner)
     private val opening = Mutex()
+    private val openingAdmission = Any()
+    private var activeOpening: CompletableDeferred<Result<Components>>? = null
     @Volatile private var components: Components? = null
     private val mutableState = MutableStateFlow<FileOperationsState>(FileOperationsState.Loading)
     val state = mutableState.asStateFlow()
@@ -239,7 +249,10 @@ class FileOperationsRuntime(
         initialized().library.retainedRead(trackKey, locationId, revision)
 
     suspend fun assertPlaybackReadable() {
-        try { initialize() }
+        try {
+            initialized(awaitOpening = true)
+            refreshState()
+        }
         catch (failure: FileOperationException) {
             val known = mutableState.value
             if (known is FileOperationsState.Unavailable && known.priorJournalAbsent) return
@@ -259,18 +272,34 @@ class FileOperationsRuntime(
         }
     }
 
-    private suspend fun initialized(initializeLibrary: Boolean = true): Components {
+    private suspend fun initialized(initializeLibrary: Boolean = true, awaitOpening: Boolean = false): Components {
         if (closed) throw FileOperationException(FileOperationIssue.STORAGE_UNAVAILABLE)
         components?.let { return it }
-        if (!opening.tryLock()) throw FileOperationException(FileOperationIssue.BUSY)
+        val proposed = CompletableDeferred<Result<Components>>()
+        val receipt = synchronized(openingAdmission) {
+            if (opening.tryLock()) proposed.also { activeOpening = it } else activeOpening
+        }
+        if (receipt !== proposed) {
+            if (!awaitOpening || receipt == null) throw FileOperationException(FileOperationIssue.BUSY)
+            // Only playback reads join an existing opening. LP-11's backup-actions -> file guard
+            // entry and ordinary mutations retain immediate rejection to preserve their lock order.
+            val joined = withTimeoutOrNull(JOURNAL_ADMISSION_WAIT_MS) { receipt.await() }
+                ?: throw FileOperationException(FileOperationIssue.BUSY)
+            val ready = joined.getOrThrow()
+            if (closed) throw FileOperationException(FileOperationIssue.STORAGE_UNAVAILABLE)
+            return ready
+        }
+        var openingOutcome: Result<Components>? = null
         var priorAbsent = false
+        val admissionContext = currentCoroutineContext()
         try {
-            components?.let { return it }
+            if (closed) throw FileOperationException(FileOperationIssue.STORAGE_UNAVAILABLE)
+            components?.let { return it.also { ready -> openingOutcome = Result.success(ready) } }
             return withContext(NonCancellable) {
                 // Pending LP-11 recovery must close/checkpoint playback before its exclusive ticket.
                 // These hooks open the existing file journal/guard without an early main writer.
                 if (initializeLibrary) library.initialize()
-                val journal = io.read(abandoned = FileOperationJournal::close) {
+                val journal = journalRead(admissionContext = admissionContext, abandoned = FileOperationJournal::close) {
                     val file = File(context.noBackupFilesDir, SqliteFileOperationJournal.FILE_NAME)
                     priorAbsent = try {
                         Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
@@ -293,39 +322,94 @@ class FileOperationsRuntime(
                         progressObserver = progressScope.launch { repository.progress.collect { value -> mutableProgress.value = value } }
                     }
                 } catch (failure: Throwable) {
-                    io.read { journal.close() }
+                    try { journalRead { journal.close() } }
+                    catch (closing: Throwable) { if (closing !== failure) failure.addSuppressed(closing) }
                     throw failure
                 }
-            }
-        } catch (failure: CancellationException) { throw failure }
+            }.also { openingOutcome = Result.success(it) }
+        } catch (failure: CancellationException) { openingOutcome = Result.failure(failure); throw failure }
         catch (failure: Exception) {
-            val issue = (failure as? FileOperationException)?.issue ?: FileOperationIssue.RECOVERY_REQUIRED
+            val issue = (failure as? FileOperationException)?.issue ?: if (failure is SourceReadException && io.isAdmissionBusy(failure))
+                FileOperationIssue.BUSY else FileOperationIssue.RECOVERY_REQUIRED
+            val rejected = FileOperationException(issue, failure)
+            openingOutcome = Result.failure(rejected)
             mutableState.value = FileOperationsState.Unavailable(issue, priorAbsent)
-            host.updateRecoveryBlock(!priorAbsent || PlaybackEngineReleaseGuard.process.hasUnconfirmedRelease())
-            throw FileOperationException(issue, failure)
-        } finally { opening.unlock() }
+            try { withContext(NonCancellable) {
+                host.updateRecoveryBlock(!priorAbsent || PlaybackEngineReleaseGuard.process.hasUnconfirmedRelease())
+            } } catch (reporting: Throwable) { if (reporting !== rejected) rejected.addSuppressed(reporting) }
+            throw rejected
+        } catch (failure: Throwable) { openingOutcome = Result.failure(failure); throw failure }
+        finally {
+            // Retire the active field before resuming bound waiters; later retries own a new receipt.
+            synchronized(openingAdmission) {
+                if (activeOpening === proposed) activeOpening = null
+                opening.unlock()
+            }
+            proposed.complete(checkNotNull(openingOutcome))
+        }
     }
 
-    private suspend fun refreshState() = withContext(NonCancellable) {
-        val ready = components ?: return@withContext
-        io.awaitIdle()
-        try {
-            synchronizeSystemDeletion(ready.journal)
-            val pending = io.read { ready.journal.hasUncoordinatedWork() }
-            val blocked = io.read { ready.journal.hasUncoordinatedPlaybackWork() } || PlaybackEngineReleaseGuard.process.hasUnconfirmedRelease() ||
-                withContext(Dispatchers.Main.immediate) { host.hasUnconfirmedClosure() }
-            mutableState.value = FileOperationsState.Ready(pending || blocked)
-            host.updateRecoveryBlock(blocked)
-        } catch (failure: Exception) {
-            val issue = (failure as? FileOperationException)?.issue ?: FileOperationIssue.RECOVERY_REQUIRED
-            mutableState.value = FileOperationsState.Unavailable(issue, priorJournalAbsent = false)
-            host.updateRecoveryBlock(true)
-            throw FileOperationException(issue, failure)
+    private suspend fun refreshState() {
+        val admissionContext = currentCoroutineContext()
+        withContext(NonCancellable) {
+            val ready = components ?: return@withContext
+            try {
+                val snapshot = journalRead(admissionContext = admissionContext) {
+                    JournalReadiness(ready.journal.pendingSystemDeletion(), ready.journal.hasUncoordinatedWork(),
+                        ready.journal.hasUncoordinatedPlaybackWork())
+                }
+                withContext(Dispatchers.Main.immediate) { systemDeletion.restoreJournalTicket(snapshot.ticket) }
+                val blocked = snapshot.playbackBlocked || PlaybackEngineReleaseGuard.process.hasUnconfirmedRelease() ||
+                    withContext(Dispatchers.Main.immediate) { host.hasUnconfirmedClosure() }
+                mutableState.value = FileOperationsState.Ready(snapshot.pending || blocked)
+                host.updateRecoveryBlock(blocked)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                val issue = (failure as? FileOperationException)?.issue ?: if (failure is SourceReadException && io.isAdmissionBusy(failure))
+                    FileOperationIssue.BUSY else FileOperationIssue.RECOVERY_REQUIRED
+                mutableState.value = FileOperationsState.Unavailable(issue, priorJournalAbsent = false)
+                host.updateRecoveryBlock(true)
+                throw FileOperationException(issue, failure)
+            }
         }
     }
 
     private suspend fun synchronizeSystemDeletion(journal: FileOperationJournal) {
-        val ticket = io.read { journal.pendingSystemDeletion() }
+        val ticket = journalRead { journal.pendingSystemDeletion() }
         withContext(Dispatchers.Main.immediate) { systemDeletion.restoreJournalTicket(ticket) }
+    }
+
+    private data class JournalReadiness(val ticket: FileSystemDeletionTicket?, val pending: Boolean, val playbackBlocked: Boolean)
+
+    /** Only a rejected physical admission can wait; an admitted action and its failure run once. */
+    private suspend fun <T> journalRead(
+        admissionContext: CoroutineContext? = null,
+        abandoned: (T) -> Unit = {},
+        action: (CancellationSignal) -> T,
+    ): T {
+        val waitingContext = admissionContext ?: currentCoroutineContext()
+        val deadline = SystemClock.elapsedRealtime() + JOURNAL_ADMISSION_WAIT_MS
+        var conflicts = 0
+        while (true) {
+            waitingContext.ensureActive()
+            try {
+                return io.read(abandoned = abandoned, admitted = { waitingContext.ensureActive() }, action = action)
+            }
+            catch (failure: SourceReadException) {
+                if (!io.isAdmissionBusy(failure)) throw failure
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                if (++conflicts >= JOURNAL_ADMISSION_CONFLICTS || remaining <= 0L) throw failure
+                // The deadline covers passive admission only, never journal execution or close.
+                val retired = withContext(waitingContext) {
+                    withTimeoutOrNull(remaining) { io.awaitIdle(); yield(); true }
+                }
+                if (retired != true) throw failure
+            }
+        }
+    }
+
+    private companion object {
+        const val JOURNAL_ADMISSION_WAIT_MS = 8_000L
+        const val JOURNAL_ADMISSION_CONFLICTS = 8
     }
 }

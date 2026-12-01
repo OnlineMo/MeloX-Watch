@@ -50,6 +50,7 @@ object PlaybackCommands {
     val seekQueue = SessionCommand(PREFIX + "SEEK_QUEUE", Bundle.EMPTY)
     const val FAILURE = "failure"
     const val STORE_ISSUE = "store_issue"
+    const val STARTUP_RECOVERY_REQUIRED = PREFIX + "startup_recovery_required"
     private const val SCHEMA = "schema"
     private const val SCHEMA_VERSION = 2
     private const val SEEK_SCHEMA_VERSION = 3

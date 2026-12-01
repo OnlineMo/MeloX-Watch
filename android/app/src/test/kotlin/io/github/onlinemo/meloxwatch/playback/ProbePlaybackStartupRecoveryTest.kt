@@ -8,12 +8,25 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionResult
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.data.backup.BackupStartupState
+import io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationsState
+import io.github.onlinemo.meloxwatch.data.fileoperations.SqliteFileOperationJournal
+import io.github.onlinemo.meloxwatch.data.library.LibraryException
+import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
 import io.github.onlinemo.meloxwatch.playback.dsp.ServiceDspSettingsOwner
 import io.github.onlinemo.meloxwatch.playback.sleep.ServiceSleepTimer
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,6 +69,27 @@ class ProbePlaybackStartupRecoveryTest {
     private val controllers = mutableListOf<MediaController>()
     private var serviceController: ServiceController<ProbePlaybackService>? = null
 
+    /** Pause an actual admitted worker; releasing it executes the original journal operation once. */
+    private class PausedJournalDispatcher(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {
+        private val pauseNext = AtomicBoolean(true)
+        private var worker: Pair<CoroutineContext, Runnable>? = null
+        val held = CompletableDeferred<Unit>()
+        val executed = AtomicInteger()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            val counted = Runnable { executed.incrementAndGet(); block.run() }
+            if (pauseNext.getAndSet(false)) {
+                synchronized(this) { worker = context to counted }
+                held.complete(Unit)
+            } else delegate.dispatch(context, counted)
+        }
+
+        fun release() {
+            val pending = synchronized(this) { worker.also { worker = null } } ?: return
+            delegate.dispatch(pending.first, pending.second)
+        }
+    }
+
     @Before fun awaitActualApplicationStartup() = runBlocking {
         application = RuntimeEnvironment.getApplication() as MeloXApplication
         Shadows.shadowOf(application).grantPermissions(
@@ -95,6 +129,7 @@ class ProbePlaybackStartupRecoveryTest {
         val timer = field<ServiceSleepTimer>(service, "sleepTimer")
         val dsp = field<ServiceDspSettingsOwner>(service, "dspSettingsOwner")
         val controller = connect(session)
+        assertTrue(controller.sessionExtras.getBoolean(PlaybackCommands.STARTUP_RECOVERY_REQUIRED))
         assertFalse(field<Boolean>(service, "initializationComplete"))
         assertFalse(field<Boolean>(owner, "preferencesInitialized"))
         assertFalse(timer.state.value.initialized)
@@ -113,6 +148,9 @@ class ProbePlaybackStartupRecoveryTest {
         assertTrue(field<Boolean>(owner, "preferencesInitialized"))
         assertTrue(timer.state.value.initialized)
         assertFalse(application.filePlaybackHost.isReadBlocked())
+        pumpUntil("controller.startupRecoveryCleared") {
+            !controller.sessionExtras.getBoolean(PlaybackCommands.STARTUP_RECOVERY_REQUIRED)
+        }
         pumpUntil("controller.playCommands") { controller.availableCommands.contains(Player.COMMAND_PLAY_PAUSE) }
         assertSame(owner, field<ServicePlaybackOwner>(service, "playbackOwner"))
         assertSame(session, field<MediaSession>(service, "mediaSession"))
@@ -167,6 +205,109 @@ class ProbePlaybackStartupRecoveryTest {
         assertSame(session, service.onGetSession(controllerInfo))
         assertSame(owner, field<ServicePlaybackOwner>(service, "playbackOwner"))
         assertFalse(checkNotNull(session).player.playWhenReady)
+    }
+
+    @Test
+    fun firstServiceStartupJoinsTheActualConcurrentJournalOpeningWithoutReloadQueue() = runBlocking {
+        assertStartupWaitsForActualJournal(prime = false)
+    }
+
+    @Test
+    fun firstServiceStartupWaitsForReadAdmissionWhileAnotherJournalRefreshOwnsTheChannel() = runBlocking {
+        assertStartupWaitsForActualJournal(prime = true)
+    }
+
+    private suspend fun assertStartupWaitsForActualJournal(prime: Boolean) {
+        if (prime) fromIo("fileJournal.prime") { application.fileOperations.initialize() }
+        val io = application.localProviderIo
+        val originalDispatcher = field<CoroutineDispatcher>(io, "dispatcher")
+        val paused = PausedJournalDispatcher(originalDispatcher)
+        ReflectionHelpers.setField(io, "dispatcher", paused)
+        val opening = ioScope.async { application.fileOperations.initialize() }
+        try {
+            pumpUntil("fileJournal.workerHeld") { paused.held.isCompleted }
+            val abandoned = ioScope.async(start = CoroutineStart.UNDISPATCHED) {
+                application.fileOperations.assertPlaybackReadable()
+            }
+            val completed = CompletableDeferred<Throwable?>()
+            abandoned.invokeOnCompletion { completed.complete(it) }
+            val cancellation = CancellationException("Explicit startup read cancellation")
+            abandoned.cancel(cancellation)
+            pumpUntil("fileJournal.cancelledWaiter") { abandoned.isCompleted && completed.isCompleted }
+            // Completion retains the original cause; await may copy it while recovering its stack.
+            assertSame(cancellation, completed.await())
+            try { abandoned.await(); throw AssertionError("The cancelled reader cannot complete") }
+            catch (_: CancellationException) { Unit }
+            assertFalse(opening.isCompleted)
+            assertEquals(0, paused.executed.get())
+
+            val service = createService()
+            val session = field<MediaSession>(service, "mediaSession")
+            val owner = field<ServicePlaybackOwner>(service, "playbackOwner")
+            pumpUntil("fileJournal.serviceWaiting") { initializationStage() == "FILE_JOURNAL" }
+            assertFalse(opening.isCompleted)
+            assertFalse(field<Boolean>(service, "initializationComplete"))
+            assertFalse(field<Job>(service, "initialization").isCompleted)
+            assertFalse(session.player.playWhenReady)
+            assertNull(session.player.currentMediaItem)
+
+            paused.release()
+            pumpUntil("fileJournal.originalOpening") { opening.isCompleted }
+            assertEquals(FileOperationsState.Ready(false), opening.await())
+            awaitInitialization(service)
+            assertTrue(field<Boolean>(service, "initializationComplete"))
+            assertFalse(application.filePlaybackHost.isReadBlocked())
+            assertSame(session, field<MediaSession>(service, "mediaSession"))
+            assertSame(owner, field<ServicePlaybackOwner>(service, "playbackOwner"))
+            assertFalse(session.player.playWhenReady)
+            assertNull(session.player.currentMediaItem)
+            assertFalse(session.sessionExtras.getBoolean(PlaybackCommands.STARTUP_RECOVERY_REQUIRED))
+        } finally {
+            try {
+                paused.release()
+                pumpUntil("fileJournal.originalRetired") { opening.isCompleted }
+                opening.await()
+            } finally { ReflectionHelpers.setField(io, "dispatcher", originalDispatcher) }
+        }
+    }
+
+    @Test
+    fun aFailedConcurrentOpeningKeepsItsOriginalFailureAndThePlaybackWaiterDoesNotReopenIt() = runBlocking {
+        val journalFile = File(application.noBackupFilesDir, SqliteFileOperationJournal.FILE_NAME)
+        val connection = BundledSQLiteDriver().open(journalFile.absolutePath)
+        try { connection.prepare("PRAGMA user_version=2").use { it.step() } }
+        finally { connection.close() }
+        val io = application.localProviderIo
+        val originalDispatcher = field<CoroutineDispatcher>(io, "dispatcher")
+        val paused = PausedJournalDispatcher(originalDispatcher)
+        ReflectionHelpers.setField(io, "dispatcher", paused)
+        val opening = ioScope.async { runCatching { application.fileOperations.initialize() } }
+        var waiter: Deferred<Result<Unit>>? = null
+        try {
+            pumpUntil("fileJournal.failedWorkerHeld") { paused.held.isCompleted }
+            waiter = ioScope.async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { application.fileOperations.assertPlaybackReadable() }
+            }
+            assertFalse(opening.isCompleted)
+            assertFalse(checkNotNull(waiter).isCompleted)
+            paused.release()
+            pumpUntil("fileJournal.failedOpening") { opening.isCompleted && checkNotNull(waiter).isCompleted }
+            val original = checkNotNull(opening.await().exceptionOrNull())
+            val rejected = checkNotNull(checkNotNull(waiter).await().exceptionOrNull()) as LibraryException
+            assertEquals(LibraryIssue.RECOVERY_REQUIRED, rejected.issue)
+            assertSame(original, rejected.cause)
+            assertEquals(1, paused.executed.get())
+            assertTrue(application.filePlaybackHost.isReadBlocked())
+            assertTrue(application.fileOperations.state.value is FileOperationsState.Unavailable)
+            assertTrue(journalFile.isFile)
+        } finally {
+            try {
+                paused.release()
+                pumpUntil("fileJournal.failedOwnersRetired") { opening.isCompleted && waiter?.isCompleted != false }
+                opening.await()
+                waiter?.await()
+            } finally { ReflectionHelpers.setField(io, "dispatcher", originalDispatcher) }
+        }
     }
 
     private fun createService(): ProbePlaybackService {

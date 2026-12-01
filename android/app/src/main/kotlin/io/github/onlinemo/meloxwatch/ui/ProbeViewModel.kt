@@ -180,6 +180,7 @@ data class ProbeUiState(
     val playback: ProbePlaybackState = ProbePlaybackState(),
     val playbackCommandPending: Boolean = false,
     val queueIssue: QueuePlaybackIssue? = null,
+    val startupRecoveryRequired: Boolean = false,
     val listeningIssue: ListeningIssue? = null,
     val backend: PlaybackBackendState? = null,
     val outputSafety: PlaybackOutputSafetyState? = null,
@@ -1308,8 +1309,10 @@ class ProbeViewModel(
             album = album,
         )
         val backendState = PlaybackBackendState.fromSessionExtras(activeController.sessionExtras)
+        val startupRecoveryRequired = activeController.sessionExtras.getBoolean(PlaybackCommands.STARTUP_RECOVERY_REQUIRED)
         publishUiState { state ->
             state.copy(playback = playback, backend = backendState,
+                startupRecoveryRequired = startupRecoveryRequired,
                 outputSafety = PlaybackOutputSafetyState.fromSessionExtras(activeController.sessionExtras),
                 seekAuthority = QueueSeekSessionState.fromSessionExtras(activeController.sessionExtras),
                 sleepTimer = SleepTimerSessionState.fromSessionExtras(activeController.sessionExtras),
