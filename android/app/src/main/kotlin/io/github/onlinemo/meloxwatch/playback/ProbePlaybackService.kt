@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.common.MediaMetadata
@@ -395,6 +396,12 @@ class ProbePlaybackService : MediaSessionService() {
             dsp.observe()
             owner.observePreferences()
             startup.stage = "COMPLETE"
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // Exception messages can contain source identifiers; record only the fixed stage and type.
+            Log.e("MeloXPlayback", "startup:${startup.stage}:${error.javaClass.simpleName}")
+            throw error
         } finally {
             if (!destroyed && !quiescing && playbackOwner === owner) {
                 initializing = false
