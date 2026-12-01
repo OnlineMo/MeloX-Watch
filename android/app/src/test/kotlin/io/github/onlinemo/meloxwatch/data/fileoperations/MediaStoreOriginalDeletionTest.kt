@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import androidx.activity.result.IntentSenderRequest
+import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
@@ -19,6 +20,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.Robolectric
@@ -39,6 +41,11 @@ class MediaStoreOriginalDeletionTest : MediaStoreDeletionTestFixture() {
 
     @Test(timeout = 30_000L) fun api30ObservesActualRemovalAndNeverConvertsResultOkIntoAnUnverifiedDelete() = runBlocking {
         media.put(1L); media.put(2L); scanMedia(1L, 2L)
+        val deletedAliasId = checkNotNull(database.libraryDao().alias(source.spec.sourceId, objectId(1L))).aliasId
+        val retainedAliasId = checkNotNull(database.libraryDao().alias(source.spec.sourceId, objectId(2L))).aliasId
+        val before = library.overview()
+        assertEquals(2L, before.totalTracks)
+        assertEquals(2L, before.availableTracks)
         val other = Files.readAllBytes(media.file(2L).toPath())
         val unchanged = Gate { FileSystemDeletionOutcome(true, false) }
         val port = mediaRepository(unchanged)
@@ -46,15 +53,24 @@ class MediaStoreOriginalDeletionTest : MediaStoreDeletionTestFixture() {
         expectSuspendIssue(FileOperationIssue.RECOVERY_REQUIRED) { port.confirm(confirmation(preview)) }
         assertEquals(0L, port.readProgress(preview.operationId).completed)
         assertTrue(media.file(1L).exists())
+        assertEquals(2L, library.overview().availableTracks)
+        assertNull(checkNotNull(database.libraryDao().currentAlias(deletedAliasId)).readIssue)
         val accepted = Gate { media.systemDelete(1L); FileSystemDeletionOutcome(true, false) }
         val result = mediaRepository(accepted).retry(confirmation(preview))
         assertEquals(FileOperationPhase.COMPLETED, result.phase)
         assertEquals(1L, result.completed)
         assertNotEquals(unchanged.requests.single().ticket.attemptId, accepted.requests.single().ticket.attemptId)
         assertEquals(0, media.appDeletes)
+        assertEquals(1, media.systemDeletes)
         assertEquals(2, media.requested.size)
+        assertFalse(media.file(1L).exists())
         assertArrayEquals(other, Files.readAllBytes(media.file(2L).toPath()))
-        assertEquals(1L, library.overview().totalTracks)
+        // 保留缺失曲目及原因；物理删除只使该位置不可用，总数不能代替可用数。
+        val after = library.overview()
+        assertEquals(2L, after.totalTracks)
+        assertEquals(1L, after.availableTracks)
+        assertEquals(SourceReadIssue.FILE_MISSING.name, checkNotNull(database.libraryDao().currentAlias(deletedAliasId)).readIssue)
+        assertNull(checkNotNull(database.libraryDao().currentAlias(retainedAliasId)).readIssue)
     }
 
     @Test(timeout = 30_000L) fun api29RetriesTheExactGrantedObjectOnceAndDoesNotContinueRetiredAuthorization() = runBlocking {

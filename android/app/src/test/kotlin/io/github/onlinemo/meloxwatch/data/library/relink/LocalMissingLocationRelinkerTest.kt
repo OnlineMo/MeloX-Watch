@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
+import android.media.MediaMetadataRetriever
 import android.provider.DocumentsContract
 import io.github.onlinemo.meloxwatch.data.backup.BackupHeader
 import io.github.onlinemo.meloxwatch.data.backup.BackupJsonCodec
@@ -57,6 +58,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.annotation.SQLiteMode
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
+import org.robolectric.shadows.util.DataSource
 
 /** Two representative native/provider flows cover normal migration/relink/undo and late failure. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -215,6 +218,13 @@ class LocalMissingLocationRelinkerTest : FileOperationPhysicalTestFixture() {
 
     private fun prepareContext() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
+        // Host decoder metadata is controlled; provider bytes, identity and fingerprints use production reads.
+        val decoderSource = "local-relink-provider-metadata"
+        DataSource.setFileDescriptorTransform { _, _ -> decoderSource }
+        ShadowMediaMetadataRetriever.addMetadata(decoderSource, MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO, "yes")
+        ShadowMediaMetadataRetriever.addMetadata(decoderSource, MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO, "no")
+        ShadowMediaMetadataRetriever.addMetadata(decoderSource, MediaMetadataRetriever.METADATA_KEY_DURATION, "60000")
+        ShadowMediaMetadataRetriever.addMetadata(decoderSource, MediaMetadataRetriever.METADATA_KEY_MIMETYPE, "audio/mpeg")
         val root = File(temporaryFolder.root, "relink-private").apply { mkdirs() }
         privateContext = object : ContextWrapper(context) {
             override fun getApplicationContext(): Context = this
@@ -346,6 +356,9 @@ class LocalMissingLocationRelinkerTest : FileOperationPhysicalTestFixture() {
             if (::files.isInitialized) files.closeForOwner()
             if (::io.isInitialized) io.awaitIdle()
             if (::database.isInitialized) database.close()
-        } finally { Dispatchers.resetMain() }
+        } finally {
+            ShadowMediaMetadataRetriever.reset()
+            Dispatchers.resetMain()
+        }
     }
 }
