@@ -28,6 +28,7 @@ internal data class ProbeNavigationBookmarks(
     val playlistsReturn: ProbePage = ProbePage.HOME,
     val toolsReturn: ProbePage = ProbePage.HOME,
     val queueReturn: ProbePage = ProbePage.PLAYBACK,
+    val onlineReturn: ProbePage = ProbePage.HOME,
 ) {
     fun openMenu(from: ProbePage): ProbeNavigationBookmarks =
         if (from == ProbePage.HOME) this else copy(menuReturn = from)
@@ -40,6 +41,7 @@ internal data class ProbeNavigationBookmarks(
             to == ProbePage.LYRICS_OPTIONS && from in LYRICS_PARENTS -> copy(lyricsReturn = from)
             to in SETTINGS_PAGES && from in SETTINGS_PARENTS -> copy(settingsReturn = from)
             to == ProbePage.PLAYBACK_DETAILS && from in DETAILS_PARENTS -> copy(detailsReturn = from)
+            to == ProbePage.ONLINE -> copy(onlineReturn = from.takeIf { it in ONLINE_PARENTS } ?: ProbePage.HOME)
             to == ProbePage.LIBRARY -> copy(libraryReturn = from.takeIf { it in LIBRARY_PARENTS } ?: ProbePage.HOME)
             to == ProbePage.PLAYLISTS -> copy(playlistsReturn = from.takeIf { it in PLAYLISTS_PARENTS } ?: ProbePage.HOME)
             to in TOOL_PAGES -> copy(toolsReturn = from.takeIf { it in TOOL_PARENTS } ?: ProbePage.HOME)
@@ -53,6 +55,7 @@ internal data class ProbeNavigationBookmarks(
         ProbePage.LYRICS, ProbePage.PLAYBACK_ACTIONS -> ProbePage.PLAYBACK
         ProbePage.LYRICS_OPTIONS -> lyricsReturn
         ProbePage.PLAYBACK_DETAILS -> detailsReturn
+        ProbePage.ONLINE -> onlineReturn
         ProbePage.LIBRARY -> libraryReturn
         ProbePage.PLAYLISTS -> playlistsReturn
         in SETTINGS_GROUPS -> ProbePage.SETTINGS
@@ -80,13 +83,15 @@ internal data class ProbeNavigationBookmarks(
             ProbePage.SETTINGS_LYRICS, ProbePage.SETTINGS_LIBRARY, ProbePage.SETTINGS_WATCH, ProbePage.SETTINGS_DATA)
         private val LIBRARY_PARENTS = setOf(ProbePage.HOME, ProbePage.PLAYBACK, ProbePage.PLAYBACK_ACTIONS,
             ProbePage.SETTINGS_LIBRARY, ProbePage.BACKUP)
+        private val ONLINE_PARENTS = setOf(ProbePage.HOME, ProbePage.LIBRARY)
         private val PLAYLISTS_PARENTS = setOf(ProbePage.HOME, ProbePage.PLAYBACK_ACTIONS, ProbePage.LIBRARY, ProbePage.SETTINGS_LIBRARY)
         private val TOOL_PAGES = setOf(ProbePage.TRANSFER, ProbePage.BACKUP, ProbePage.HELP,
             ProbePage.DEVICE, ProbePage.INPUT, ProbePage.MEDIA, ProbePage.TREE)
         private val TOOL_PARENTS = SETTINGS_GROUPS + setOf(ProbePage.HOME, ProbePage.LIBRARY)
 
         fun restore(menu: String?, control: String?, lyrics: String?, settings: String?, details: String? = null,
-            library: String? = null, playlists: String? = null, tools: String? = null, queue: String? = null): ProbeNavigationBookmarks =
+            library: String? = null, playlists: String? = null, tools: String? = null, queue: String? = null,
+            online: String? = null): ProbeNavigationBookmarks =
             ProbeNavigationBookmarks(
                 menuReturn = decode(menu)?.takeUnless { it == ProbePage.HOME } ?: ProbePage.PLAYBACK,
                 controlReturn = decode(control)?.takeIf { it in CONTROL_PARENTS } ?: ProbePage.PLAYBACK,
@@ -97,6 +102,7 @@ internal data class ProbeNavigationBookmarks(
                 playlistsReturn = decode(playlists)?.takeIf { it in PLAYLISTS_PARENTS } ?: ProbePage.HOME,
                 toolsReturn = decode(tools)?.takeIf { it in TOOL_PARENTS } ?: ProbePage.HOME,
                 queueReturn = decode(queue)?.takeIf { it in setOf(ProbePage.PLAYBACK, ProbePage.SETTINGS_PLAYBACK) } ?: ProbePage.PLAYBACK,
+                onlineReturn = decode(online)?.takeIf { it in ONLINE_PARENTS } ?: ProbePage.HOME,
             )
 
         private fun decode(name: String?): ProbePage? = ProbePage.entries.firstOrNull { it.name == name }

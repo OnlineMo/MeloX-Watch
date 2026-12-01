@@ -233,6 +233,7 @@ class ProbeViewModel(
         savedStateHandle.get<Any>(KEY_PLAYLISTS_RETURN) as? String,
         savedStateHandle.get<Any>(KEY_TOOLS_RETURN) as? String,
         savedStateHandle.get<Any>(KEY_QUEUE_RETURN) as? String,
+        savedStateHandle.get<Any>(KEY_ONLINE_RETURN) as? String,
     )
     private val _uiState = MutableStateFlow(ProbeUiState(page = restoredPage))
     val uiState = _uiState.asStateFlow()
@@ -566,6 +567,7 @@ class ProbeViewModel(
         savedStateHandle[KEY_PLAYLISTS_RETURN] = navigationBookmarks.playlistsReturn.name
         savedStateHandle[KEY_TOOLS_RETURN] = navigationBookmarks.toolsReturn.name
         savedStateHandle[KEY_QUEUE_RETURN] = navigationBookmarks.queueReturn.name
+        savedStateHandle[KEY_ONLINE_RETURN] = navigationBookmarks.onlineReturn.name
     }
 
     fun showPage(page: ProbePage) = changePage(page, recordEntry = true)
@@ -1395,6 +1397,7 @@ class ProbeViewModel(
         private const val KEY_PLAYLISTS_RETURN = "navigation.playlistsReturn"
         private const val KEY_TOOLS_RETURN = "navigation.toolsReturn"
         private const val KEY_QUEUE_RETURN = "navigation.queueReturn"
+        private const val KEY_ONLINE_RETURN = "navigation.onlineReturn"
         private const val FILE_CHECK_TIMEOUT_MS = 8000L
         private const val PROGRESS_SAMPLE_INTERVAL_MS = 1000L
         private const val INPUT_COMMAND_TIMEOUT_MS = 12_000L

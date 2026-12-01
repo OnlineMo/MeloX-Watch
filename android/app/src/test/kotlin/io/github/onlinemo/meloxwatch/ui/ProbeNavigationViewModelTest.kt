@@ -204,6 +204,35 @@ class ProbeNavigationViewModelTest {
         assertFalse(model.uiState.value.playbackCommandPending)
     }
 
+    @Test(timeout = 15_000L)
+    fun restoringOnlineMetingReturnsPreservesTheLibraryAndItsOwnSettingsParent(): Unit {
+        var saved = SavedStateHandle()
+        var model = createModel(saved)
+        model.openMenu()
+        model.showPage(ProbePage.SETTINGS)
+        model.showPage(ProbePage.SETTINGS_LIBRARY)
+        model.showPage(ProbePage.LIBRARY)
+        model.showPage(ProbePage.ONLINE)
+        assertEquals(ProbePage.ONLINE, model.uiState.value.page)
+        model.showPage(ProbePage.METING)
+        saved = snapshot(saved)
+        recreateOwner()
+        model = createModel(saved)
+        assertEquals(ProbePage.METING, model.uiState.value.page)
+        model.returnFromPage()
+        assertEquals(ProbePage.ONLINE, model.uiState.value.page)
+        saved = snapshot(saved)
+        recreateOwner()
+        model = createModel(saved)
+        assertEquals(ProbePage.ONLINE, model.uiState.value.page)
+        model.returnFromPage()
+        assertEquals(ProbePage.LIBRARY, model.uiState.value.page)
+        model.returnFromPage()
+        assertEquals(ProbePage.SETTINGS_LIBRARY, model.uiState.value.page)
+        assertFalse(model.uiState.value.playback.isPlaying)
+        assertFalse(model.uiState.value.playbackCommandPending)
+    }
+
     private fun createModel(saved: SavedStateHandle): ProbeViewModel = ViewModelProvider(store, viewModelFactory {
         initializer { ProbeViewModel(RuntimeEnvironment.getApplication() as MeloXApplication, saved) }
     })[ProbeViewModel::class.java]

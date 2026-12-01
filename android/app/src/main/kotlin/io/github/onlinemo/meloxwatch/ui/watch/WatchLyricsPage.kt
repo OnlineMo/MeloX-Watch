@@ -345,7 +345,7 @@ fun WatchLyricsPage(
                 else if (onSettings != null) WatchCircleButton(settingsLabel, WatchGlyph.MENU, enabled = visible,
                     modifier = secondaryModifier, onClick = onSettings)
             }
-            if (referenceHeader && onMenu != null) {
+            if (referenceHeader) {
                 val topLabel = stringResource(R.string.watch_scroll_to_top)
                 WatchReferenceHeader(null, round, visible, stringResource(R.string.watch_open_menu), WatchGlyph.QUEUE,
                     onMenu, clockDescription = { "$it, $topLabel" }, onScrollToTop = {

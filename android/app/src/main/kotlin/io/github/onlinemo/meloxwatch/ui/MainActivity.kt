@@ -992,7 +992,7 @@ private fun ProbeApp(
                 ProbePage.PLAYBACK_ACTIONS, ProbePage.PLAYBACK_DETAILS, ProbePage.QUEUE, ProbePage.HOME) -> viewModel.returnFromPage()
             state.page == ProbePage.LIBRARY && libraryViewModel.back() -> Unit
             state.page == ProbePage.LIBRARY || state.page == ProbePage.PLAYLISTS || state.page.isSettingsRoute() -> viewModel.returnFromPage()
-            state.page in setOf(ProbePage.TRANSFER, ProbePage.BACKUP, ProbePage.HELP, ProbePage.DEVICE,
+            state.page in setOf(ProbePage.ONLINE, ProbePage.TRANSFER, ProbePage.BACKUP, ProbePage.HELP, ProbePage.DEVICE,
                 ProbePage.INPUT, ProbePage.MEDIA, ProbePage.TREE) -> viewModel.returnFromPage()
             else -> returnHome()
         }
@@ -1478,7 +1478,12 @@ private fun ProbeApp(
                                 listening, listeningViewModel, openSettings, playlistEntry, playlistEntryViewModel, openPlaylists,
                                 onAddToPlaylist = { view, track, label -> playlistEntryViewModel.addFromLibrary(view, track, label, showAddTargets) },
                                 onSourceHelp = { viewModel.showPage(ProbePage.HELP) },
-                                onSourceTransfer = { viewModel.showPage(ProbePage.TRANSFER) })
+                                onSourceTransfer = { viewModel.showPage(ProbePage.TRANSFER) },
+                                onOnline = {
+                                    if (exactPage?.visibleNow == true && viewModel.canUsePage(ProbePage.LIBRARY)) {
+                                        viewModel.showPage(ProbePage.ONLINE)
+                                    }
+                                })
                             ProbePage.PLAYLISTS -> {
                                 if (playlistEntry.screen != PlaylistPickerScreen.NONE) {
                                     playlistPickerContent(playlistEntry, playlistEntryViewModel, openLibrarySources,
@@ -1645,7 +1650,7 @@ private fun ProbePageContent(
             }
             content()
         }
-        if (fixedHeader && onHeaderLeft != null) {
+        if (fixedHeader) {
             val topLabel = stringResource(R.string.watch_scroll_to_top)
             WatchReferenceHeader(headerTitle.takeIf { showHeaderTitle }, protectsRoundBounds, visible, headerLeftLabel,
                 leftGlyph = headerLeftGlyph, onLeft = { if (headerMayUse()) onHeaderLeft() },

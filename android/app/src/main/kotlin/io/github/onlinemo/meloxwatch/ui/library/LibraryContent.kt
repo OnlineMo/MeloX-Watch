@@ -105,9 +105,10 @@ fun LazyListScope.libraryContent(
     onAddToPlaylist: (LibraryViewToken, TrackKey?, String?) -> Unit,
     onSourceHelp: () -> Unit,
     onSourceTransfer: () -> Unit,
+    onOnline: () -> Unit,
 ) {
     if (state.showingHub) {
-        libraryHubContent(state, model, commandPending, onPlay, onPlaylists)
+        libraryHubContent(state, model, commandPending, onPlay, onPlaylists, onOnline)
         return
     }
     item(key = "library:navigation") {
@@ -222,6 +223,7 @@ private fun LazyListScope.libraryHubContent(
     commandPending: Boolean,
     onPlay: (LibraryQueueCommand) -> Unit,
     onPlaylists: () -> Unit,
+    onOnline: () -> Unit,
 ) {
     item(key = "library:hub:summary") {
         WatchSectionTitle(stringResource(R.string.library_hub_device))
@@ -246,7 +248,7 @@ private fun LazyListScope.libraryHubContent(
     }
     item(key = "library:hub:browse") { WatchSectionTitle(stringResource(R.string.library_hub_browse)) }
     val browsers = listOf(LibraryScreen.ALL, LibraryScreen.ALBUMS, LibraryScreen.ARTISTS,
-        LibraryScreen.FOLDERS, LibraryScreen.RECENT, LibraryScreen.SEARCH)
+        LibraryScreen.FOLDERS, LibraryScreen.SEARCH)
     items(browsers, key = { "library:hub:$it" }) { screen ->
         WatchNavigationRow(stringResource(libraryScreenTitle(screen)), libraryNavigationGlyph(screen)) { model.show(screen) }
     }
@@ -255,6 +257,16 @@ private fun LazyListScope.libraryHubContent(
     }
     item(key = "library:hub:sources") {
         WatchNavigationRow(stringResource(R.string.library_sources), WatchGlyph.FOLDER) { model.show(LibraryScreen.SOURCES) }
+    }
+    item(key = "library:hub:online") {
+        WatchSectionTitle(stringResource(R.string.library_hub_online))
+        WatchNavigationRow(stringResource(R.string.online_title), WatchGlyph.MUSIC, onClick = onOnline)
+    }
+    item(key = "library:hub:recent") {
+        WatchSectionTitle(stringResource(R.string.library_recent))
+        WatchNavigationRow(stringResource(R.string.library_recent), libraryNavigationGlyph(LibraryScreen.RECENT)) {
+            model.show(LibraryScreen.RECENT)
+        }
     }
 }
 

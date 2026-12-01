@@ -1,5 +1,6 @@
 <resources>
     <string name="library_hub_device">On this watch</string>
+    <string name="library_hub_online">Online</string>
     <string name="library_hub_counts">Library: %1$d · Sources: %2$d</string>
     <string name="library_hub_browse">Browse</string>
     <string name="library_hub_back">Local music home</string>

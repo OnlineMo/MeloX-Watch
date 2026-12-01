@@ -97,6 +97,7 @@ private val UI_STRING_IDS = intArrayOf(
     R.string.playlist_section_recovery,
     R.string.watch_scroll_to_top,
     R.string.library_hub_device,
+    R.string.library_hub_online,
     R.string.library_hub_counts,
     R.string.library_hub_browse,
     R.string.library_hub_back,
