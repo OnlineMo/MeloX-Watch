@@ -56,6 +56,7 @@ import io.github.onlinemo.meloxwatch.data.local.FixtureAudioProvider
 import io.github.onlinemo.meloxwatch.data.local.fixtureAudioProvider
 import io.github.onlinemo.meloxwatch.model.ScreenShape
 import io.github.onlinemo.meloxwatch.playback.PlaybackCommands
+import io.github.onlinemo.meloxwatch.playback.QueuePlaybackIssue
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNowPlayingPage
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import java.io.File
@@ -73,6 +74,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -240,6 +242,70 @@ class WatchPickedAudioFlowTest {
             compose.runOnIdle { model.showPage(ProbePage.PLAYBACK_ACTIONS) }
             compose.waitForIdle()
             compose.onNodeWithText(file.name).assertIsNotDisplayed()
+        }
+    }
+
+    @Test(timeout = 40_000L)
+    fun aTemporaryPlaybackRequestWithoutAControllerReportsItsRejectionAndKeepsTheCurrentState() {
+        val file = audio("picked-disconnected-preview")
+        choose(file)
+        awaitSelection(file)
+        val entry = checkNotNull(model.uiState.value.selectedQueueEntry)
+        val oldCommands = commandCount
+        compose.runOnIdle { model.onBackground() }
+        compose.waitForIdle()
+        val retiredState = model.uiState.value
+        compose.runOnIdle {
+            assertNull(ReflectionHelpers.getField<MediaController?>(model, "controller"))
+            model.playTemporaryEntry(entry)
+            assertEquals(QueuePlaybackIssue.SOURCE_UNAVAILABLE, model.uiState.value.queueIssue)
+            assertEquals(retiredState.page, model.uiState.value.page)
+            assertEquals(retiredState.playback, model.uiState.value.playback)
+            assertEquals(entry, model.uiState.value.selectedQueueEntry)
+            assertEquals(oldCommands, commandCount)
+            assertNull(pending)
+            assertFalse(model.uiState.value.playbackCommandPending)
+            assertNull(model.uiState.value.nowPlayingScrollRequest)
+        }
+    }
+
+    @Test(timeout = 40_000L)
+    fun aBusyTemporaryPlaybackRequestReportsItsRejectionWithoutRetiringThePendingCommand() {
+        val first = audio("picked-pending-preview")
+        choose(first)
+        awaitSelection(first)
+        val firstEntry = checkNotNull(model.uiState.value.selectedQueueEntry)
+        val second = audio("picked-rejected-preview")
+        choose(second)
+        awaitSelection(second)
+        val secondEntry = checkNotNull(model.uiState.value.selectedQueueEntry)
+        val oldPlayback = model.uiState.value.playback
+        val oldCommands = commandCount
+        compose.runOnIdle { model.playTemporaryEntry(firstEntry) }
+        await { pending != null }
+        val firstReply = checkNotNull(pending)
+        compose.runOnIdle {
+            model.playTemporaryEntry(secondEntry)
+            assertEquals(QueuePlaybackIssue.BUSY, model.uiState.value.queueIssue)
+            assertSame(firstReply, pending)
+            assertFalse(firstReply.result.isDone)
+            assertFalse(firstReply.result.isCancelled)
+            assertEquals(oldCommands + 1, commandCount)
+            assertTrue(model.uiState.value.playbackCommandPending)
+            assertEquals(ProbePage.PLAYBACK_ACTIONS, model.uiState.value.page)
+            assertEquals(oldPlayback, model.uiState.value.playback)
+            assertNull(model.uiState.value.nowPlayingScrollRequest)
+            reply(accepted = true)
+        }
+        await { !model.uiState.value.playbackCommandPending && model.uiState.value.page == ProbePage.PLAYBACK &&
+            model.uiState.value.playback.mediaId == firstEntry.queueEntryId }
+        compose.runOnIdle {
+            assertEquals(firstEntry.queueEntryId, controller.currentMediaItem?.mediaId)
+            assertTrue(controller.playWhenReady)
+            assertTrue(firstReply.result.isDone)
+            assertFalse(firstReply.result.isCancelled)
+            assertEquals(oldCommands + 1, commandCount)
+            assertNull(pending)
         }
     }
 
