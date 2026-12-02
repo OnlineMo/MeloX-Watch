@@ -1,6 +1,6 @@
 package io.github.onlinemo.meloxwatch.model
 
-enum class RotaryAction { MEDIA_VOLUME, SEEK }
+enum class RotaryAction { MEDIA_VOLUME, SEEK, TRACK }
 enum class RotaryOrientation { NORMAL, REVERSED }
 enum class ProgressGestureMode { DRAG_TO_COMMIT, TAP_TO_SEEK }
 

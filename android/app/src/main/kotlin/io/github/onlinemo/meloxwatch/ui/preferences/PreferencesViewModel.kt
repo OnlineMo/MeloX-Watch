@@ -473,7 +473,7 @@ class PreferencesViewModel(
             mediaButtons != null && audioFocus != null && gapless != null &&
             rotaryEnabled != null && rotaryAction != null && rotaryOrientation != null && rotaryHaptics != null &&
             mainProgress != null && progressGesture != null && sleepSummary != null &&
-            help != null && bluetoothLyrics != null && (legacyBluetooth || editorSchema == UserPreferences.CURRENT_SCHEMA_VERSION)
+            help != null && bluetoothLyrics != null && (legacyBluetooth || editorSchema == 7 || editorSchema == UserPreferences.CURRENT_SCHEMA_VERSION)
         ) {
             UserPreferencesDraft(
                 restorePosition = restore,

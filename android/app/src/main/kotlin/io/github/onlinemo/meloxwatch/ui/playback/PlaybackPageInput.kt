@@ -41,17 +41,21 @@ data class PlaybackPageInputContext(
     val settingsRevision: Long,
     val listHasPriority: Boolean = false,
     val rotaryFocused: Boolean = true,
+    val navigationOwnerId: String? = null,
+    val temporaryVolumeModeToken: String? = null,
 ) {
     init {
         require(serviceOwnerId == null || serviceOwnerId.isNotBlank())
         require(focusToken == null || focusToken.isNotBlank())
+        require(navigationOwnerId == null || navigationOwnerId.isNotBlank())
+        require(temporaryVolumeModeToken == null || temporaryVolumeModeToken.isNotBlank())
         require(positionMs >= 0L && (durationMs == null || durationMs >= 0L))
         require(controlsStateKey.isNotBlank() && settingsRevision >= 0L)
     }
 }
 
 /**
- * A single input slot covers both permanent progress helpers and either rotary target. Cancellation
+ * A single input slot covers both permanent progress helpers and every rotary target. Cancellation
  * keeps that slot occupied until the original callback finishes; changing pages cannot create
  * a replacement helper and admit overlapping work. The service remains the final authority.
  */
@@ -64,11 +68,14 @@ class PlaybackPageInput(
     private val dispatchSeek: suspend (QueueSeekRequest) -> Boolean,
     private val applyVolumeStep: suspend (RotaryStep) -> Boolean,
     private val onRotaryApplied: (RotaryAppliedStep, RotaryInputContext) -> Unit,
+    private val applyTrackStep: suspend (RotaryStep, PlaybackPageInputContext) -> Boolean = { _, _ -> false },
+    private val applyTemporaryVolumeStep: suspend (RotaryStep, PlaybackPageInputContext) -> Boolean = { step, _ -> applyVolumeStep(step) },
 ) {
     private var inputEpoch = UUID.randomUUID().toString()
     private var closed = false
     private var admitting = false
     private var rotaryState = RotaryInputState()
+    private var lastVolumeModeToken: String? = null
     private var rotaryJob: Job? = null
     private var rotaryOwner: RotaryOwner? = null
     private val mutableRotaryPending = MutableStateFlow(false)
@@ -126,14 +133,26 @@ class PlaybackPageInput(
             commandPending = context.commandPending || busy)
     }
 
+    private fun rotarySettings(context: PlaybackPageInputContext) = context.controls.asRotaryInputSettings().let { saved ->
+        if (context.temporaryVolumeModeToken == null) saved else saved.copy(target = RotaryTarget.MEDIA_VOLUME)
+    }
+
+    private fun synchronizeVolumeMode(context: PlaybackPageInputContext) {
+        if (lastVolumeModeToken != context.temporaryVolumeModeToken) {
+            lastVolumeModeToken = context.temporaryVolumeModeToken
+            discardRotaryFractions()
+        }
+    }
+
     /** The Compose adapter supplies measured, standard encoder units and the actual focus token. */
     fun rotary(elapsedMs: Long, deltaSteps: Double): Boolean {
         val context = currentContext()
+        synchronizeVolumeMode(context)
         val rotaryInput = rotaryContext(context)
         val focus = rotaryInput.focusToken ?: return false
         if (closed || !scope.isActive) return false
         val decision = RotaryInputPolicy.evaluate(rotaryState,
-            RotaryInputEvent(focus, elapsedMs, deltaSteps), rotaryInput, context.controls.asRotaryInputSettings())
+            RotaryInputEvent(focus, elapsedMs, deltaSteps), rotaryInput, rotarySettings(context))
         rotaryState = decision.state
         val step = decision.step ?: return decision.consume
         if (!isRotarySnapshotCurrent(context, rotaryInput)) {
@@ -146,10 +165,11 @@ class PlaybackPageInput(
 
     private fun isRotarySnapshotCurrent(snapshot: PlaybackPageInputContext, captured: RotaryInputContext): Boolean {
         val live = currentContext()
-        // A context callback can change settings or focus synchronously. Both targets must
+        // A context callback can change settings or focus synchronously. All targets must
         // validate the same saved mapping immediately before entering the output operation.
         return !closed && scope.isActive && !busy && live.controls == snapshot.controls &&
-            live.controlsStateKey == snapshot.controlsStateKey && rotaryContext(live) == captured
+            live.controlsStateKey == snapshot.controlsStateKey &&
+            live.temporaryVolumeModeToken == snapshot.temporaryVolumeModeToken && rotaryContext(live) == captured
     }
 
     fun contextChanged() {
@@ -157,9 +177,10 @@ class PlaybackPageInput(
         independent.contextChanged()
         rotaryOwner?.takeIf { !matches(it, currentContext(), rotaryContext()) }?.let { rotaryJob?.cancel() }
         val context = currentContext()
+        synchronizeVolumeMode(context)
         val focus = rotaryContext().focusToken
         if (rotaryState.focusToken != focus || rotaryState.settingsRevision != context.settingsRevision ||
-            rotaryState.settings != context.controls.asRotaryInputSettings() || !context.foreground ||
+            rotaryState.settings != rotarySettings(context) || !context.foreground ||
             !context.mainVisible || context.listHasPriority || !context.rotaryFocused) {
             discardRotaryFractions()
         }
@@ -191,7 +212,9 @@ class PlaybackPageInput(
 
     private fun startRotary(step: RotaryStep, context: PlaybackPageInputContext, capturedRotary: RotaryInputContext) {
         if (busy || step.target == RotaryTarget.SEEK && (context.serviceOwnerId == null || context.durationMs == null)) return
-        val owner = RotaryOwner(context.serviceOwnerId, context.controlsStateKey, context.controls, capturedRotary, step.target)
+        if (step.target == RotaryTarget.TRACK && context.navigationOwnerId == null) return
+        val serviceOwner = rotaryServiceOwner(context, step.target)
+        val owner = RotaryOwner(serviceOwner, context.controlsStateKey, context.controls, capturedRotary, step.target, context.temporaryVolumeModeToken)
         rotaryOwner = owner
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -199,7 +222,8 @@ class PlaybackPageInput(
                     RotaryTarget.MEDIA_VOLUME -> {
                         if (!matches(owner, currentContext(), rotaryContext())) return@launch
                         currentCoroutineContext().ensureActive()
-                        applyVolumeStep(step)
+                        if (context.temporaryVolumeModeToken == null) applyVolumeStep(step)
+                        else applyTemporaryVolumeStep(step, context)
                     }
                     RotaryTarget.SEEK -> {
                         val binding = acquireBinding() ?: return@launch
@@ -213,6 +237,11 @@ class PlaybackPageInput(
                         // must be observed before even entering a dispatcher that may issue IPC.
                         currentCoroutineContext().ensureActive()
                         dispatchSeek(request)
+                    }
+                    RotaryTarget.TRACK -> {
+                        if (!matches(owner, currentContext(), rotaryContext())) return@launch
+                        currentCoroutineContext().ensureActive()
+                        applyTrackStep(step, context)
                     }
                 }
                 currentCoroutineContext().ensureActive()
@@ -244,9 +273,17 @@ class PlaybackPageInput(
     private fun matches(owner: RotaryOwner, context: PlaybackPageInputContext, rotary: RotaryInputContext): Boolean =
         !closed && scope.isActive && context.foreground && context.mainVisible && context.rotaryFocused &&
             !context.listHasPriority && !context.commandPending &&
-            context.serviceOwnerId == owner.serviceOwnerId && context.controlsStateKey == owner.controlsStateKey &&
+            rotaryServiceOwner(context, owner.target) == owner.serviceOwnerId &&
+            context.temporaryVolumeModeToken == owner.temporaryVolumeModeToken &&
+            context.controlsStateKey == owner.controlsStateKey &&
             context.controls == owner.controls && rotary.focusToken == owner.context.focusToken &&
             rotary.settingsRevision == owner.context.settingsRevision
+
+    private fun rotaryServiceOwner(context: PlaybackPageInputContext, target: RotaryTarget): String? = when {
+        target == RotaryTarget.TRACK -> context.navigationOwnerId
+        target == RotaryTarget.MEDIA_VOLUME && context.temporaryVolumeModeToken != null -> context.temporaryVolumeModeToken
+        else -> context.serviceOwnerId
+    }
 
     private fun discardRotaryFractions() {
         rotaryState = RotaryInputState(lastEventElapsedMs = rotaryState.lastEventElapsedMs,
@@ -267,5 +304,6 @@ class PlaybackPageInput(
     }
 
     private data class RotaryOwner(val serviceOwnerId: String?, val controlsStateKey: String,
-        val controls: PlaybackControlsPreferences, val context: RotaryInputContext, val target: RotaryTarget)
+        val controls: PlaybackControlsPreferences, val context: RotaryInputContext, val target: RotaryTarget,
+        val temporaryVolumeModeToken: String?)
 }

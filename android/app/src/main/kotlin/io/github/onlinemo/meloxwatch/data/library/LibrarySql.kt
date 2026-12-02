@@ -256,13 +256,13 @@ internal object LibrarySql {
     private fun cte(view: LibraryViewToken, includeArtists: Boolean = true,
         selectedKeys: List<TrackKey>? = null, trackCursor: LibraryCursor? = null,
         beforeCursor: Boolean = false, trackCursorLimit: Int = LibraryLimits.PAGE_SIZE,
-        retainedCue: Boolean = false): Pair<String, MutableList<Any?>> {
+        sameTitleGroup: Boolean = false, retainedCue: Boolean = false): Pair<String, MutableList<Any?>> {
         require(selectedKeys == null || trackCursor == null)
         val revision = view.revision
         val args = mutableListOf<Any?>()
         if (view.query.relativePathKeyword != null && view.query.sourceId != null) args += view.query.sourceId
         val cursorWindowSql = trackCursor?.let {
-            checkNotNull(trackCursorWindow(view, it, beforeCursor, trackCursorLimit, args))
+            checkNotNull(trackCursorWindow(view, it, beforeCursor, trackCursorLimit, args, sameTitleGroup))
         }
         // 同页成对键只绑定一次；trackId 准入仍包含每个标识的全部有效版本。
         val selectedKeySql = selectedKeys?.takeIf { it.isNotEmpty() }?.let { keys ->
@@ -453,13 +453,26 @@ internal object LibrarySql {
      * 先取原 limit 的版本前窗，再按 trackId 保留全部有效版本供艺人、位置和搜索关系解析。
      */
     private fun trackCursorWindow(view: LibraryViewToken, cursor: LibraryCursor, before: Boolean,
-        limit: Int, args: MutableList<Any?>): String? {
+        limit: Int, args: MutableList<Any?>, sameTitleGroup: Boolean = false): String? {
         require(limit in 1..LibraryLimits.PAGE_SIZE)
         val (sortKey, nullRank) = trackCursorColumns(view) ?: return null
         val fixed = if (before) "<" else ">"
         val primary = if (view.sort.descending xor before) "<" else ">"
         val fixedOrder = if (before) "DESC" else "ASC"
         val primaryOrder = if (view.sort.descending xor before) "DESC" else "ASC"
+        if (sameTitleGroup) {
+            check(view.sort.field == LibrarySortField.TITLE && cursor.nullRank == 0)
+            // Fixed title/provider leaves only trackId ordering on the existing titleKey/trackId index.
+            // This group precedes every other raw group beyond the same cursor in either direction.
+            args.addAll(listOf(cursor.sortKey, cursor.providerId, cursor.trackId, limit))
+            return """track_cursor_window AS MATERIALIZED (
+                SELECT boundaryTrack.trackId, boundaryTrack.providerId, 0 AS nullRank, boundaryTrack.titleKey AS sortKey
+                FROM local_track_versions boundaryTrack
+                WHERE ${valid("boundaryTrack", view.revision)} AND boundaryTrack.member = 1
+                    AND boundaryTrack.titleKey = ? AND boundaryTrack.providerId = ? AND boundaryTrack.trackId $fixed ?
+                ORDER BY boundaryTrack.trackId $fixedOrder LIMIT ?
+            )""".trimIndent()
+        }
         args.addAll(listOf(cursor.nullRank, cursor.nullRank, cursor.sortKey, cursor.sortKey,
             cursor.providerId, cursor.providerId, cursor.trackId))
         args += limit
@@ -533,16 +546,28 @@ internal object LibrarySql {
     }
     /** 结果是原查询的子集；跨可用性分区的完整前缀由仓库核验。 */
     fun rowsForTrackCursor(view: LibraryViewToken, cursor: LibraryCursor, limit: Int,
-        before: Boolean = false): RoomRawQuery? {
+        before: Boolean = false, sameTitleGroup: Boolean = false): RoomRawQuery? {
         require(limit in 1..LibraryLimits.PAGE_SIZE)
+        if (sameTitleGroup && (view.sort.field != LibrarySortField.TITLE || cursor.nullRank != 0)) return null
         if (trackCursorColumns(view) == null) return null
         val full = artistsBeforeWindow(view)
         val (sql, args) = cte(view, includeArtists = full, trackCursor = cursor,
-            beforeCursor = before, trackCursorLimit = limit)
+            beforeCursor = before, trackCursorLimit = limit, sameTitleGroup = sameTitleGroup)
         val where = "WHERE ${boundary(view, cursor, before, args)} AND ${inTrackCursorWindow(view, before)}"
         if (!full) return projectedWindow(view, sql, args, where, "ORDER BY ${ordering(view, before)}", limit)
         args += limit
         return raw("$sql SELECT * FROM ordered $where ORDER BY ${ordering(view, before)} LIMIT ?", args.toTypedArray())
+    }
+
+    /** Only the bounded raw group is counted; access, filtering and the full prefix remain separate checks. */
+    fun rawTitleCursorGroupCount(view: LibraryViewToken, cursor: LibraryCursor, before: Boolean,
+        limit: Int): RoomRawQuery? {
+        require(limit in 1..LibraryLimits.PAGE_SIZE)
+        if (view.sort.field != LibrarySortField.TITLE || cursor.nullRank != 0) return null
+        val args = mutableListOf<Any?>()
+        // Reuse the exact indexed window, including valid versions, membership, direction and limit.
+        val window = trackCursorWindow(view, cursor, before, limit, args, sameTitleGroup = true) ?: return null
+        return raw("WITH $window SELECT COUNT(*) FROM track_cursor_window", args.toTypedArray())
     }
 
     fun row(view: LibraryViewToken, providerId: String, trackId: String): RoomRawQuery {
@@ -600,10 +625,12 @@ internal object LibrarySql {
         return raw("$sql SELECT EXISTS (SELECT 1 FROM ordered WHERE ${boundary(view, cursor, before, args)} LIMIT 1)", args.toTypedArray())
     }
     /** 候选存在即可证明原结果存在；候选为空不能代替原存在性查询。 */
-    fun hasBeyondForTrackCursor(view: LibraryViewToken, cursor: LibraryCursor, before: Boolean): RoomRawQuery? {
+    fun hasBeyondForTrackCursor(view: LibraryViewToken, cursor: LibraryCursor, before: Boolean,
+        sameTitleGroup: Boolean = false): RoomRawQuery? {
+        if (sameTitleGroup && (view.sort.field != LibrarySortField.TITLE || cursor.nullRank != 0)) return null
         if (trackCursorColumns(view) == null) return null
         val (sql, args) = cte(view, includeArtists = artistsBeforeWindow(view),
-            trackCursor = cursor, beforeCursor = before)
+            trackCursor = cursor, beforeCursor = before, sameTitleGroup = sameTitleGroup)
         return raw("$sql SELECT EXISTS (SELECT 1 FROM ordered WHERE ${boundary(view, cursor, before, args)} " +
             "AND ${inTrackCursorWindow(view, before)} LIMIT 1)", args.toTypedArray())
     }

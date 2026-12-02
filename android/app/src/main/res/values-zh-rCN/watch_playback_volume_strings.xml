@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_volume_open">音量</string>
+    <string name="watch_volume_close">收起音量</string>
+    <string name="watch_volume_percent">音量 %1$d%%</string>
+    <string name="watch_volume_preview_percent">音量预览 %1$d%%</string>
+    <string name="watch_volume_unknown">音量暂不可用</string>
+    <string name="watch_playback_position_status">%1$s / %2$s</string>
+</resources>

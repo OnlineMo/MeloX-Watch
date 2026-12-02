@@ -55,6 +55,7 @@ internal object BackupPreferencesCodec {
         LibraryListContext.entries.flatMap { listOf("sort" + it.name + "Field", "sort" + it.name + "Descending") }
     private val appearanceFields = setOf("scalePercent", "horizontalMarginDp", "verticalMarginDp", "compactPlaybackTitle", "lyricsKeepBright", "language")
     private val appearanceV2Fields = appearanceFields + setOf("appearanceVersion", "shrinkPaused", "showArtist")
+    private val appearanceV3Fields = appearanceV2Fields + "showVolumeButton"
     private val displayFields = setOf("textSizeSp", "blockSpacingDp", "alignment", "anchorFraction", "horizontalMarginDp",
         "showTranslation", "emphasizeWords", "legacyKeepScreenOn")
     private const val DISPLAY_VERSION = 2L
@@ -146,29 +147,37 @@ internal object BackupPreferencesCodec {
             "verticalMarginDp" to BackupCell.Integer(value.verticalMarginDp.toLong()), "compactPlaybackTitle" to BackupCell.Flag(value.compactPlaybackTitle),
             "lyricsKeepBright" to BackupCell.Flag(value.lyricsKeepBright), "language" to BackupCell.Text(value.language.name),
         )
-        return preference("appearance", if (value.hasLegacyPlaybackDisplay) legacy else legacy + mapOf(
-            "appearanceVersion" to BackupCell.Integer(2L), "shrinkPaused" to BackupCell.Flag(value.shrinkPaused),
-            "showArtist" to BackupCell.Flag(value.showArtist),
-        ))
+        if (value.hasLegacyPlaybackDisplay) return preference("appearance", legacy)
+        val extended = legacy + mapOf(
+            "appearanceVersion" to BackupCell.Integer(if (value.showVolumeButton) 2L else 3L),
+            "shrinkPaused" to BackupCell.Flag(value.shrinkPaused), "showArtist" to BackupCell.Flag(value.showArtist),
+        )
+        return preference("appearance", if (value.showVolumeButton) extended
+            else extended + ("showVolumeButton" to BackupCell.Flag(false)))
     }
 
     private fun appearanceEnvelopeFields(record: BackupRecord): Set<String> {
         val version = record.values["appearanceVersion"] ?: return appearanceFields
         if (version !is BackupCell.Integer) reject()
-        if (version.value != 2L) throw BackupException(BackupIssue.UNSUPPORTED_VERSION)
-        return appearanceV2Fields
+        return when (version.value) {
+            2L -> appearanceV2Fields
+            3L -> appearanceV3Fields
+            else -> throw BackupException(BackupIssue.UNSUPPORTED_VERSION)
+        }
     }
 
     fun appearance(record: BackupRecord): AppearanceOptions {
         val fields = appearanceEnvelopeFields(record)
         if (record.values.keys != fields) reject()
-        val extended = fields == appearanceV2Fields
+        val extended = fields != appearanceFields
         val value = AppearanceOptions(record.int("scalePercent"), record.int("horizontalMarginDp"),
             record.int("verticalMarginDp"), record.flag("compactPlaybackTitle"), record.flag("lyricsKeepBright"),
             enum<AppLanguage>(record.text("language")), if (extended) record.flag("shrinkPaused") else false,
-            if (extended) record.flag("showArtist") else true)
+            if (extended) record.flag("showArtist") else true,
+            if (fields == appearanceV3Fields) record.flag("showVolumeButton") else true)
         // 中性扩展必须继续使用原 envelope，保证旧 journal/current 的精确内容不变。
-        if (extended && value.hasLegacyPlaybackDisplay) reject()
+        if (fields == appearanceV2Fields && value.hasLegacyPlaybackDisplay) reject()
+        if (fields == appearanceV3Fields && value.showVolumeButton) reject()
         return value
     }
 

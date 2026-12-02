@@ -20,6 +20,9 @@ import io.github.onlinemo.meloxwatch.data.queue.QueueStoreIssue
 import io.github.onlinemo.meloxwatch.model.QueueCheckpoint
 import io.github.onlinemo.meloxwatch.model.QueueEntry
 import io.github.onlinemo.meloxwatch.model.QueueMutationRequest
+import io.github.onlinemo.meloxwatch.model.QueueNavigationBinding
+import io.github.onlinemo.meloxwatch.model.QueueNavigationReceipt
+import io.github.onlinemo.meloxwatch.model.QueueNavigationRequest
 import io.github.onlinemo.meloxwatch.model.QueueSeekBinding
 import io.github.onlinemo.meloxwatch.model.QueueSeekRequest
 import io.github.onlinemo.meloxwatch.model.QueueSnapshot
@@ -1063,6 +1066,91 @@ class QueuePlaybackCoordinator(
         val snapshot = _state.value.snapshot ?: return false
         val order = snapshot.currentPlaybackOrder ?: return false
         return manualQueueTarget(order, snapshot.entryCount, snapshot.mode.repeat, direction) != null
+    }
+
+    /** A read does not consume a seek preview, write a checkpoint, or require a known duration. */
+    internal fun navigationBinding(): QueueNavigationBinding? {
+        assertMain()
+        if (!acceptsSessionCommands() || _state.value.preparing) return null
+        return currentNavigationBinding()
+    }
+
+    /** A completion read adds current failure/output checks without revoking the recovery owner. */
+    internal fun completedNavigationBinding(expectedAfter: QueueNavigationBinding): QueueNavigationBinding? {
+        assertMain()
+        if (navigationBinding() != expectedAfter || _state.value.failure != null) return null
+        val window = loadedWindow ?: return null
+        if (window.generationId != expectedAfter.generationId || window.queueRevision != expectedAfter.queueRevision ||
+            window.totalCount != expectedAfter.entryCount || window.current.queueEntryId != expectedAfter.queueEntryId ||
+            window.current.playbackOrder != expectedAfter.playbackOrder || backend.playerError != null ||
+            backend.currentMediaItem?.mediaId != expectedAfter.queueEntryId) return null
+        // Player getters can flush callbacks; reject a fault or replacement observed during this read.
+        return expectedAfter.takeIf { navigationBinding() == it && _state.value.failure == null && backend.playerError == null }
+    }
+
+    internal fun navigationSessionState(): QueueNavigationSessionState {
+        assertMain()
+        return if (acceptsSessionCommands()) QueueNavigationSessionState(sessionId, backendGeneration)
+            else QueueNavigationSessionState()
+    }
+
+    private fun currentNavigationBinding(): QueueNavigationBinding? {
+        if (!acceptsSessionCommands()) return null
+        val saved = _state.value.snapshot ?: return null
+        val entry = saved.currentEntryId ?: return null
+        val order = saved.currentPlaybackOrder ?: return null
+        return QueueNavigationBinding(sessionId, backendGeneration, saved.generationId, saved.queueRevision,
+            entry, order, saved.entryCount, playbackCycle)
+    }
+
+    private suspend fun validateNavigationBinding(binding: QueueNavigationBinding): QueueSnapshot {
+        val saved = activeSnapshot()
+        if (currentNavigationBinding() != binding || saved.generationId != binding.generationId ||
+            saved.queueRevision != binding.queueRevision || saved.currentEntryId != binding.queueEntryId ||
+            saved.currentPlaybackOrder != binding.playbackOrder || saved.entryCount != binding.entryCount) {
+            throw QueuePlaybackException(QueuePlaybackFailure(QueuePlaybackIssue.CONFLICT, binding.queueEntryId))
+        }
+        return saved
+    }
+
+    /** The returned receipt follows durable selection and the actual backend preparation/seek. */
+    internal suspend fun navigate(request: QueueNavigationRequest): QueueNavigationReceipt = withContext(Dispatchers.Main.immediate) {
+        currentCoroutineContext().ensureActive()
+        val initial = validateNavigationBinding(request.binding)
+        val target = manualQueueTarget(request.binding.playbackOrder, initial.entryCount, initial.mode.repeat, request.direction)
+        // A boundary or a one-item repeat has no different track to select.
+        if (target == null || target == request.binding.playbackOrder) {
+            return@withContext QueueNavigationReceipt(request, request.binding, changed = false)
+        }
+        val play = backend.playWhenReady || resumeIntent
+        action(explicitPlayPreparation = play) { token ->
+            val active = validateNavigationBinding(request.binding)
+            val actualTarget = manualQueueTarget(request.binding.playbackOrder, active.entryCount, active.mode.repeat, request.direction)
+            if (actualTarget != target) throw QueuePlaybackException(QueuePlaybackFailure(QueuePlaybackIssue.CONFLICT))
+            val entry = queueStore.page(active.generationId, target, 1).singleOrNull()
+                ?: throw QueueStoreException(QueueStoreIssue.RECOVERY_REQUIRED)
+            currentCoroutineContext().ensureActive()
+            validateNavigationBinding(request.binding)
+            onUserIntentChanged()
+            resetRecoveryBudget()
+            selectInternal(active.generationId, active.queueRevision, entry.queueEntryId, play, 0, token,
+                manualTrackChange = true)
+            entry.queueEntryId
+        }.let { selected ->
+            currentCoroutineContext().ensureActive()
+            _state.value.failure?.let { throw QueuePlaybackException(it) }
+            val after = navigationBinding() ?: throw QueuePlaybackException(QueuePlaybackFailure(QueuePlaybackIssue.NOT_READY))
+            val durable = activeSnapshot()
+            currentCoroutineContext().ensureActive()
+            if (navigationBinding() != after || durable.generationId != after.generationId || durable.queueRevision != after.queueRevision ||
+                durable.currentEntryId != after.queueEntryId || durable.currentPlaybackOrder != after.playbackOrder ||
+                durable.entryCount != after.entryCount || after.queueEntryId != selected || after.playbackOrder != target ||
+                after.playbackCycle != Math.addExact(request.binding.playbackCycle, 1L) ||
+                backend.currentMediaItem?.mediaId != selected || loadedWindow?.current?.queueEntryId != selected) {
+                throw QueuePlaybackException(QueuePlaybackFailure(QueuePlaybackIssue.CONFLICT, selected))
+            }
+            QueueNavigationReceipt(request, after, changed = true)
+        }
     }
 
     internal fun navigateFromSession(direction: Int) {

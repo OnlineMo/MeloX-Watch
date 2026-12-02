@@ -36,7 +36,6 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchSettingStepper
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSettingTitle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSwitchRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
-import kotlin.math.roundToInt
 
 enum class AppearanceSection { OVERVIEW, THEMES, BACKGROUND, LAYOUT }
 
@@ -135,6 +134,11 @@ fun WatchAppearanceSettings(
 fun WatchPlaybackDisplayEntries(state: AppearanceEditorState, enabled: Boolean, onOpen: () -> Unit) {
     val options = state.appearance.settings?.options
     WatchSectionTitle(stringResource(R.string.watch_settings_playback_display))
+    WatchNavigationRow(if (options == null) stringResource(R.string.appearance_show_volume_button)
+        else stringResource(R.string.appearance_current_volume_button,
+            stringResource(if (options.showVolumeButton) R.string.appearance_on else R.string.appearance_off)),
+        WatchGlyph.VOLUME, enabled = enabled, onClick = onOpen)
+    WatchText(stringResource(R.string.appearance_volume_button_help))
     WatchNavigationRow(if (options == null) stringResource(R.string.appearance_compact_title)
         else stringResource(R.string.appearance_current_compact,
             stringResource(if (options.compactPlaybackTitle) R.string.appearance_on else R.string.appearance_off)),
@@ -160,6 +164,8 @@ private fun CurrentValues(state: AppearanceEditorState) {
             stringResource(if (appearance.compactPlaybackTitle) R.string.appearance_on else R.string.appearance_off)))
         WatchText(stringResource(R.string.appearance_current_bright,
             stringResource(if (appearance.lyricsKeepBright) R.string.appearance_on else R.string.appearance_off)))
+        WatchText(stringResource(R.string.appearance_current_volume_button,
+            stringResource(if (appearance.showVolumeButton) R.string.appearance_on else R.string.appearance_off)))
         WatchText(stringResource(R.string.appearance_current_language, stringResource(languageLabel(appearance.language))))
     }
     val background = state.background.settings?.options
@@ -378,6 +384,9 @@ private fun LayoutSettings(state: AppearanceEditorState, model: AppearanceViewMo
 @Composable
 private fun PlaybackDisplaySettings(state: AppearanceEditorState, model: AppearanceViewModel) {
     val options = state.draftAppearance
+    WatchSwitchRow(stringResource(R.string.appearance_show_volume_button), options.showVolumeButton, state.editable,
+        onChange = { model.changeAppearance(options.copy(showVolumeButton = it)) })
+    WatchText(stringResource(R.string.appearance_volume_button_help))
     WatchSwitchRow(stringResource(R.string.appearance_compact_title), options.compactPlaybackTitle, state.editable,
         onChange = { model.changeAppearance(options.copy(compactPlaybackTitle = it)) })
     WatchText(stringResource(R.string.appearance_compact_title_help))

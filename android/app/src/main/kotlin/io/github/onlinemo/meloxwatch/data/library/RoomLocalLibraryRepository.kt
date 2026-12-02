@@ -957,6 +957,10 @@ class RoomLocalLibraryRepository(
         if (!database.hasCurrentWriterTransaction()) fail(LibraryIssue.RECOVERY_REQUIRED)
         pageLimit(limit)
         if (cursor != null) {
+            // A full same-title prefix avoids sorting unrelated title groups; short/filtered groups
+            // retain the general candidate and complete fallback in this same writer transaction.
+            val titleGroup = readTrackCursorWindowUnlocked(view, cursor, limit, before, sameTitleGroup = true)
+            if (titleGroup != null) return titleGroup
             val candidate = readTrackCursorWindowUnlocked(view, cursor, limit, before)
             if (candidate != null) return candidate
         }
@@ -965,8 +969,15 @@ class RoomLocalLibraryRepository(
     }
 
     private suspend fun readTrackCursorWindowUnlocked(view: LibraryViewToken, cursor: LibraryCursor,
-        limit: Int, before: Boolean): List<LibraryRowRecord>? {
-        val query = LibrarySql.rowsForTrackCursor(view, cursor, limit, before) ?: return null
+        limit: Int, before: Boolean, sameTitleGroup: Boolean = false): List<LibraryRowRecord>? {
+        if (sameTitleGroup) {
+            val probe = LibrarySql.rawTitleCursorGroupCount(view, cursor, before, limit) ?: return null
+            val count = dao.scalar(probe)
+            currentCoroutineContext().ensureActive()
+            // A short raw group cannot form the complete page, so skip its access/artist projection.
+            if (count < limit.toLong()) return null
+        }
+        val query = LibrarySql.rowsForTrackCursor(view, cursor, limit, before, sameTitleGroup) ?: return null
         val rows = dao.rows(query)
         currentCoroutineContext().ensureActive()
         // raw 前窗有限，任何短窗都不能证明原页完整；缺值和过滤仍由原查询恢复。
@@ -980,6 +991,17 @@ class RoomLocalLibraryRepository(
         before: Boolean): Boolean {
         currentCoroutineContext().ensureActive()
         if (!database.hasCurrentWriterTransaction()) fail(LibraryIssue.RECOVERY_REQUIRED)
+        val titleProbe = LibrarySql.rawTitleCursorGroupCount(view, cursor, before, limit = 1)
+        if (titleProbe != null) {
+            val populated = dao.scalar(titleProbe) != 0L
+            currentCoroutineContext().ensureActive()
+            if (populated) {
+                val titleGroup = checkNotNull(LibrarySql.hasBeyondForTrackCursor(view, cursor, before, sameTitleGroup = true))
+                val found = dao.scalar(titleGroup) != 0L
+                currentCoroutineContext().ensureActive()
+                if (found) return true
+            }
+        }
         val query = LibrarySql.hasBeyondForTrackCursor(view, cursor, before)
         if (query != null) {
             val found = dao.scalar(query) != 0L

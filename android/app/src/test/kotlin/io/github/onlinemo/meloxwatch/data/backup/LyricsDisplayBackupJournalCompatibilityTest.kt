@@ -161,6 +161,54 @@ class LyricsDisplayBackupJournalCompatibilityTest {
         } finally { journal.close() }
     }
 
+    @Test(timeout = 30_000L)
+    fun volumeButtonForwardAndRollbackRetainVersionTwoAndThreeJournalImages() {
+        val root = BackupPrivateDirectory.open(temporary.newFolder())
+        var journal = BackupRestoreJournal.open(root)
+        try {
+            val options = AppearanceBackgroundLegacyFixtures.appearance.options.copy(shrinkPaused = true, showArtist = false)
+            val before = BackupConfigVersion(41L, BackupPreferencesCodec.appearance(options))
+            val target = BackupPreferencesCodec.appearance(options.copy(showVolumeButton = false))
+            assertEquals(BackupCell.Integer(2L), before.record.values["appearanceVersion"])
+            assertEquals(BackupCell.Integer(3L), target.values["appearanceVersion"])
+            val configurations = BackupTestFixtures.preferences() + ("appearance" to before)
+            val incoming = root.newGeneration()
+            val baseline = root.newGeneration()
+            journal.registerGeneration(incoming.ownership())
+            journal.registerGeneration(baseline.ownership())
+            val run = BackupRestoreRun(stableUuid("volume-appearance-run", incoming.root.name),
+                stableUuid("volume-appearance-export", incoming.root.name), BackupTestFixtures.ARCHIVE_SHA256,
+                incoming.root.name, baseline.root.name, setOf(BackupScope.PREFERENCES), BackupMergeMode.REPLACE_SELECTED,
+                "1".repeat(64))
+            journal.begin(run, configurations, ThemeStorageRecords.encode(ThemeCatalog()))
+            journal.configureTargets(run.id, configurations.mapValues { if (it.key == "appearance") target else it.value.record })
+            journal.planConfig(run.id, BackupConfigDirection.FORWARD, before, target)
+            val originals = payloads(root, "appearance")
+            assertArrayEquals(BackupJsonCodec.record(before.record), originals.getValue("beforePayload"))
+            assertArrayEquals(BackupJsonCodec.record(target), originals.getValue("forwardPayload"))
+            journal.close()
+            journal = BackupRestoreJournal.open(root)
+            val pending = journal.configs().single { it.key == "appearance" }
+            assertNull(pending.confirmedRevision)
+            assertTrue(pending.before.record.sameContent(before.record))
+            assertTrue(pending.attemptTarget!!.sameContent(target))
+            assertPayloadsEqual(originals, payloads(root, "appearance"))
+            val accepted = BackupConfigVersion(42L, target)
+            journal.confirmConfig(run.id, accepted)
+            journal.beginRollback(run.id)
+            journal.planConfig(run.id, BackupConfigDirection.ROLLBACK, accepted, before.record)
+            journal.confirmConfig(run.id, BackupConfigVersion(43L, before.record))
+            journal.close()
+            journal = BackupRestoreJournal.open(root)
+            val restored = journal.configs().single { it.key == "appearance" }
+            assertEquals(BackupConfigDirection.ROLLBACK, restored.direction)
+            assertEquals(43L, restored.confirmedRevision)
+            assertTrue(restored.attemptTarget!!.sameContent(before.record))
+            assertArrayEquals(originals.getValue("beforePayload"), payloads(root, "appearance").getValue("beforePayload"))
+            assertArrayEquals(originals.getValue("forwardPayload"), payloads(root, "appearance").getValue("forwardPayload"))
+        } finally { journal.close() }
+    }
+
     private fun begin(root: BackupPrivateDirectory, journal: BackupRestoreJournal,
         beforeDisplay: BackupConfigVersion): Pair<BackupRestoreRun, Map<String, BackupConfigVersion>> {
         val incoming = root.newGeneration()

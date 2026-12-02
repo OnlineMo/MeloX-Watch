@@ -87,6 +87,19 @@ class ServiceMediaVolumeClient(
     private val dispatch: (MediaVolumeClientContext, SessionCommand, Bundle) -> ListenableFuture<SessionResult>?,
     private val onUnsettledReply: (connectionGeneration: Long) -> Unit,
 ) {
+    private var onSnapshotSettled: (MediaVolumeSnapshot) -> Unit = {}
+
+    /** Keep the original four-argument and trailing-lambda constructor bindings unchanged. */
+    constructor(
+        scope: CoroutineScope,
+        currentContext: () -> MediaVolumeClientContext,
+        dispatch: (MediaVolumeClientContext, SessionCommand, Bundle) -> ListenableFuture<SessionResult>?,
+        onUnsettledReply: (connectionGeneration: Long) -> Unit,
+        onSnapshotSettled: (MediaVolumeSnapshot) -> Unit,
+    ) : this(scope, currentContext, dispatch, onUnsettledReply) {
+        this.onSnapshotSettled = onSnapshotSettled
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private val callbackExecutor = Executor { command -> handler.post(command) }
     private val mutableState = MutableStateFlow(ServiceMediaVolumeUiState())
@@ -226,14 +239,14 @@ class ServiceMediaVolumeClient(
      * 晚到回执不产生成功触觉。
      * 这是不可撤销会话命令的有界回执收尾，回复截止会要求宿主释放连接，而非忽略取消继续写。
      */
-    suspend fun rotary(step: RotaryStep): Boolean {
+    suspend fun rotary(step: RotaryStep, expectedContext: MediaVolumeClientContext? = null): Boolean {
         checkMain()
         currentCoroutineContext().ensureActive()
         if (step.target != RotaryTarget.MEDIA_VOLUME) return false
         val caller = currentCoroutineContext()[Job]
         val changed = suspendCoroutine<Boolean> { continuation ->
             val request = startRequest(MediaVolumeCommands.adjust, MediaVolumeCommands.adjustArguments(step.delta),
-                caller = caller, onSettled = { continuation.resume(it) })
+                caller = caller, onSettled = { continuation.resume(it) }, expectedContext = expectedContext)
             if (request == null) continuation.resume(false)
         }
         currentCoroutineContext().ensureActive()
@@ -292,13 +305,15 @@ class ServiceMediaVolumeClient(
         expectedDraft: VolumeDraft? = null,
         caller: Job? = null,
         onSettled: ((Boolean) -> Unit)? = null,
+        expectedContext: MediaVolumeClientContext? = null,
     ): VolumeRequest? {
         if (admitting || pending != null || draft != null && draft !== expectedDraft) return null
         admitting = true
         val epoch = uiEpoch
         try {
             val context = currentContext()
-            if (!eligible(context) || uiEpoch != epoch || caller?.isActive == false) return null
+            if (!eligible(context) || uiEpoch != epoch || caller?.isActive == false ||
+                expectedContext != null && context != expectedContext) return null
             if (expectedDraft != null && (draft !== expectedDraft || expectedDraft.epoch != epoch ||
                     !sameOwner(expectedDraft.context, context) ||
                     context.route.known && context.route != expectedDraft.observed.route)) return null
@@ -354,6 +369,7 @@ class ServiceMediaVolumeClient(
         } else null
         val context = currentContext()
         var changed = false
+        var observed: MediaVolumeSnapshot? = null
         if (isCurrent(request, context)) {
             if (result == null) failedReply(request)
             else if (request.command == MediaVolumeCommands.read && context.route.known &&
@@ -383,6 +399,7 @@ class ServiceMediaVolumeClient(
                 mutableState.value = ServiceMediaVolumeUiState(snapshot = result.snapshot, ownerId = uiEpoch,
                     phase = mutableState.value.phase, issue = result.issue)
                 changed = result.accepted && result.changed
+                if (result.accepted && result.issue == null) observed = result.snapshot
             }
         } else {
             val issue = mutableState.value.issue?.takeIf { request.retired }
@@ -394,7 +411,7 @@ class ServiceMediaVolumeClient(
                 issue = issue)
             if (eligible(context) && !retryRequired) refreshRequested = true
         }
-        finish(request, changed && isCurrent(request, currentContext()))
+        finish(request, changed && isCurrent(request, currentContext()), observed)
     }
 
     private fun failedReply(request: VolumeRequest) {
@@ -404,7 +421,7 @@ class ServiceMediaVolumeClient(
             issue = ServiceMediaVolumeIssue.UNAVAILABLE)
     }
 
-    private fun finish(request: VolumeRequest, changed: Boolean) {
+    private fun finish(request: VolumeRequest, changed: Boolean, observed: MediaVolumeSnapshot? = null) {
         if (pending !== request) return
         request.deadline?.let(handler::removeCallbacks)
         // IDLE 观察者也可能同步发起操作；回执结算返回前仍持原槽。
@@ -415,10 +432,27 @@ class ServiceMediaVolumeClient(
             pending = null
             mutableState.value = mutableState.value.copy(phase = MediaVolumeClientPhase.IDLE)
         }
+        observed?.let { notifySettledSnapshot(request, it) }
         if (refreshRequested && !retryRequired && !admitting) {
             refreshRequested = false
             requestFreshRead()
         }
+    }
+
+    /** Display changes follow both the original reply and the rotary caller, never its COMMITTING publication. */
+    private fun notifySettledSnapshot(request: VolumeRequest, snapshot: MediaVolumeSnapshot) {
+        val deliver = Runnable {
+            checkMain()
+            if (pending != null || draft != null || admitting || request.caller?.isCancelled == true ||
+                mutableState.value.snapshot != snapshot ||
+                !ownsContext(request, currentContext())) return@Runnable
+            try { onSnapshotSettled(snapshot) } catch (_: RuntimeException) {
+                // Display notification cannot prevent the original slot from completing or restart a write.
+            }
+        }
+        val caller = request.caller
+        if (caller == null) deliver.run()
+        else caller.invokeOnCompletion { if (!caller.isCancelled) handler.post(deliver) }
     }
 
     private fun editable(gestureId: String): VolumeDraft? {
@@ -445,7 +479,10 @@ class ServiceMediaVolumeClient(
     }
 
     private fun isCurrent(request: VolumeRequest, context: MediaVolumeClientContext): Boolean =
-        !request.retired && request.epoch == uiEpoch && request.caller?.isActive != false &&
+        request.caller?.isActive != false && ownsContext(request, context)
+
+    private fun ownsContext(request: VolumeRequest, context: MediaVolumeClientContext): Boolean =
+        !request.retired && request.epoch == uiEpoch &&
             eligible(context) && sameOwner(request.context, context) &&
             (request.command == MediaVolumeCommands.read || request.context.route == context.route)
 

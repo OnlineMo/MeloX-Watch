@@ -825,8 +825,9 @@ class AppearanceViewModel(
             val options = current.draftAppearance
             val legacy = arrayListOf(revision.toString(), options.scalePercent.toString(), options.horizontalMarginDp.toString(),
                 options.verticalMarginDp.toString(), options.compactPlaybackTitle.toString(), options.lyricsKeepBright.toString(), options.language.name)
-            if (options.hasLegacyPlaybackDisplay) legacy else arrayListOf("2").apply {
+            if (options.hasLegacyPlaybackDisplay) legacy else arrayListOf(if (options.showVolumeButton) "2" else "3").apply {
                 addAll(legacy); add(options.shrinkPaused.toString()); add(options.showArtist.toString())
+                if (!options.showVolumeButton) add(options.showVolumeButton.toString())
             }
         } else null
         val backgroundRevision = current.backgroundBaseRevision
@@ -855,14 +856,16 @@ class AppearanceViewModel(
 
     private fun restoredAppearance(): Pair<Long, AppearanceOptions>? {
         return try {
-            val stored = restoredValues(KEY_APPEARANCE, 7, 10) ?: return null
-            val extended = stored.size == 10
-            if (extended && stored[0] != "2") return null
+            val stored = restoredValues(KEY_APPEARANCE, 7, 10, 11) ?: return null
+            val extended = stored.size != 7
+            val version = if (stored.size == 11) "3" else "2"
+            if (extended && stored[0] != version) return null
             val values = if (extended) stored.subList(1, 8) else stored
             val revision = values[0].toLong().takeIf { it >= 0L } ?: return null
             revision to AppearanceOptions(values[1].toInt(), values[2].toInt(), values[3].toInt(),
                 values[4].toBooleanStrict(), values[5].toBooleanStrict(), AppLanguage.valueOf(values[6]),
-                if (extended) stored[8].toBooleanStrict() else false, if (extended) stored[9].toBooleanStrict() else true)
+                if (extended) stored[8].toBooleanStrict() else false, if (extended) stored[9].toBooleanStrict() else true,
+                if (stored.size == 11) stored[10].toBooleanStrict() else true)
         } catch (_: IllegalArgumentException) { null }
     }
 
