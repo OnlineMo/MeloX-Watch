@@ -1,5 +1,6 @@
 package io.github.onlinemo.meloxwatch.ui
 
+import android.content.ComponentName
 import android.os.Looper
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
@@ -7,6 +8,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.onlinemo.meloxwatch.MeloXApplication
+import io.github.onlinemo.meloxwatch.playback.ProbePlaybackService
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +37,9 @@ class ProbeNavigationViewModelTest {
 
     @Test(timeout = 15_000L)
     fun pageMotionRetainsRealFocusAndOnlyItsExactTokenCanRestoreInputAdmission(): Unit {
+        val app = RuntimeEnvironment.getApplication() as MeloXApplication
+        // Window/input ownership does not require a service; bind refusal avoids an unspecified callback.
+        Shadows.shadowOf(app).declareComponentUnbindable(ComponentName(app, ProbePlaybackService::class.java))
         val model = createModel(SavedStateHandle())
         val presentation = model.bindUiPresentation(update = {}, retire = {})
         try {
@@ -62,7 +67,10 @@ class ProbeNavigationViewModelTest {
             assertFalse(model.canUsePage(ProbePage.HOME))
             model.setWindowFocused(true)
             assertTrue(model.canUsePage(ProbePage.HOME))
-        } finally { presentation.close() }
+        } finally {
+            try { model.onBackground() }
+            finally { presentation.close() }
+        }
     }
 
     @Test(timeout = 15_000L)

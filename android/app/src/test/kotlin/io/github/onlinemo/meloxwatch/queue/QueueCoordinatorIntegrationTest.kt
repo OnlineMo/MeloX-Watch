@@ -176,6 +176,8 @@ class QueueCoordinatorIntegrationTest {
         val command = LibraryQueueCommand(visible.viewId, "radio-full-pool", before.generationId, before.queueRevision,
             null, visible.revision, visible.totalCount, null, before.currentEntryId,
             QueueMode(true, QueueRepeatMode.LIST), LibraryQueueAction.REPLACE_SHUFFLE_POOL)
+        // seed的预检保留在原追踪中；单次Radio预算只比较本次冻结队列的新增读取。
+        val readsBefore = reads.size
         val first = commitLibraryQueue(library, command)
         assertEquals(205L, first.snapshot.entryCount)
         assertEquals(libraryReplacementStart(command), first.snapshot.currentOriginalOrder)
@@ -191,15 +193,17 @@ class QueueCoordinatorIntegrationTest {
         assertEquals((0L until 205L).toSet(), complete.map { it.originalOrder }.toSet())
         assertEquals((0L until 205L).toList(), complete.map { it.playbackOrder })
         assertEquals(205, complete.map { it.queueEntryId }.toSet().size)
-        assertTrue(reads.size <= 3)
+        assertTrue("Radio预检读取超过三项窗口", reads.size - readsBefore <= 3)
         library.closeView(visible.viewId)
         val counts = library.counts()
         val prepared = operations.prepares
+        val previousReads = reads.toList()
         val replay = commitLibraryQueue(library, command)
         assertTrue(replay.wasReplay)
         assertEquals(first.appliedGenerationId, replay.appliedGenerationId)
         assertEquals(counts, library.counts())
         assertEquals(prepared, operations.prepares)
+        assertEquals(previousReads, reads)
         assertEquals(complete, store.page(first.snapshot.generationId, 0L) +
             store.page(first.snapshot.generationId, 100L) + store.page(first.snapshot.generationId, 200L))
     }
