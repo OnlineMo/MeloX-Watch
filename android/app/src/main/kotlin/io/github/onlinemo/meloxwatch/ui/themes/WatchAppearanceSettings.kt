@@ -20,6 +20,8 @@ import io.github.onlinemo.meloxwatch.data.themes.AppearanceIssue
 import io.github.onlinemo.meloxwatch.data.themes.BuiltinTheme
 import io.github.onlinemo.meloxwatch.data.themes.PlaybackBackgroundIssue
 import io.github.onlinemo.meloxwatch.data.themes.PlaybackBackgroundLimits
+import io.github.onlinemo.meloxwatch.ui.watch.WatchSettingSlider
+import kotlin.math.roundToInt
 import io.github.onlinemo.meloxwatch.data.themes.ThemeBackgroundMode
 import io.github.onlinemo.meloxwatch.data.themes.ThemeChoice
 import io.github.onlinemo.meloxwatch.data.themes.ThemeIssue
@@ -296,6 +298,18 @@ private fun BackgroundSettings(state: AppearanceEditorState, model: AppearanceVi
     }
     WatchActionRow(stringResource(R.string.appearance_background_defaults), state.editable) { model.resetBackgroundDraft() }
     WatchActionRow(stringResource(R.string.appearance_save_background), state.canSaveBackground, primary = true) { model.saveBackground() }
+    WatchSectionTitle(stringResource(R.string.appearance_cover_information))
+    val appearance = state.draftAppearance
+    WatchSwitchRow(stringResource(R.string.appearance_shrink_paused), appearance.shrinkPaused, state.editable,
+        onChange = { model.changeAppearance(appearance.copy(shrinkPaused = it)) })
+    WatchSwitchRow(stringResource(R.string.appearance_show_artist), appearance.showArtist, state.editable,
+        onChange = { model.changeAppearance(appearance.copy(showArtist = it)) })
+    WatchText(stringResource(R.string.appearance_cover_information_help))
+    if (state.appearance.settings != null && state.appearanceBaseRevision != state.appearance.settings.revision) {
+        WatchText(stringResource(R.string.appearance_options_conflict_help), error = true)
+        WatchActionRow(stringResource(R.string.appearance_review_changes), state.editable) { model.reviewAppearanceDraft() }
+    }
+    WatchActionRow(stringResource(R.string.appearance_save_options), state.canSaveAppearance, primary = true) { model.saveAppearance() }
 }
 
 @Composable
@@ -314,6 +328,13 @@ private fun BackgroundParameters(state: AppearanceEditorState, model: Appearance
         onDecrease = { model.changeBackground(options.copy(darkMaskPercent = (options.darkMaskPercent - 5).coerceAtLeast(0))) },
         onIncrease = { model.changeBackground(options.copy(darkMaskPercent = (options.darkMaskPercent + 5).coerceAtMost(100))) })
     WatchText(stringResource(R.string.appearance_mask_help))
+    WatchSettingSlider(stringResource(R.string.appearance_saturation),
+        stringResource(R.string.appearance_percent, options.saturationPercent), options.saturationPercent.toFloat(),
+        50f..150f, 1f, state.editable && options.supportsSaturation,
+        onValueChange = { model.changeBackground(options.copy(saturationPercent = it.roundToInt().coerceIn(50, 150))) },
+        // 统一保存确认整份草稿；结束滑动不顺带提交未确认的图片。
+        onValueChangeFinished = {})
+    if (!options.supportsSaturation) WatchText(stringResource(R.string.appearance_saturation_unavailable))
 }
 
 @Composable

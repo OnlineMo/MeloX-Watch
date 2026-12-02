@@ -66,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -181,6 +182,11 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchNowPlayingPage
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackPages
 import io.github.onlinemo.meloxwatch.ui.watch.WatchProgressBar
 import io.github.onlinemo.meloxwatch.ui.watch.WatchWindowRuntime
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPowerSnapshot
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPowerSnapshot
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPowerStatus
+import io.github.onlinemo.meloxwatch.ui.watch.watchBatteryLevelText
+import io.github.onlinemo.meloxwatch.ui.watch.watchPowerSaveStatusText
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.watch.WatchValueActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchConfirmationPanel
@@ -747,6 +753,14 @@ private fun ProbeApp(
     val fullWindowCircle = completeRoundClipInWindow(activity)
     val physicalCircle = fullWindowCircle.takeIf { LocalConfiguration.current.isScreenRound }
     val presented = activityBinding.isCurrent && windowVisibility.visible
+    DisposableEffect(watchWindowRuntime, presented) {
+        val lease = if (presented) watchWindowRuntime.acquirePowerLease() else null
+        onDispose { lease?.close() }
+    }
+    val powerSnapshot = if (presented) {
+        val actual by watchWindowRuntime.powerState.collectAsStateWithLifecycle()
+        actual
+    } else WatchPowerSnapshot()
     LaunchedEffect(about.pickerRequest, state.page, presented) {
         if (presented && state.page == ProbePage.HELP) about.pickerRequest?.let(launchHelpExportPicker)
     }
@@ -1130,7 +1144,8 @@ private fun ProbeApp(
                     WatchRowEdgeContext(circle) { exactPage?.visibleNow == true }
                 }
             }
-            CompositionLocalProvider(LocalWatchRowEdgeContext provides rowEdges) {
+            CompositionLocalProvider(LocalWatchRowEdgeContext provides rowEdges,
+                LocalWatchPowerSnapshot provides powerSnapshot) {
             if (page == ProbePage.BACKUP) {
                 val targetRequest = backupViewModel.pendingRelinkTargetRequest
                 if (targetRequest != null) {
@@ -1404,6 +1419,9 @@ private fun ProbeApp(
                             ProbePage.TRANSFER -> watchTransferContent(transfer, transferViewModel, visiblePage,
                                 onAppearance = { openAppearance(AppearanceSection.OVERVIEW) })
                             ProbePage.DEVICE -> item { DeviceDetails() }
+                            ProbePage.SETTINGS_BATTERY -> item {
+                                if (visiblePage) WatchPowerStatus(powerSnapshot)
+                            }
                             ProbePage.SEEK -> item { SeekControls(state, viewModel) }
                             ProbePage.VOLUME -> item { MediaVolumeControls(viewModel) }
                             ProbePage.SLEEP_TIMER -> item {
@@ -1786,6 +1804,13 @@ private fun LazyListScope.settingsRootContent(model: ProbeViewModel, visible: Bo
     homeSection("settings:group:watch", R.string.watch_settings_watch)
     settingsNavigation("settings:watch", R.string.watch_settings_haptics_display, WatchGlyph.INFO,
         ProbePage.SETTINGS_WATCH, model, enabled, origin = ProbePage.SETTINGS)
+    item(key = "settings:battery") {
+        val snapshot = LocalWatchPowerSnapshot.current
+        WatchNavigationRow(stringResource(R.string.watch_power_title), WatchGlyph.MOON, enabled = enabled,
+            detail = stringResource(R.string.watch_power_summary, watchBatteryLevelText(snapshot), watchPowerSaveStatusText(snapshot))) {
+            if (visibleNow() && model.canUsePage(ProbePage.SETTINGS)) model.showPage(ProbePage.SETTINGS_BATTERY)
+        }
+    }
     homeSection("settings:group:data", R.string.watch_settings_data_group)
     settingsNavigation("settings:storage", R.string.watch_settings_data, WatchGlyph.FOLDER,
         ProbePage.SETTINGS_DATA, model, enabled, origin = ProbePage.SETTINGS)
@@ -2090,14 +2115,21 @@ private fun NowPlayingContent(
     val rotaryAxis = rememberRotaryAxisSteps()
     val track = entry.playingTrack
     val labels = playbackMetadataLabels(state, entry)
-    val heroTitle = compactPlaybackTitle(labels.title, LocalWatchAppearance.current.compactPlaybackTitle)
-    WatchNowPlayingPage(screenShape, heroTitle, labels.artist.takeIf { playback.hasMedia },
+    val appearance = LocalWatchAppearance.current
+    val heroTitle = compactPlaybackTitle(labels.title, appearance.compactPlaybackTitle)
+    val coverScale = if (appearance.shrinkPaused && playback.hasMedia && !playback.isPlaying) 0.94f else 1f
+    WatchNowPlayingPage(screenShape, heroTitle, labels.artist.takeIf { playback.hasMedia && appearance.showArtist },
         stringResource(R.string.watch_open_menu), { if (visibleNow() && viewModel.canUsePage(ProbePage.PLAYBACK)) onMenu() },
         volumeLabel = stringResource(R.string.input_media_volume_title),
         onVolume = { if (visibleNow() && viewModel.canUsePage(ProbePage.PLAYBACK)) viewModel.showPage(ProbePage.VOLUME) },
         artwork = { size ->
-            if (track == null && playback.mediaId != null) OnlineNowPlayingArtwork(playback.mediaId, visible, size)
-            else NowPlayingArtwork(track, artworkPath, artworkRevision, visible, size)
+            val scale = if (coverScale == 1f) Modifier else Modifier.graphicsLayer {
+                scaleX = coverScale; scaleY = coverScale
+            }
+            Box(scale) {
+                if (track == null && playback.mediaId != null) OnlineNowPlayingArtwork(playback.mediaId, visible, size)
+                else NowPlayingArtwork(track, artworkPath, artworkRevision, visible, size)
+            }
         },
         transport = { centerSize, horizontal, reference -> WatchTransport(state, viewModel, centerSize, horizontal, reference, visibleNow) },
         isPresentedNow = visibleNow,
@@ -2705,6 +2737,7 @@ private fun pageTitle(page: ProbePage): Int = when (page) {
     ProbePage.SETTINGS_AUDIO -> R.string.watch_settings_audio
     ProbePage.SETTINGS_PLAYBACK -> R.string.watch_settings_behavior
     ProbePage.SETTINGS_CONTROLS -> R.string.watch_settings_controls
+    ProbePage.SETTINGS_BATTERY -> R.string.watch_power_title
     ProbePage.DSP -> R.string.dsp_title
     ProbePage.QUEUE -> R.string.playback_queue
     ProbePage.LIBRARY -> R.string.library_title

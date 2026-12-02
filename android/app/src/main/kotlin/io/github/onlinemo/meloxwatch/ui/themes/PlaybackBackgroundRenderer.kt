@@ -46,10 +46,12 @@ data class PlaybackBackgroundRequest(
         val size = renderSize(viewport)
         val crop = if (options.mode == ThemeBackgroundMode.CUSTOM_IMAGE) options.crop else BackgroundCrop()
         val clip = viewport.roundClip
-        return backgroundKey("background-render-v1", options.mode.name, image?.pixelKey().orEmpty(),
+        val legacy = backgroundKey("background-render-v1", options.mode.name, image?.pixelKey().orEmpty(),
             snapshot.effectiveManifest.palette.background.toString(), size.width.toString(), size.height.toString(),
             viewport.widthPx.toString(), viewport.heightPx.toString(), clip?.centerX.toString(), clip?.centerY.toString(), clip?.radius.toString(),
             options.effectiveBlur.toString(), crop.zoom.toString(), crop.horizontal.toString(), crop.vertical.toString())
+        return if (options.effectiveSaturationPercent == 100) legacy else
+            backgroundKey("background-render-v2", legacy, options.effectiveSaturationPercent.toString())
     }
 }
 
@@ -159,6 +161,20 @@ class PlaybackBackgroundRenderer(
                 }
             }
             signal.throwIfCanceled()
+            val saturation = request.options.effectiveSaturationPercent
+            if (saturation != 100) {
+                val factor = saturation / 100f
+                for (index in output.indices) {
+                    if (index and 255 == 0) signal.throwIfCanceled()
+                    val pixel = output[index]
+                    val red = pixel ushr 16 and 255
+                    val green = pixel ushr 8 and 255
+                    val blue = pixel and 255
+                    val luminance = red * 0.213f + green * 0.715f + blue * 0.072f
+                    fun channel(value: Int): Int = (luminance + (value - luminance) * factor).roundToInt().coerceIn(0, 255)
+                    output[index] = rgb(channel(red), channel(green), channel(blue))
+                }
+            }
             val reservation = bitmaps.reserve(outputPixels * 4L)
             try {
                 // The colors overload creates an immutable bitmap; no publication copy is needed.

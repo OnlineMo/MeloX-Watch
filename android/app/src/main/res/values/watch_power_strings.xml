@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_power_title">Battery and power saving</string>
+    <string name="watch_power_battery">Battery</string>
+    <string name="watch_power_mode">System power saving</string>
+    <string name="watch_power_percent">%1$d%%</string>
+    <string name="watch_power_unknown">Unknown</string>
+    <string name="watch_power_on">On</string>
+    <string name="watch_power_off">Off</string>
+    <string name="watch_power_mode_status">System power saving: %1$s</string>
+    <string name="watch_power_summary">%1$s · %2$s</string>
+    <string name="watch_power_clock_status">%1$s, %2$s</string>
+    <string name="watch_power_system_help">This page shows the current system state. Power saving can be changed in system settings.</string>
+</resources>

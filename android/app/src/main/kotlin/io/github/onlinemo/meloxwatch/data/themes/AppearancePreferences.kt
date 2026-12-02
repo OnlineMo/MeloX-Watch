@@ -8,6 +8,8 @@ data class AppearanceOptions(
     val compactPlaybackTitle: Boolean = false,
     val lyricsKeepBright: Boolean = false,
     val language: AppLanguage = AppLanguage.SYSTEM,
+    val shrinkPaused: Boolean = false,
+    val showArtist: Boolean = true,
 ) {
     init {
         require(scalePercent in 85..120 && scalePercent % 5 == 0)
@@ -15,6 +17,7 @@ data class AppearanceOptions(
     }
 
     val scale: Float get() = scalePercent / 100f
+    val hasLegacyPlaybackDisplay: Boolean get() = !shrinkPaused && showArtist
 }
 
 enum class AppLanguage { SYSTEM, SIMPLIFIED_CHINESE, ENGLISH }
