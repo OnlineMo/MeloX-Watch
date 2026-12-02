@@ -6,7 +6,10 @@
     <string name="local_radio_all_detail">All currently readable, visible library music</string>
     <string name="local_radio_recent">Recently added</string>
     <string name="local_radio_recent_detail">Readable music first added in the last 30 days</string>
-    <string name="local_radio_confirm">Play %1$s · %2$d tracks?</string>
+    <plurals name="local_radio_confirm">
+        <item quantity="one">Play %1$s · %2$d track?</item>
+        <item quantity="other">Play %1$s · %2$d tracks?</item>
+    </plurals>
     <string name="local_radio_replace_scope">Replace the entire queue with this music pool, start at a random track and repeat the complete shuffle order. Later library changes do not alter this queue.</string>
     <string name="local_radio_confirm_play">Replace queue and play</string>
     <string name="local_radio_preparing">Preparing all music in this pool…</string>

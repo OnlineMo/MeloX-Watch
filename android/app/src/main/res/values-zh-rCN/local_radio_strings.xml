@@ -6,7 +6,9 @@
     <string name="local_radio_all_detail">音乐库当前可读且未隐藏的全部音乐</string>
     <string name="local_radio_recent">最近新增</string>
     <string name="local_radio_recent_detail">近 30 天首次加入且当前可读的音乐</string>
-    <string name="local_radio_confirm">播放%1$s · 共 %2$d 首？</string>
+    <plurals name="local_radio_confirm">
+        <item quantity="other">播放%1$s · 共 %2$d 首？</item>
+    </plurals>
     <string name="local_radio_replace_scope">用此音乐池替换完整队列，从随机一首开始，按完整随机顺序列表循环。之后的曲库变化不会改动此队列。</string>
     <string name="local_radio_confirm_play">替换队列并播放</string>
     <string name="local_radio_preparing">正在准备音乐池内的全部音乐…</string>

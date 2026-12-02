@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -64,7 +65,9 @@ internal fun LazyListScope.localRadioContent(
     }
     if (!state.cleanupPending) state.confirmation?.let { draft ->
         item(key = "radio:confirmation:${draft.command.operationId}") {
-            WatchText(stringResource(R.string.local_radio_confirm, stringResource(poolTitle(draft.pool)), draft.command.viewCount), primary = true)
+            // Only the plural category uses a small quantity; the formatted count stays Long.
+            WatchText(pluralStringResource(R.plurals.local_radio_confirm, if (draft.command.viewCount == 1L) 1 else 2,
+                stringResource(poolTitle(draft.pool)), draft.command.viewCount), primary = true)
             if (!state.working) {
                 WatchText(stringResource(R.string.queue_order_shuffle) + " · " + stringResource(R.string.queue_repeat_list))
                 WatchActionRow(stringResource(R.string.local_radio_confirm_play), enabled, primary = true) {
