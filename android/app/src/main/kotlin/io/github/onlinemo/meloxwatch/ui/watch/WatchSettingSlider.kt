@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -63,7 +64,8 @@ fun WatchSettingSlider(
     val colors = LocalWatchThemeColors.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val radius = with(LocalDensity.current) { 6.dp.toPx() }
+    val density = LocalDensity.current
+    val radius = with(density) { 6.dp.toPx() }
     var width by remember { mutableFloatStateOf(0f) }
     val quantize: (Float) -> Float = { candidate ->
         val finite = if (candidate.isFinite()) candidate.coerceIn(range) else current
@@ -78,9 +80,16 @@ fun WatchSettingSlider(
     }
     val rangeSteps = (((range.endInclusive - range.start) / step).roundToInt() - 1).coerceAtLeast(0)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(watchSpacing(2.dp))) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(watchSpacing(8.dp))) {
-            WatchText(title, Modifier.weight(1f), primary = true, enabled = enabled)
-            WatchText(text, enabled = enabled)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (density.fontScale > 1f || maxWidth < 160.dp) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(watchSpacing(2.dp))) {
+                    WatchText(title, Modifier.fillMaxWidth(), primary = true, enabled = enabled)
+                    WatchText(text, Modifier.fillMaxWidth(), enabled = enabled)
+                }
+            } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(watchSpacing(8.dp))) {
+                WatchText(title, Modifier.weight(1f), primary = true, enabled = enabled)
+                WatchText(text, enabled = enabled)
+            }
         }
         Canvas(
             Modifier.fillMaxWidth().heightIn(min = 48.dp)
