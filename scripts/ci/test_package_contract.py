@@ -12,7 +12,7 @@ import zipfile
 from build_applicability import application_changed, policy_changed
 from ci_common import OWNER_EMAIL, expected_identity
 from package_build import (CANDIDATE_SECONDS, COLLECTION_SECONDS, NORMAL_SECONDS,
-                           source_hashes, stage_order, tasks_debug_tests, tasks_outputs)
+                           source_hashes, stage_order, tasks_debug_assemble, tasks_debug_lint, tasks_debug_tests, tasks_outputs)
 from package_contract import (PROTOCOL_FILES, artifact_files, artifact_layout, current_schema, native_abis,
                               package_identity, project_plan, validate_artifacts)
 from package_migration import consumers, growth, writer_tasks
@@ -91,6 +91,8 @@ class PackageContractTests(unittest.TestCase):
         self.assertEqual(tasks, [':app:lintWatchAndroidDebug', ':app:assembleWatchAndroidDebug',
                                  ':companion:lintPhoneAndroidDebug', ':companion:assemblePhoneAndroidDebug'])
         self.assertFalse(any('UnitTest' in task for task in tasks))
+        self.assertEqual(tasks_debug_lint(PLAN), [':app:lintWatchAndroidDebug', ':companion:lintPhoneAndroidDebug'])
+        self.assertEqual(tasks_debug_assemble(PLAN), [':app:assembleWatchAndroidDebug', ':companion:assemblePhoneAndroidDebug'])
 
     def test_candidate_keeps_lint_and_optimized_outputs_without_full_suite_repetition(self):
         tasks = tasks_outputs({'mode': 'candidate', 'plan': PLAN, 'collection': None})
@@ -105,6 +107,11 @@ class PackageContractTests(unittest.TestCase):
     def test_visible_stages_share_lower_hard_cost_admission(self):
         self.assertEqual((NORMAL_SECONDS, COLLECTION_SECONDS, CANDIDATE_SECONDS), (1200, 1800, 1800))
         self.assertEqual(stage_order({'collection': None, 'mode': 'debug'}), ['test-debug', 'lint-build', 'seal'])
+        self.assertEqual(stage_order({'collection': None, 'mode': 'debug', 'lint_first': True}), ['lint', 'test-debug', 'assemble', 'seal'])
+        for mode, collection, flag in [('candidate', None, True), ('debug', {}, True), ('debug', None, 1)]:
+            with self.subTest(mode=mode, collection=collection, flag=flag), self.assertRaisesRegex(ValueError, 'lint-first admission'):
+                stage_order({'collection': collection, 'mode': mode, 'lint_first': flag})
+        self.assertEqual(stage_order({'collection': None, 'mode': 'candidate'}), ['test-debug', 'lint-build', 'seal'])
         self.assertEqual(stage_order({'collection': {}, 'mode': 'debug'}), ['acquire', 'strict-inputs', 'seal'])
         for mode in ('release', 'diagnostic'):
             with self.subTest(mode=mode), self.assertRaises(ValueError):

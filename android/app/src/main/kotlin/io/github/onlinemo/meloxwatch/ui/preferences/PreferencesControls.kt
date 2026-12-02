@@ -44,6 +44,7 @@ internal fun PreferencesControls(
     onBluetoothLyrics: () -> Unit = {},
     initialSection: PreferencesSection = PreferencesSection.OVERVIEW,
     showSectionNavigation: Boolean = true,
+    controlsDisplayEntries: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var sectionName by rememberSaveable(initialSection, showSectionNavigation) { mutableStateOf(initialSection.name) }
@@ -70,6 +71,7 @@ internal fun PreferencesControls(
         }
         if (requiresSavedValues || showSavedValues) CurrentPreferences(state)
         val draft = state.draft
+        if (section == PreferencesSection.CONTROLS && (!state.isEditing || draft == null)) controlsDisplayEntries()
         if (state.isEditing && draft != null && section != PreferencesSection.STORAGE) {
             Heading(stringResource(R.string.prefs_edit_values))
             when (section) {
@@ -86,7 +88,10 @@ internal fun PreferencesControls(
                     PlaybackSettingsEditor(draft, state.canEdit, viewModel)
                     PreferenceButton(stringResource(R.string.bluetooth_lyrics_title), onClick = onBluetoothLyrics)
                 }
-                PreferencesSection.CONTROLS -> ControlsSettingsEditor(draft, state.canEdit, viewModel)
+                PreferencesSection.CONTROLS -> {
+                    ControlsSettingsEditor(draft, state.canEdit, viewModel)
+                    controlsDisplayEntries()
+                }
                 PreferencesSection.LIBRARY -> LibrarySettingsEditor(draft, state.canEdit, viewModel)
                 PreferencesSection.STORAGE -> Unit
             }

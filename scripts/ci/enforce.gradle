@@ -355,10 +355,11 @@ gradle.projectsEvaluated {
             if (freshPackageSchema && !graph.hasTask(':app:kspWatchAndroidDebugKotlin')) {
                 throw new GradleException('The independent strict Room schema producer is missing')
             }
-            if (['package-acquire', 'package-strict-inputs'].contains(packagePhase) && graph.allTasks.any {
+            if (['package-acquire', 'package-strict-inputs', 'package-lint'].contains(packagePhase) && graph.allTasks.any {
                 it.path ==~ /:(app|companion):(assemble|package)(WatchAndroid|PhoneAndroid)(Debug|Release|Diagnostic)(AndroidTest)?/
             }) {
-                throw new GradleException('Input acquisition cannot assemble or package APKs')
+                throw new GradleException(packagePhase == 'package-lint' ?
+                    'Early lint cannot assemble or package APKs' : 'Input acquisition cannot assemble or package APKs')
             }
         }
     }

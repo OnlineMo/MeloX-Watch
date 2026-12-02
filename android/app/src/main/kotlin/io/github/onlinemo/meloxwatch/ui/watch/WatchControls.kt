@@ -309,6 +309,7 @@ fun WatchNavigationRow(
     glyph: WatchGlyph,
     enabled: Boolean = true,
     selected: Boolean? = null,
+    detail: String? = null,
     onClick: () -> Unit,
 ) {
     val colors = LocalWatchThemeColors.current
@@ -335,10 +336,16 @@ fun WatchNavigationRow(
         val disclosureSize = watchSpacing(12.dp)
         val contentModifier = Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = watchSpacing(8.dp))
         val labelText: @Composable (Modifier) -> Unit = { modifier ->
-            BasicText(label, modifier, style = TextStyle(
-                color = if (enabled) colors.text else colors.disabled,
-                fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight,
-                fontSynthesis = FontSynthesis.None, fontSize = 16.sp, lineHeight = 20.sp))
+            Column(modifier, verticalArrangement = Arrangement.spacedBy(watchSpacing(2.dp))) {
+                BasicText(label, style = TextStyle(
+                    color = if (enabled) colors.text else colors.disabled,
+                    fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight,
+                    fontSynthesis = FontSynthesis.None, fontSize = 16.sp, lineHeight = 20.sp))
+                if (detail != null) BasicText(detail, style = TextStyle(
+                    color = if (enabled) colors.secondary else colors.disabled,
+                    fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight,
+                    fontSynthesis = FontSynthesis.None, fontSize = 12.sp, lineHeight = 16.sp))
+            }
         }
         // 大字保留换行；窄列让出披露图标和横向装饰，不压缩文字或触区。
         if (maxWidth - horizontal * 2f >= iconSize + disclosureSize + gap * 2f + 48.dp) {
