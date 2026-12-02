@@ -550,6 +550,7 @@ fun WatchCircleButton(
     emphasized: Boolean = false,
     visualSize: Dp? = null,
     visualOffset: DpOffset = DpOffset.Zero,
+    iconColor: Color? = null,
     onClick: () -> Unit,
 ) {
     val colors = LocalWatchThemeColors.current
@@ -573,7 +574,7 @@ fun WatchCircleButton(
             .border(BorderStroke(watchSpacing(0.75.dp), rim), CircleShape)
             .then(if (focused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier),
             contentAlignment = Alignment.Center) {
-            WatchSymbol(glyph, if (enabled) colors.text else colors.disabled,
+            WatchSymbol(glyph, if (enabled) iconColor ?: colors.text else colors.disabled,
                 Modifier.size(watchSpacing(if (emphasized) 19.5.dp else
                     if (glyph == WatchGlyph.PREVIOUS || glyph == WatchGlyph.NEXT) 15.dp else 16.dp)))
         }

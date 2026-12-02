@@ -6,4 +6,7 @@
     <string name="appearance_shrink_paused">暂停时缩小封面</string>
     <string name="appearance_show_artist">显示歌手</string>
     <string name="appearance_cover_information_help">保存后，本地与在线曲目共用显示偏好。完整媒体信息仍在详情中保留。</string>
+    <string name="appearance_show_volume_button">显示音量按钮</string>
+    <string name="appearance_volume_button_help">控制播放页是否显示音量按钮。</string>
+    <string name="appearance_current_volume_button">播放页音量按钮：%1$s</string>
 </resources>

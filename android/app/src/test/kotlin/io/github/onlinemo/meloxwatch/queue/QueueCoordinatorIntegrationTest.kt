@@ -765,6 +765,9 @@ class QueueCoordinatorIntegrationTest {
         assertEquals(originalReads, reads)
         assertEquals(prepares, operations.prepares)
         assertEquals(seeks, backend.seekCalls)
+        backend.fake.durationMs = 10_000L
+        backend.seekCommandAvailable = true
+        backend.fake.refresh()
         backend.seekTo(0, 0L)
         assertEquals(after, coordinator.navigationBinding())
         assertNotEquals(after.queueEntryId, backend.currentMediaItem?.mediaId)

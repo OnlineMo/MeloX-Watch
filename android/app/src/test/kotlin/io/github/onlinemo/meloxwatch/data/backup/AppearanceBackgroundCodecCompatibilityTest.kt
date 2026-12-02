@@ -91,6 +91,64 @@ class AppearanceBackgroundCodecCompatibilityTest {
         expectBackupIssue(BackupIssue.INVALID_INPUT) { BackupJsonCodec.readRecord(invalidPortable) }
     }
 
+    @Test fun fullLegacyVersionTwoAppearanceRetainsItsBytesAndShowsVolumeByDefault(): Unit = runBlocking {
+        val stored = AppearanceBackgroundLegacyFixtures.appearancePreferences().toMutablePreferences().apply {
+            this[intPreferencesKey("schema")] = 2
+            this[booleanPreferencesKey("shrink_paused")] = true
+            this[booleanPreferencesKey("show_artist")] = false
+        }
+        val originalNative = nativeBytes(stored)
+        val expected = AppearanceBackgroundLegacyFixtures.appearance.copy(options =
+            AppearanceBackgroundLegacyFixtures.appearance.options.copy(shrinkPaused = true, showArtist = false))
+        val read = AppearancePreferencesCodec.decode(PreferencesSerializer.readFrom(Buffer().write(originalNative)))
+        assertNull(read.issue)
+        assertEquals(expected, read.settings)
+        assertEquals(true, read.effective.showVolumeButton)
+        assertArrayEquals(originalNative, nativeBytes(AppearancePreferencesCodec.encode(checkNotNull(read.settings))))
+
+        val originalPortable = """{"key":"appearance","kind":"PREFERENCE","values":{"appearanceVersion":2,"compactPlaybackTitle":true,"horizontalMarginDp":4,"language":"ENGLISH","lyricsKeepBright":false,"scalePercent":110,"showArtist":false,"shrinkPaused":true,"verticalMarginDp":7}}""".toByteArray(Charsets.UTF_8)
+        val record = BackupJsonCodec.readRecord(originalPortable)
+        assertEquals(expected.options, BackupPreferencesCodec.appearance(record))
+        assertArrayEquals(originalPortable, BackupJsonCodec.record(canonicalConfigPreference(record)))
+    }
+
+    @Test fun hiddenVolumeUsesCompleteVersionThreeAndRejectsPartialPortableRecords(): Unit = runBlocking {
+        val expected = AppearanceBackgroundLegacyFixtures.appearance.copy(options =
+            AppearanceBackgroundLegacyFixtures.appearance.options.copy(showVolumeButton = false))
+        val stored = AppearancePreferencesCodec.encode(expected)
+        assertEquals(3, stored[intPreferencesKey("schema")])
+        assertEquals(setOf("schema", "revision", "scale_percent", "horizontal_margin_dp", "vertical_margin_dp",
+            "compact_playback_title", "lyrics_keep_bright", "language", "shrink_paused", "show_artist", "show_volume_button"),
+            stored.asMap().keys.map { it.name }.toSet())
+        val original = nativeBytes(stored)
+        val read = AppearancePreferencesCodec.decode(PreferencesSerializer.readFrom(Buffer().write(original)))
+        assertNull(read.issue)
+        assertEquals(expected, read.settings)
+        assertArrayEquals(original, nativeBytes(AppearancePreferencesCodec.encode(checkNotNull(read.settings))))
+        val missingNative = stored.toMutablePreferences().apply { remove(booleanPreferencesKey("show_volume_button")) }
+        assertEquals(AppearanceIssue.INVALID_SETTINGS, AppearancePreferencesCodec.decode(missingNative).issue)
+
+        val portable = BackupPreferencesCodec.appearance(expected.options)
+        assertEquals(BackupCell.Integer(3L), portable.values["appearanceVersion"])
+        assertEquals(setOf("scalePercent", "horizontalMarginDp", "verticalMarginDp", "compactPlaybackTitle",
+            "lyricsKeepBright", "language", "appearanceVersion", "shrinkPaused", "showArtist", "showVolumeButton"),
+            portable.values.keys)
+        val bytes = BackupJsonCodec.record(portable)
+        assertEquals(expected.options, BackupPreferencesCodec.appearance(BackupJsonCodec.readRecord(bytes)))
+        assertArrayEquals(bytes, BackupJsonCodec.record(canonicalConfigPreference(portable)))
+        expectBackupIssue(BackupIssue.INVALID_INPUT) {
+            BackupPreferencesCodec.validate(BackupRecord(portable.kind, portable.key, portable.values - "showVolumeButton"))
+        }
+        expectBackupIssue(BackupIssue.INVALID_INPUT) {
+            BackupPreferencesCodec.validate(BackupRecord(portable.kind, portable.key,
+                portable.values + ("showVolumeButton" to BackupCell.Flag(true))))
+        }
+        expectBackupIssue(BackupIssue.UNSUPPORTED_VERSION) {
+            BackupPreferencesCodec.validate(BackupRecord(portable.kind, portable.key,
+                portable.values + ("appearanceVersion" to BackupCell.Integer(4L))))
+        }
+    }
+
     private suspend fun nativeBytes(value: Preferences): ByteArray = Buffer().let {
         PreferencesSerializer.writeTo(value, it)
         it.readByteArray()

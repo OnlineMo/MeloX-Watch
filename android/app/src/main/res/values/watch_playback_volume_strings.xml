@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_volume_open">Volume</string>
+    <string name="watch_volume_close">Hide volume</string>
+    <string name="watch_volume_percent">Volume %1$d%%</string>
+    <string name="watch_volume_preview_percent">Volume preview %1$d%%</string>
+    <string name="watch_volume_unknown">Volume unavailable</string>
+    <string name="watch_playback_position_status">%1$s / %2$s</string>
+</resources>

@@ -559,6 +559,17 @@ internal object LibrarySql {
         return raw("$sql SELECT * FROM ordered $where ORDER BY ${ordering(view, before)} LIMIT ?", args.toTypedArray())
     }
 
+    /** Only the bounded raw group is counted; access, filtering and the full prefix remain separate checks. */
+    fun rawTitleCursorGroupCount(view: LibraryViewToken, cursor: LibraryCursor, before: Boolean,
+        limit: Int): RoomRawQuery? {
+        require(limit in 1..LibraryLimits.PAGE_SIZE)
+        if (view.sort.field != LibrarySortField.TITLE || cursor.nullRank != 0) return null
+        val args = mutableListOf<Any?>()
+        // Reuse the exact indexed window, including valid versions, membership, direction and limit.
+        val window = trackCursorWindow(view, cursor, before, limit, args, sameTitleGroup = true) ?: return null
+        return raw("WITH $window SELECT COUNT(*) FROM track_cursor_window", args.toTypedArray())
+    }
+
     fun row(view: LibraryViewToken, providerId: String, trackId: String): RoomRawQuery {
         val full = artistsBeforeWindow(view)
         val selectedKeys = if (providerId.isNotBlank() && trackId.isNotBlank()) {

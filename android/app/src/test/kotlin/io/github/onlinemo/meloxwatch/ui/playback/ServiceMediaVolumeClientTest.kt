@@ -777,6 +777,61 @@ class ServiceMediaVolumeClientTest {
         }
     }
 
+    @Test fun originalFourArgumentConstructorBindingsRemainAvailableAlongsideTheSettledObserver() {
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Unconfined)
+        val context = MediaVolumeClientContext(1L, "constructor-owner", 1L, PlaybackRouteSessionState(), false)
+        fun unsettled(generation: Long) { assertEquals(1L, generation) }
+        val byReference = ServiceMediaVolumeClient(scope, { context }, { _, _, _ -> null }, ::unsettled)
+        val byPosition = ServiceMediaVolumeClient(scope, { context }, { _, _, _ -> null }, { generation -> unsettled(generation) })
+        val byTrailingLambda = ServiceMediaVolumeClient(scope, { context }, { _, _, _ -> null }) { generation -> unsettled(generation) }
+        val withObserver = ServiceMediaVolumeClient(scope, { context }, { _, _, _ -> null }, ::unsettled, { snapshot -> assertTrue(snapshot.values.current >= 0) })
+        try { listOf(byReference, byPosition, byTrailingLambda, withObserver).forEach { assertFalse(it.busy) } }
+        finally { listOf(byReference, byPosition, byTrailingLambda, withObserver).forEach { it.close() }; job.cancel() }
+    }
+
+    @Test(timeout = 30000L)
+    fun aCapturedTemporaryOwnerCannotBorrowTheNextModeBeforeSendingVolume() = runBlocking {
+        Fixture().use { fixture ->
+            fixture.show()
+            val before = fixture.requests.size
+            val captured = fixture.context
+            fixture.context = captured.copy(ownerId = "next-mode-owner")
+            val task = fixture.scope.async(start = CoroutineStart.UNDISPATCHED) { fixture.client.rotary(step(1), captured) }
+            fixture.idle()
+            assertFalse(completed(task))
+            assertEquals(before, fixture.requests.size)
+            assertTrue(fixture.port.writes.isEmpty())
+        }
+    }
+
+    @Test(timeout = 30000L)
+    fun displayNotificationWaitsForTheOriginalReplyAndCallerAndRejectsAReplacementOwner() = runBlocking {
+        for (replaceOwner in listOf(false, true)) Fixture().use { fixture ->
+            fixture.show()
+            fixture.settledVolumes.clear()
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val task = fixture.scope.async(start = CoroutineStart.UNDISPATCHED) {
+                val changed = fixture.client.rotary(step(1))
+                gate.await()
+                changed
+            }
+            try {
+                fixture.idle()
+                assertFalse(task.isCompleted)
+                assertTrue(fixture.requests.last().future.isDone)
+                assertFalse(fixture.requests.last().future.isCancelled)
+                assertFalse(fixture.client.busy)
+                assertTrue(fixture.settledVolumes.isEmpty())
+                if (replaceOwner) fixture.context = fixture.context.copy(ownerId = "replacement-mode-owner")
+                gate.complete(Unit)
+                fixture.idle()
+                assertTrue(completed(task))
+                assertEquals(if (replaceOwner) emptyList<Int>() else listOf(5), fixture.settledVolumes)
+            } finally { gate.complete(Unit); task.cancelAndJoin() }
+        }
+    }
+
     private suspend fun completed(request: Deferred<Boolean>): Boolean {
         assertTrue("The controlled reply must settle before awaiting its outcome", request.isCompleted)
         return request.await()
@@ -797,6 +852,7 @@ class ServiceMediaVolumeClientTest {
         var dispatchFailure: RuntimeException? = null
         var onRelease: ((Long) -> Unit)? = null
         val releaseRequests = mutableListOf<Long>()
+        val settledVolumes = mutableListOf<Int>()
         val requests = mutableListOf<Request>()
         val commands: List<SessionCommand> get() = requests.map { it.command }
         val readCount: Int get() = commands.count { it == MediaVolumeCommands.read }
@@ -820,7 +876,7 @@ class ServiceMediaVolumeClientTest {
             onUnsettledReply = { generation ->
                 releaseRequests.add(generation)
                 onRelease?.invoke(generation)
-            })
+            }, onSnapshotSettled = { settledVolumes.add(it.values.current) })
 
         init {
             routing.route.setPlaybackActive(active)

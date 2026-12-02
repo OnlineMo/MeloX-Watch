@@ -6,4 +6,7 @@
     <string name="appearance_shrink_paused">Shrink the cover while paused</string>
     <string name="appearance_show_artist">Show artist</string>
     <string name="appearance_cover_information_help">Saved display choices apply to local and online tracks. Track details keep the full metadata.</string>
+    <string name="appearance_show_volume_button">Show volume button</string>
+    <string name="appearance_volume_button_help">Choose whether the playback page shows its volume button.</string>
+    <string name="appearance_current_volume_button">Playback volume button: %1$s</string>
 </resources>

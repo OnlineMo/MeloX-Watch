@@ -179,6 +179,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchCircleButton
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPalette
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNowPlayingPage
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackVolumeRail
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackPages
 import io.github.onlinemo.meloxwatch.ui.watch.WatchProgressBar
 import io.github.onlinemo.meloxwatch.ui.watch.WatchWindowRuntime
@@ -2118,10 +2119,60 @@ private fun NowPlayingContent(
     val appearance = LocalWatchAppearance.current
     val heroTitle = compactPlaybackTitle(labels.title, appearance.compactPlaybackTitle)
     val coverScale = if (appearance.shrinkPaused && playback.hasMedia && !playback.isPlaying) 0.94f else 1f
+    val volume = if (visible) viewModel.mediaVolume.state.collectAsStateWithLifecycle().value else viewModel.mediaVolume.state.value
+    val volumeMode = if (visible) viewModel.playbackVolumeMode.collectAsStateWithLifecycle().value else false
+    val progress = if (visible) viewModel.playbackInput.mainState.collectAsStateWithLifecycle().value else viewModel.playbackInput.mainState.value
+    val volumeFraction = mediaVolumeSliderFraction(volume)
+    val volumeReason = stringResource(when {
+        volume.issue == ServiceMediaVolumeIssue.UNAVAILABLE -> R.string.input_volume_unavailable
+        volume.phase !in setOf(MediaVolumeClientPhase.IDLE, MediaVolumeClientPhase.PREVIEW) -> R.string.input_volume_busy
+        volume.issue != null -> volumeIssueText(volume.issue)
+        volume.snapshot?.values?.adjustable == true && volume.snapshot?.route?.known == false -> R.string.input_volume_route_unknown
+        else -> R.string.input_volume_unavailable
+    })
+    val volumeStatus = volumeFraction?.let { fraction ->
+        stringResource(if (volume.preview != null) R.string.watch_volume_preview_percent else R.string.watch_volume_percent,
+            (fraction * 100.0).roundToInt())
+    } ?: stringResource(R.string.watch_volume_unknown)
+    val duration = playback.durationMs?.takeIf { it > 0L }
+    val scrubbing = visible && progress.phase != PlaybackProgressInputPhase.IDLE
+    val progressPosition = progress.previewPositionMs ?: duration?.let { total ->
+        progress.previewFraction?.let { (it * total.toDouble()).toLong().coerceIn(0L, total) }
+    } ?: playback.positionMs
+    val status = when {
+        volumeMode -> volumeStatus
+        scrubbing -> stringResource(R.string.watch_playback_position_status, elapsedTime(progressPosition),
+            duration?.let(::elapsedTime) ?: stringResource(R.string.probe_unknown_duration))
+        else -> null
+    }
+    fun mayAdjustVolume() = visibleNow() && viewModel.canUsePage(ProbePage.PLAYBACK)
     WatchNowPlayingPage(screenShape, heroTitle, labels.artist.takeIf { playback.hasMedia && appearance.showArtist },
         stringResource(R.string.watch_open_menu), { if (visibleNow() && viewModel.canUsePage(ProbePage.PLAYBACK)) onMenu() },
-        volumeLabel = stringResource(R.string.input_media_volume_title),
-        onVolume = { if (visibleNow() && viewModel.canUsePage(ProbePage.PLAYBACK)) viewModel.showPage(ProbePage.VOLUME) },
+        volumeLabel = stringResource(if (volumeMode) R.string.watch_volume_close else R.string.watch_volume_open),
+        onVolume = { if (mayAdjustVolume()) viewModel.togglePlaybackVolumeMode() },
+        volumeControlsLabel = stringResource(R.string.input_media_volume_title),
+        onVolumeControls = { if (mayAdjustVolume()) viewModel.showPage(ProbePage.VOLUME) },
+        volumeMode = volumeMode, volumeFraction = volumeFraction, statusText = status,
+        showVolumeButton = appearance.showVolumeButton,
+        volumeRail = { modifier, maximumHeight ->
+            WatchPlaybackVolumeRail(volumeFraction, volumeMode, appearance.showVolumeButton,
+                volume.absoluteAdjustable, volume.ownerId,
+                stringResource(if (volumeMode) R.string.watch_volume_close else R.string.watch_volume_open),
+                stringResource(R.string.input_media_volume_title), volumeStatus, volumeReason, maximumHeight,
+                onToggle = { if (mayAdjustVolume()) viewModel.togglePlaybackVolumeMode() },
+                onBegin = { if (mayAdjustVolume()) viewModel.mediaVolume.begin()?.also { viewModel.keepPlaybackVolumeMode() } else null },
+                onDrag = { id, fraction -> mayAdjustVolume() && viewModel.mediaVolume.drag(id, fraction).also {
+                    if (it) viewModel.keepPlaybackVolumeMode()
+                } },
+                onRelease = { id ->
+                    if (mayAdjustVolume()) viewModel.mediaVolume.release(id).also { if (it) viewModel.keepPlaybackVolumeMode() }
+                    else { viewModel.mediaVolume.cancel(id); false }
+                },
+                onCancel = viewModel.mediaVolume::cancel,
+                onSetProgress = { fraction -> mayAdjustVolume() && viewModel.mediaVolume.setProgress(fraction).also {
+                    if (it) viewModel.keepPlaybackVolumeMode()
+                } }, modifier = modifier)
+        },
         artwork = { size ->
             val scale = if (coverScale == 1f) Modifier else Modifier.graphicsLayer {
                 scaleX = coverScale; scaleY = coverScale
@@ -2134,10 +2185,8 @@ private fun NowPlayingContent(
         transport = { centerSize, horizontal, reference -> WatchTransport(state, viewModel, centerSize, horizontal, reference, visibleNow) },
         isPresentedNow = visibleNow,
         visible = visible,
-        progressFraction = if (state.inputControls.showMainProgress && playback.hasMedia) {
-            playback.durationMs?.takeIf { it > 0L }?.let { duration ->
-                playback.positionMs.coerceIn(0L, duration).toDouble() / duration.toDouble()
-            }
+        progressFraction = if ((state.inputControls.showMainProgress || scrubbing) && playback.hasMedia) {
+            duration?.let { total -> progressPosition.coerceIn(0L, total).toDouble() / total.toDouble() }
         } else null,
         physicalCircle = physicalCircle,
         scrollRequest = state.nowPlayingScrollRequest,
@@ -2154,6 +2203,9 @@ private fun NowPlayingContent(
             ProbeButton(stringResource(R.string.library_title), primary = true) { viewModel.showPage(ProbePage.LIBRARY) }
         }
         if (state.inputControls.showMainProgress) PlaybackProgressControl(state, viewModel, SeekGestureSurface.MAIN_PROGRESS)
+        WatchNavigationRow(stringResource(R.string.input_media_volume_title), WatchGlyph.VOLUME) {
+            if (mayAdjustVolume()) viewModel.showPage(ProbePage.VOLUME)
+        }
         WatchNavigationRow(stringResource(R.string.watch_playback_actions), WatchGlyph.MENU) { viewModel.showPage(ProbePage.PLAYBACK_ACTIONS) }
         WatchNavigationRow(stringResource(R.string.watch_playback_details), WatchGlyph.INFO) { viewModel.showPage(ProbePage.PLAYBACK_DETAILS) }
     }
