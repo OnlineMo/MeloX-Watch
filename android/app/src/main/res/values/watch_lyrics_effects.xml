@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lyrics_fx_content">Content</string>
+    <string name="lyrics_fx_romanization">Show pronunciation (romanization)</string>
+    <string name="lyrics_fx_romanization_scale">Pronunciation size</string>
+    <string name="lyrics_fx_romanization_opacity">Pronunciation brightness</string>
+    <string name="lyrics_fx_romanization_note">Pronunciation appears when the lyrics source includes it. Missing pronunciation keeps the original lyrics and translation.</string>
+    <string name="lyrics_fx_quality">Word animation and timeline updates</string>
+    <string name="lyrics_fx_smooth">Smooth</string>
+    <string name="lyrics_fx_power_saving">Power saving</string>
+    <string name="lyrics_fx_static">Static highlighting</string>
+    <string name="lyrics_fx_quality_note">Word animation runs with real word timing while the lyrics page is visible and playback is active.</string>
+    <string name="lyrics_fx_glow">Glow</string>
+    <string name="lyrics_fx_glow_enabled">Lyrics glow</string>
+    <string name="lyrics_fx_glow_intensity">Word glow intensity</string>
+    <string name="lyrics_fx_glow_note">Glow follows sustained notes with an explicit timing boundary.</string>
+    <string name="lyrics_fx_progressive_blur">Progressive blur</string>
+    <string name="lyrics_fx_base_blur">Base blur intensity</string>
+    <string name="lyrics_fx_distance_blur">Blur with distance from the current line</string>
+    <string name="lyrics_fx_non_focused_dim">Dim unfocused lyrics</string>
+    <string name="lyrics_fx_uniform_browse">Uniform dimming while browsing</string>
+    <string name="lyrics_fx_timing_focus">Timing and focus</string>
+    <string name="lyrics_fx_advance">Lyrics advance</string>
+    <string name="lyrics_fx_current_scale">Current line size</string>
+    <string name="lyrics_fx_window_focus">Focus within the screen</string>
+    <string name="lyrics_fx_content_focus">Keep the previous content-area position</string>
+    <string name="lyrics_fx_focus_position">Vertical focus position</string>
+    <string name="lyrics_fx_word_effects">Word effects</string>
+    <string name="lyrics_fx_long_tone">Sustained-note threshold</string>
+    <string name="lyrics_fx_long_expansion">Sustained-note expansion</string>
+    <string name="lyrics_fx_seconds">%1$.2f s</string>
+    <string name="lyrics_fx_scale_value">%1$.2f×</string>
+</resources>

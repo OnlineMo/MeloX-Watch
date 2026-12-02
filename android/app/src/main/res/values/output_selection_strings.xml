@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="output_selection_title">Audio output</string>
+    <string name="output_selection_default">System default</string>
+    <string name="output_selection_speaker">Speaker</string>
+    <string name="output_selection_headphones">Headphones</string>
+    <string name="output_selection_bluetooth">Bluetooth audio</string>
+    <string name="output_selection_usb">USB audio</string>
+    <string name="output_selection_device">Audio device</string>
+    <string name="output_selection_actual">Actual output: %1$s</string>
+    <string name="output_selection_actual_unknown">Actual output is checked during playback.</string>
+    <string name="output_selection_scope">A selection sets the preferred output and keeps playback paused. Android may use a different available output; check the actual output when playing.</string>
+    <string name="output_selection_submitted">Output preference submitted. Resume playback separately.</string>
+    <string name="output_selection_unsupported">This backend cannot select an output on this Android version. Use the Media3 backend or the system output controls.</string>
+    <string name="output_selection_unavailable">The output list is unavailable. Retry when the playback connection is ready.</string>
+    <string name="output_selection_busy">Another playback operation is finishing.</string>
+    <string name="output_selection_stale">The output or playback session changed. Refresh the list before selecting again.</string>
+    <string name="output_selection_rejected">The output preference was rejected. Playback remains paused.</string>
+    <string name="output_selection_refresh">Refresh outputs</string>
+</resources>

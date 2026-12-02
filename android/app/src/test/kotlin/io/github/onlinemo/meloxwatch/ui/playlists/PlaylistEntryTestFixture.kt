@@ -9,10 +9,13 @@ import io.github.onlinemo.meloxwatch.data.library.LibraryFolderPage
 import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
 import io.github.onlinemo.meloxwatch.data.library.LibraryLocation
 import io.github.onlinemo.meloxwatch.data.library.LibraryPage
+import io.github.onlinemo.meloxwatch.data.library.LibraryQuery
 import io.github.onlinemo.meloxwatch.data.library.LibrarySource
 import io.github.onlinemo.meloxwatch.data.library.LibrarySourceState
+import io.github.onlinemo.meloxwatch.data.library.LibrarySort
 import io.github.onlinemo.meloxwatch.data.library.LibraryTrack
 import io.github.onlinemo.meloxwatch.data.library.LibraryViewToken
+import io.github.onlinemo.meloxwatch.data.library.LibraryViewOwner
 import io.github.onlinemo.meloxwatch.data.library.LocalAudioMetadata
 import io.github.onlinemo.meloxwatch.data.library.LocalLibraryRepository
 import io.github.onlinemo.meloxwatch.data.local.LocalGrantObservation
@@ -22,6 +25,10 @@ import io.github.onlinemo.meloxwatch.data.local.ObservedCapability
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistCommit
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistFolderBinding
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistOperationResult
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceHistoryCursor
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceHistoryPage
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceHistoryRecord
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceUndoPreview
 import io.github.onlinemo.meloxwatch.data.queue.QueueCommit
 import io.github.onlinemo.meloxwatch.data.queue.QueueInputPage
 import io.github.onlinemo.meloxwatch.data.queue.QueuePageSource
@@ -112,15 +119,22 @@ internal class EntryDocuments : PlaylistDocumentPort {
 }
 
 internal class EntryLibrary(private val base: LocalLibraryRepository) : LocalLibraryRepository by base {
+    data class TrackRevisionRead(val trackKey: TrackKey, val catalogRevision: Long, val rulesRevision: Long)
+
     val root = LibraryFolder("indexed-root", "tree", "Library root", null)
     val child = LibraryFolder("indexed-child", "tree", "Subfolder", root.nodeId)
     var sourceState = LibrarySourceState.ACTIVE
     var sourceRead = ObservedCapability.AVAILABLE
     var sourceEnumerate = ObservedCapability.AVAILABLE
+    var openViewCalls = 0
+    var beforeOpenView: suspend () -> Unit = {}
+    var pageCalls = 0
     var missingTrack = false
     var locateGate: CompletableDeferred<Unit>? = null
     val locateCalls = mutableListOf<TrackKey>()
     var beforeLocate: suspend (TrackKey) -> Unit = { locateGate?.await(); Unit }
+    val trackAtRevisionCalls = mutableListOf<TrackRevisionRead>()
+    var beforeTrackAtRevision: suspend (TrackRevisionRead) -> Unit = {}
     val queueSourceViews = mutableListOf<LibraryViewToken>()
     val queueOffsets = mutableListOf<Long>()
     val queueSizes = mutableListOf<Int>()
@@ -137,6 +151,12 @@ internal class EntryLibrary(private val base: LocalLibraryRepository) : LocalLib
 
     private fun location(ordinal: Long) = LocalLocationReference("location-$ordinal", "content://test/$ordinal")
 
+    override suspend fun openView(query: LibraryQuery, sort: LibrarySort, owner: LibraryViewOwner): LibraryViewToken {
+        openViewCalls += 1
+        beforeOpenView()
+        return base.openView(query, sort, owner)
+    }
+
     override suspend fun source(sourceId: String): LibrarySource? = if (sourceId == root.sourceId) LibrarySource(
         LocalSourceSpec(root.sourceId, LocalSourceKind.TREE, "content://source/root", rootObjectId = "object-root"),
         LocalGrantObservation(read = sourceRead, enumerate = sourceEnumerate), "grant", 1L, 1L, sourceState,
@@ -152,8 +172,10 @@ internal class EntryLibrary(private val base: LocalLibraryRepository) : LocalLib
     override suspend fun folder(view: LibraryViewToken, nodeId: String): LibraryFolder? =
         listOf(root, child).firstOrNull { it.nodeId == nodeId }
 
-    override suspend fun page(view: LibraryViewToken, after: LibraryCursor?, limit: Int): LibraryPage =
-        LibraryPage(view, listOf(track()), null)
+    override suspend fun page(view: LibraryViewToken, after: LibraryCursor?, limit: Int): LibraryPage {
+        pageCalls += 1
+        return LibraryPage(view, listOf(track()), null)
+    }
 
     override suspend fun previousPage(view: LibraryViewToken, before: LibraryCursor, limit: Int): LibraryPage =
         LibraryPage(view, listOf(track()), null)
@@ -164,6 +186,19 @@ internal class EntryLibrary(private val base: LocalLibraryRepository) : LocalLib
         if (missingTrack || trackKey.providerId != TrackKey.LOCAL_PROVIDER) return null
         val ordinal = trackKey.trackId.substringAfterLast('-').toLongOrNull() ?: return null
         return LibraryLocation(track(ordinal), ordinal, null)
+    }
+
+    override suspend fun trackAtRevision(trackKey: TrackKey, catalogRevision: Long, rulesRevision: Long): LibraryTrack? {
+        val read = TrackRevisionRead(trackKey, catalogRevision, rulesRevision)
+        trackAtRevisionCalls.add(read)
+        beforeTrackAtRevision(read)
+        val overview = base.overview()
+        if (overview.revision != catalogRevision || overview.rulesRevision != rulesRevision) {
+            throw LibraryException(LibraryIssue.SOURCE_CHANGED)
+        }
+        if (missingTrack || trackKey.providerId != TrackKey.LOCAL_PROVIDER) return null
+        val ordinal = trackKey.trackId.substringAfterLast('-').toLongOrNull() ?: return null
+        return track(ordinal)
     }
 
     override fun queueSource(view: LibraryViewToken): QueuePageSource {
@@ -219,12 +254,25 @@ internal class EntryRecovery(private val ui: PlaylistUiTestFixture) : PlaylistRe
     val previews = mutableListOf<PlaylistReassociationPreview>()
     val confirmations = mutableListOf<Pair<String, String>>()
     val closed = mutableListOf<String>()
+    val historyRecords = mutableListOf<PlaylistReferenceHistoryRecord>()
+    val historyCalls = mutableListOf<Pair<String, PlaylistReferenceHistoryCursor?>>()
+    var historyNextCursor: PlaylistReferenceHistoryCursor? = null
+    val undoPreviews = mutableListOf<PlaylistReferenceUndoPreview>()
+    val undoConfirmations = mutableListOf<Pair<String, PlaylistReferenceUndoPreview>>()
     var closeFailures = 0
     var beforePreview: suspend () -> Unit = {}
     var confirm: suspend (String, PlaylistReassociationPreview) -> PlaylistCommit = { _, preview ->
         val snapshot = preview.target.view.snapshot.copy(revision = preview.target.view.snapshot.revision + 1L)
         ui.ports.playlists.detail.value = snapshot
         PlaylistCommit(snapshot.playlistId, snapshot.revision, PlaylistOperationResult.REFERENCE_REPLACED, snapshot, false)
+    }
+    var undoConfirm: suspend (String, PlaylistReferenceUndoPreview) -> PlaylistCommit = { operationId, preview ->
+        val snapshot = checkNotNull(ui.ports.playlists.detail.value).let { it.copy(revision = it.revision + 1L) }
+        val position = historyRecords.indexOfFirst { it.operationId == preview.originalOperationId }
+        check(position >= 0)
+        historyRecords[position] = historyRecords[position].copy(undoOperationId = operationId, undoRevision = snapshot.revision)
+        ui.ports.playlists.detail.value = snapshot
+        PlaylistCommit(snapshot.playlistId, snapshot.revision, PlaylistOperationResult.REFERENCE_RESTORED, snapshot, false)
     }
     override suspend fun preview(target: PlaylistRecoveryTarget, replacement: TrackKey): PlaylistReassociationPreview {
         beforePreview()
@@ -242,5 +290,23 @@ internal class EntryRecovery(private val ui: PlaylistUiTestFixture) : PlaylistRe
             throw LibraryException(LibraryIssue.STORAGE_UNAVAILABLE)
         }
         closed.add(previewId)
+    }
+    override suspend fun history(playlistId: String, after: PlaylistReferenceHistoryCursor?): PlaylistReferenceHistoryPage {
+        historyCalls.add(playlistId to after)
+        return PlaylistReferenceHistoryPage(historyRecords.toList(), historyNextCursor)
+    }
+
+    override suspend fun previewUndo(playlistId: String, originalOperationId: String): PlaylistReferenceUndoPreview {
+        val record = historyRecords.single { it.operationId == originalOperationId }
+        val snapshot = checkNotNull(ui.ports.playlists.detail.value)
+        return PlaylistReferenceUndoPreview(originalOperationId, playlistId, record.memberId, record.ordinal,
+            snapshot.revision, ui.ports.playlists.memberAt(record.ordinal).reference, record.beforeTitle, record.afterTitle)
+            .also { undoPreviews.add(it) }
+    }
+
+    override suspend fun confirmUndo(operationId: String, preview: PlaylistReferenceUndoPreview, confirmed: Boolean): PlaylistCommit {
+        check(confirmed)
+        undoConfirmations.add(operationId to preview)
+        return undoConfirm(operationId, preview)
     }
 }

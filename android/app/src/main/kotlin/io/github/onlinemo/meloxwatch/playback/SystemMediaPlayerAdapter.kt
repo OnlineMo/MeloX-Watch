@@ -3,10 +3,12 @@ package io.github.onlinemo.meloxwatch.playback
 import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.media.MediaPlayer
+import android.media.AudioDeviceInfo
 import android.media.PlaybackParams
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.Handler
+import android.os.Build
 import android.os.Looper
 import android.os.PowerManager
 import android.system.Os
@@ -27,6 +29,7 @@ import io.github.onlinemo.meloxwatch.data.local.LocalProviderIo
 import io.github.onlinemo.meloxwatch.data.local.SourceReadException
 import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
 import io.github.onlinemo.meloxwatch.playback.route.AndroidRoutingSources
+import io.github.onlinemo.meloxwatch.playback.route.Api28MediaPlayerPreferredOutput
 import io.github.onlinemo.meloxwatch.playback.route.PlaybackAudioRoute
 import io.github.onlinemo.meloxwatch.playback.resources.PlaybackDataSources
 import io.github.onlinemo.meloxwatch.playback.resources.SeekableRuntimeMediaDataSource
@@ -80,6 +83,8 @@ internal class SystemMediaPlayerAdapter(
         createPlayer()
     }
     private var platformReleased = false
+    private var preferredOutput: AudioDeviceInfo? = null
+    private var outputPreferenceSet = false
     override val player: Player get() = this
     private var currentIndex = C.INDEX_UNSET
     private var sourceGeneration = 0L
@@ -120,6 +125,20 @@ internal class SystemMediaPlayerAdapter(
             .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
             .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
         platform.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
+    }
+
+    internal fun requestPreferredOutput(device: AudioDeviceInfo?): Boolean {
+        checkMain()
+        if (closed || Build.VERSION.SDK_INT < 28 || device != null && !device.isSink) return false
+        route.setPlaybackActive(false)
+        route.setRenderingActive(false)
+        route.sourceChanged(keepSource = true)
+        val accepted = Api28MediaPlayerPreferredOutput.set(platform, device)
+        if (accepted) {
+            preferredOutput = device
+            outputPreferenceSet = true
+        }
+        return accepted
     }
 
     val audioSessionId: Int get() {
@@ -701,6 +720,10 @@ internal class SystemMediaPlayerAdapter(
         cancelSeeks()
         if (!closed) {
             platform.reset()
+            if (outputPreferenceSet && Build.VERSION.SDK_INT >= 28 &&
+                !Api28MediaPlayerPreferredOutput.set(platform, preferredOutput)) {
+                throw sourceError("OUTPUT_PREFERENCE_REJECTED", PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+            }
             platform.setAudioAttributes(android.media.AudioAttributes.Builder()
                 .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())

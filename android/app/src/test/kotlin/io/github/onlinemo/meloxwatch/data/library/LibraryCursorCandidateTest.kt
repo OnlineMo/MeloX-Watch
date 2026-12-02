@@ -58,9 +58,9 @@ class LibraryCursorCandidateTest {
                     assertEquals(0L, all.single { it.track.displayTitle == "N" }.effectivePlayCount)
                     assertEquals(0L, all.single { it.track.displayTitle == "C" }.effectiveListeningMs)
                     assertEquals(30L, all.single { it.track.displayTitle == "M" }.effectivePlayCount)
-                    // 同一冻结视图反复核对相同边界；原窗口 SQL 与实际仓库路径仍逐项执行。
-                    val originalExistence = OriginalExistenceOracle(view)
-                    originalExistence.prepareWindows(all)
+                    // 原 native 全行序列独立形成预期边界；实际选窗、存在性和分页仍逐项执行。
+                    val originalExistence = OriginalExistenceOracle(view, all)
+                    originalExistence.prepareWindows()
                     assertWindow(view, null, originalExistence = originalExistence)
                     for (row in all) {
                         val cursor = row.cursor(view)
@@ -253,10 +253,11 @@ class LibraryCursorCandidateTest {
         assertEquals(expected, actual)
     }
 
-    /** 原窗口、实际选窗及原 EXISTS 都在已核 writer 内执行，分页 owner 在事务外逐项核对。 */
+    /** 冻结预期来自原 native 全行序列；其它用例仍查原窗口 SQL，实际选窗与存在性不缓存。 */
     private suspend fun referenceWindowUnlocked(view: LibraryViewToken, cursor: LibraryCursor?,
         before: Boolean, limit: Int, originalExistence: OriginalExistenceOracle? = null): LibraryPage {
-        val original = fixture.library.dao.rows(LibrarySql.rows(view, cursor, limit, before))
+        val original = originalExistence?.originalRows(cursor, before, limit)
+            ?: fixture.library.dao.rows(LibrarySql.rows(view, cursor, limit, before))
         val selected = fixture.library.readOrderedRowsUnlocked(view, cursor, limit, before)
         assertEquals(original, selected)
         if (cursor != null) {
@@ -282,16 +283,19 @@ class LibraryCursorCandidateTest {
         return LibraryPage(view, ordered.map { it.model() }, next, previous)
     }
 
-    /** 冻结视图只准备一次原对照；所有原 SQL、实际选窗和实际分页仍逐项执行。 */
-    private inner class OriginalExistenceOracle(private val view: LibraryViewToken) {
-        private val values = mutableMapOf<Pair<LibraryCursor, Boolean>, Boolean>()
+    /** 仅冻结原 native 完整行序列；被测选窗、存在性和分页 owner 每次仍实际执行。 */
+    private inner class OriginalExistenceOracle(private val view: LibraryViewToken, rows: List<LibraryRowRecord>) {
+        private val allRows = rows.toList()
+        private val positions = allRows.mapIndexed { index, row -> row.cursor(view) to index }.toMap().also {
+            check(it.size == allRows.size)
+        }
         private val windows = mutableMapOf<Triple<LibraryCursor?, Boolean, Int>, LibraryPage>()
 
-        suspend fun prepareWindows(rows: List<LibraryRowRecord>) {
+        suspend fun prepareWindows() {
             // 这份夹具在 view 打开后不修改曲库；一次 writer 避免每个参考窗口重复续租和提交。
             fixture.library.transferTransaction(view) {
                 prepareWindow(null, before = false)
-                for (row in rows) {
+                for (row in allRows) {
                     val cursor = row.cursor(view)
                     prepareWindow(cursor, before = false)
                     prepareWindow(cursor, before = true)
@@ -307,12 +311,19 @@ class LibraryCursorCandidateTest {
         fun window(cursor: LibraryCursor?, before: Boolean, limit: Int): LibraryPage =
             checkNotNull(windows[Triple(cursor, before, limit)])
 
-        suspend fun hasBeyond(cursor: LibraryCursor, before: Boolean): Boolean {
-            val key = cursor to before
-            values[key]?.let { return it }
-            val found = fixture.library.dao.scalar(LibrarySql.hasBeyond(view, cursor, before)) != 0L
-            values[key] = found
-            return found
+        fun originalRows(cursor: LibraryCursor?, before: Boolean, limit: Int): List<LibraryRowRecord> {
+            if (cursor == null) {
+                check(!before)
+                return allRows.take(limit)
+            }
+            val position = positions.getValue(cursor)
+            return if (before) allRows.subList(maxOf(0, position - limit), position).asReversed()
+                else allRows.drop(position + 1).take(limit)
+        }
+
+        fun hasBeyond(cursor: LibraryCursor, before: Boolean): Boolean {
+            val position = positions.getValue(cursor)
+            return if (before) position > 0 else position < allRows.lastIndex
         }
     }
 

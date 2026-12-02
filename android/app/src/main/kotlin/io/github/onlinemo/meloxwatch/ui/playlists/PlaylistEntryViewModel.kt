@@ -32,6 +32,11 @@ import io.github.onlinemo.meloxwatch.data.playlists.PlaylistMutationRequest
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistOperationResult
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistPageSource
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReference
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistKind
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceHistoryCursor
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceHistoryPage
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceHistoryRecord
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReferenceUndoPreview
 import io.github.onlinemo.meloxwatch.data.queue.QueuePageSource
 import io.github.onlinemo.meloxwatch.data.queue.QueueStore
 import io.github.onlinemo.meloxwatch.data.queue.QueueStoreException
@@ -70,9 +75,9 @@ interface PlaylistDocumentPort {
     suspend fun discard(selectionId: String)
 }
 
-enum class PlaylistEntrySurface { OTHER, LIBRARY, PLAYBACK, PLAYLISTS }
-enum class PlaylistPickerScreen { NONE, FOLDER, IMPORT_ROOT, REPLACEMENT, REASSOCIATION, REAUTHORIZE }
-enum class PlaylistEntryNotice { PICKER_CANCELLED, NO_PICKER, REASSOCIATED }
+enum class PlaylistEntrySurface { OTHER, LIBRARY, PLAYBACK, PLAYBACK_BACKGROUND, PLAYLISTS }
+enum class PlaylistPickerScreen { NONE, FOLDER, IMPORT_ROOT, REPLACEMENT, REASSOCIATION, REAUTHORIZE, REFERENCE_HISTORY, REFERENCE_UNDO }
+enum class PlaylistEntryNotice { PICKER_CANCELLED, NO_PICKER, REASSOCIATED, REFERENCE_RESTORED }
 enum class PlaylistDocumentPurpose { IMPORT, EXPORT }
 
 data class PlaylistDocumentRequest(
@@ -85,6 +90,11 @@ data class PlaylistDocumentRequest(
     val root: PlaylistFolderChoice? = null,
     val suggestedName: String? = null,
 )
+
+/** 渲染页绑定完整预览与分页结果；同一内容重新打开也必须换代次。 */
+data class PlaylistReferencePageBinding(val generation: Long, val playlistId: String,
+    val screen: PlaylistPickerScreen, val history: PlaylistReferenceHistoryPage?,
+    val preview: PlaylistReferenceUndoPreview?)
 
 data class PlaylistEntryUiState(
     val screen: PlaylistPickerScreen = PlaylistPickerScreen.NONE,
@@ -109,10 +119,21 @@ data class PlaylistEntryUiState(
     val reauthorization: LibrarySource? = null,
     val reassociation: PlaylistReassociationPreview? = null,
     val reassociationConfirmed: Boolean = false,
+    val canReviewReassociations: Boolean = false,
+    val referenceHistoryPlaylistId: String? = null,
+    val referencePageGeneration: Long = 0L,
+    val referenceHistory: PlaylistReferenceHistoryPage? = null,
+    val referenceUndoPreview: PlaylistReferenceUndoPreview? = null,
+    val referenceUndoConfirmed: Boolean = false,
+    val referenceUndoConflict: Boolean = false,
     val previewStale: Boolean = false,
     val documentRequest: PlaylistDocumentRequest? = null,
     val pickerPending: Boolean = false,
-)
+) {
+    val referencePageBinding: PlaylistReferencePageBinding? get() = referenceHistoryPlaylistId?.takeIf {
+        screen in setOf(PlaylistPickerScreen.REFERENCE_HISTORY, PlaylistPickerScreen.REFERENCE_UNDO)
+    }?.let { PlaylistReferencePageBinding(referencePageGeneration, it, screen, referenceHistory, referenceUndoPreview) }
+}
 
 /**
  * Owns watch entry points and picker grants, while PlaylistsViewModel owns relationship drafts.
@@ -165,6 +186,11 @@ class PlaylistEntryViewModel(
     private var retiredSelection: PlaylistAddSelection? = null
     private var cleanupJob: Job? = null
     private var chooserIntent: ChooserIntent? = null
+    private var referenceWork: Job? = null
+    private var referenceGeneration = 0L
+    private var referenceUndoAttempt: Pair<String, PlaylistReferenceUndoPreview>? = null
+    private var pickerOwner: Job? = null
+    private val pickerOwnerMutex = Mutex()
 
     fun onVisible(nextSurface: PlaylistEntrySurface) {
         if (visible && surface == nextSurface) return
@@ -182,6 +208,9 @@ class PlaylistEntryViewModel(
                         if (!currentVisibility(generation)) return@collect
                         pruneDocuments(state)
                         invalidateChangedIntent(state)
+                        mutableState.update { it.copy(canReviewReassociations = state.canUseView &&
+                            state.view?.snapshot?.kind == PlaylistKind.ORDINARY &&
+                            state.screen in setOf(PlaylistScreen.DETAILS, PlaylistScreen.MEMBER)) }
                     }
                 }
                 launch {
@@ -202,15 +231,15 @@ class PlaylistEntryViewModel(
                 }
             }
         }
-        if (surface == PlaylistEntrySurface.PLAYBACK) startPlayingLibraryObserver(generation)
-        if (surface in setOf(PlaylistEntrySurface.PLAYLISTS, PlaylistEntrySurface.PLAYBACK)) {
+        if (playingSurface()) startPlayingLibraryObserver(generation)
+        if (surface == PlaylistEntrySurface.PLAYLISTS || playingSurface()) {
             startQueueObserver(generation)
         }
         if (surface == PlaylistEntrySurface.LIBRARY) watchFavorite(libraryFavorite)
     }
 
     fun retryQueueRead() {
-        if (visible && surface in setOf(PlaylistEntrySurface.PLAYLISTS, PlaylistEntrySurface.PLAYBACK) && queueObserver?.isActive != true) {
+        if (visible && (surface == PlaylistEntrySurface.PLAYLISTS || playingSurface()) && queueObserver?.isActive != true) {
             startQueueObserver(visibilityGeneration)
         }
     }
@@ -226,7 +255,7 @@ class PlaylistEntryViewModel(
                     mutableState.update { it.copy(queue = snapshot?.let {
                         PlaylistQueueBinding(it.generationId, it.queueRevision, it.currentEntryId, it.entryCount)
                     } ?: PlaylistQueueBinding(null, 0L, null, 0L), mode = snapshot?.mode ?: QueueMode(), queueIssue = null) }
-                    if (surface == PlaylistEntrySurface.PLAYBACK) resolvePlayingFavorite()
+                    if (playingSurface()) resolvePlayingTrack()
                 }
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
@@ -247,14 +276,14 @@ class PlaylistEntryViewModel(
                 // 显示别名不改变队列意图；仅可见播放页按库版本退休当前元数据。
                 library.observeOverview().map { PlaylistPreviewRevision(it.revision, it.rulesRevision) }
                     .distinctUntilChanged().collect { revision ->
-                        if (!currentVisibility(generation) || surface != PlaylistEntrySurface.PLAYBACK) return@collect
+                        if (!currentVisibility(generation) || !playingSurface()) return@collect
                         playingLibraryRevision = revision
                         resolvedPlaying = null
-                        resolvePlayingFavorite()
+                        resolvePlayingTrack()
                     }
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
-                if (currentVisibility(generation) && surface == PlaylistEntrySurface.PLAYBACK) {
+                if (currentVisibility(generation) && playingSurface()) {
                     playingLibraryRevision = null
                     playingResolution?.cancel()
                     resolvedPlaying = null
@@ -287,7 +316,7 @@ class PlaylistEntryViewModel(
         resolvedPlaying = null
         mutableState.update { it.copy(playingTrack = null) }
         if (surface == PlaylistEntrySurface.PLAYBACK) watchFavorite(null)
-        if (visible && surface == PlaylistEntrySurface.PLAYBACK) resolvePlayingFavorite()
+        if (visible && playingSurface()) resolvePlayingTrack()
     }
 
     fun setLibraryFavorite(reference: PlaylistReference?) {
@@ -359,7 +388,7 @@ class PlaylistEntryViewModel(
         if (surface == PlaylistEntrySurface.PLAYBACK) {
             resolvedPlaying = null
             if (observer?.isActive != true) startPlayingLibraryObserver(visibilityGeneration)
-            resolvePlayingFavorite()
+            resolvePlayingTrack()
         }
     }
 
@@ -371,12 +400,12 @@ class PlaylistEntryViewModel(
         mutableState.update { it.copy(favoriteReference = null, favorite = null, favoritePending = false, favoriteIssue = null) }
     }
 
-    private fun resolvePlayingFavorite() {
+    private fun resolvePlayingTrack() {
         val previous = playingResolution
         previous?.cancel()
         val snapshot = latestQueue
         val instance = playingEntryId
-        if (!visible || surface != PlaylistEntrySurface.PLAYBACK || snapshot == null || instance == null ||
+        if (!visible || !playingSurface() || snapshot == null || instance == null ||
             snapshot.currentEntryId != instance) {
             mutableState.update { it.copy(playingTrack = null) }
             watchFavorite(null)
@@ -384,7 +413,7 @@ class PlaylistEntryViewModel(
         }
         val libraryRevision = playingLibraryRevision ?: return
         val binding = PlayingMetadataBinding(snapshot.generationId, snapshot.queueRevision, instance, libraryRevision)
-        if (resolvedPlaying == binding && mutableState.value.favoriteReference != null) return
+        if (resolvedPlaying == binding && (surface == PlaylistEntrySurface.PLAYBACK_BACKGROUND || mutableState.value.favoriteReference != null)) return
         mutableState.update { it.copy(playingTrack = null) }
         watchFavorite(null)
         val generation = visibilityGeneration
@@ -404,23 +433,27 @@ class PlaylistEntryViewModel(
                     }
                     val key = entry.trackKey
                     if (key.providerId != TrackKey.LOCAL_PROVIDER) return@withLock
-                    // The short DB acquisition must return its token before cancellation can discard ownership.
-                    view = withContext(NonCancellable) { library.openView(LibraryQuery(includeHidden = true)) }
-                    val opened = checkNotNull(view)
-                    if (opened.revision != libraryRevision.catalogRevision || opened.rulesRevision != libraryRevision.rulesRevision) return@withLock
-                    val found = library.locate(opened, key)?.track ?: return@withLock
+                    val found = if (surface == PlaylistEntrySurface.PLAYBACK_BACKGROUND) {
+                        library.trackAtRevision(key, libraryRevision.catalogRevision, libraryRevision.rulesRevision)
+                    } else {
+                        // The short DB acquisition must return its token before cancellation can discard ownership.
+                        view = withContext(NonCancellable) { library.openView(LibraryQuery(includeHidden = true)) }
+                        val opened = checkNotNull(view)
+                        if (opened.revision != libraryRevision.catalogRevision || opened.rulesRevision != libraryRevision.rulesRevision) return@withLock
+                        library.locate(opened, key)?.track
+                    } ?: return@withLock
                     if (found.trackKey != key) throw PlaylistException(PlaylistIssue.SOURCE_CHANGED)
                     currentCoroutineContext().ensureActive()
-                    if (currentVisibility(generation) && surface == PlaylistEntrySurface.PLAYBACK && playingEntryId == instance &&
+                    if (currentVisibility(generation) && playingSurface() && playingEntryId == instance &&
                         latestQueue?.generationId == snapshot.generationId && latestQueue?.queueRevision == snapshot.queueRevision &&
                         latestQueue?.currentEntryId == instance && playingLibraryRevision == libraryRevision) {
                         resolvedPlaying = binding
                         mutableState.update { it.copy(playingTrack = found) }
-                        watchFavorite(found.playlistReference())
+                        if (surface == PlaylistEntrySurface.PLAYBACK) watchFavorite(found.playlistReference())
                     }
                 } catch (error: CancellationException) { throw error }
                 catch (error: Exception) {
-                    if (currentVisibility(generation) && surface == PlaylistEntrySurface.PLAYBACK && playingEntryId == instance &&
+                    if (currentVisibility(generation) && playingSurface() && playingEntryId == instance &&
                         latestQueue?.generationId == snapshot.generationId && latestQueue?.queueRevision == snapshot.queueRevision &&
                         latestQueue?.currentEntryId == instance && playingLibraryRevision == libraryRevision) {
                         watchFavorite(null)
@@ -442,6 +475,9 @@ class PlaylistEntryViewModel(
             retiredPlayingView = null
         }
     }
+
+    private fun playingSurface(): Boolean = surface == PlaylistEntrySurface.PLAYBACK ||
+        surface == PlaylistEntrySurface.PLAYBACK_BACKGROUND
 
     private suspend fun closeWithinDeadline(close: suspend () -> Unit) {
         try { withTimeout(CLOSE_TIMEOUT_MS) { close() } }
@@ -616,8 +652,12 @@ class PlaylistEntryViewModel(
         }
     }
 
-    private fun canStartIntent(): Boolean {
+    private fun canStartIntent(waitForPickerExit: Boolean = false): Boolean {
         if (!visible || surface != PlaylistEntrySurface.PLAYLISTS) return false
+        if (!waitForPickerExit && (pickerOwner?.isCompleted == false ||
+                referenceWork?.isCompleted == false || chooserJob?.isCompleted == false)) {
+            fail(PlaylistUiIssue.BUSY); return false
+        }
         if (flight != null || documentJob?.isActive == true || documentCleanup?.isActive == true || cleanupJob?.isActive == true ||
             mutableState.value.documentRequest != null || retiredChoosers.isNotEmpty() || ownedDocuments.size >= 2) {
             fail(PlaylistUiIssue.BUSY); return false
@@ -671,6 +711,17 @@ class PlaylistEntryViewModel(
             mutableState.update { it.copy(documentRequest = null) }
             if (mutableState.value.screen == PlaylistPickerScreen.IMPORT_ROOT) closePicker()
         }
+        val referenceState = mutableState.value
+        val referencePlaylistId = referenceState.referenceHistoryPlaylistId
+        if (referencePlaylistId != null && state.playlistId != referencePlaylistId) {
+            closePicker()
+            return
+        }
+        referenceState.referenceUndoPreview?.let { preview ->
+            if (state.hasNewData || state.view?.snapshot?.revision != preview.expectedRevision) {
+                mutableState.update { it.copy(referenceUndoConflict = true, referenceUndoConfirmed = false) }
+            }
+        }
         val active = chooser ?: return
         if (!active.anchor.matches(state)) closePicker()
         else if (state.hasNewData && mutableState.value.reassociation != null) {
@@ -684,32 +735,57 @@ class PlaylistEntryViewModel(
     fun chooseFolder(purpose: FolderPlaylistPurpose) {
         val state = model.uiState.value
         val draft = state.folderDraft ?: return
-        if (!canStartIntent() || state.screen != PlaylistScreen.FOLDER || state.saving || state.loading || draft.purpose != purpose) return
+        if (!canStartIntent(waitForPickerExit = true) || state.screen != PlaylistScreen.FOLDER || state.saving || state.loading || draft.purpose != purpose) return
         startChooser(ChooserAnchor.Folder(draft.operationId, draft.purpose, draft.playlistId, draft.expectedRevision), PlaylistPickerScreen.FOLDER)
     }
 
     private fun openFolderChooser(anchor: DocumentAnchor.Import) = startChooser(ChooserAnchor.Import(anchor), PlaylistPickerScreen.IMPORT_ROOT)
 
     fun recover(target: PlaylistRecoveryTarget) {
-        if (!canStartIntent() || model.recoveryTarget(target.action) != target) return
+        if (!canStartIntent(waitForPickerExit = true) || model.recoveryTarget(target.action) != target) return
         startChooser(ChooserAnchor.Recovery(target), if (target.action == PlaylistRecoveryAction.REAUTHORIZE)
             PlaylistPickerScreen.REAUTHORIZE else PlaylistPickerScreen.REPLACEMENT)
     }
 
-    private fun startChooser(anchor: ChooserAnchor, screen: PlaylistPickerScreen, search: String = "") {
-        val generation = ++chooserGeneration
-        val previous = chooserJob
-        previous?.cancel()
+    /** 等待者可取消，但不能替换尚未退出的实际owner；退场只保留一个实际工作Job。 */
+    private fun retirePickerWork(): PickerRetirement {
+        val retired = PickerRetirement(pickerOwner)
+        referenceGeneration += 1L
+        chooserGeneration += 1L
+        referenceWork?.cancel()
+        chooserJob?.cancel()
+        retired.owner?.cancel()
         chooser = null
+        chooserIntent = null
+        return retired
+    }
+
+    /** 只有真正开始工作才接管owner；取消等待者在这里再次核取消及当前页面。 */
+    private suspend fun admitPickerOwner(isCurrent: () -> Boolean): Boolean = pickerOwnerMutex.withLock {
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent()) return@withLock false
+        val previous = pickerOwner
+        if (previous != null && !previous.isCompleted) throw PlaylistException(PlaylistIssue.BUSY)
+        pickerOwner = checkNotNull(currentCoroutineContext()[Job])
+        true
+    }
+
+    private fun startChooser(anchor: ChooserAnchor, screen: PlaylistPickerScreen, search: String = "") {
+        val retired = retirePickerWork()
+        val generation = chooserGeneration
+        referenceUndoAttempt = null
         val owned = ChooserSession(generation, anchor, screen)
         chooserIntent = ChooserIntent(anchor, screen, search)
         mutableState.update { it.copy(screen = screen, loading = true, saving = false, issue = null, notice = null,
+            referencePageGeneration = referenceGeneration, referenceHistoryPlaylistId = null, referenceHistory = null,
+            referenceUndoPreview = null, referenceUndoConfirmed = false, referenceUndoConflict = false,
             folder = null, folders = null, search = search, replacements = null,
             recovery = (anchor as? ChooserAnchor.Recovery)?.target, reauthorization = null,
             reassociation = null, reassociationConfirmed = false, previewStale = false) }
         chooserJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                previous?.join()
+                retired.awaitExit()
+                if (!admitPickerOwner { currentChooser(owned) }) return@launch
                 playingResolution?.takeIf { !it.isActive }?.join()
                 playingLeaseMutex.withLock { closeRetiredPlayingView() }
                 while (retiredChoosers.isNotEmpty()) {
@@ -902,6 +978,150 @@ class PlaylistEntryViewModel(
         }
     }
 
+    /** 可用成员也能查看真实重关联记录；记录查询不打开来源或新的曲库lease。 */
+    fun openReferenceHistory() {
+        val state = model.uiState.value
+        val snapshot = state.view?.snapshot ?: return
+        if (!canStartIntent(waitForPickerExit = true) || mutableState.value.screen != PlaylistPickerScreen.NONE ||
+            mutableState.value.saving || !state.canUseView || snapshot.kind != PlaylistKind.ORDINARY ||
+            state.screen !in setOf(PlaylistScreen.DETAILS, PlaylistScreen.MEMBER)) return
+        closePicker()
+        mutableState.update { it.copy(screen = PlaylistPickerScreen.REFERENCE_HISTORY, issue = null, notice = null,
+            referenceHistoryPlaylistId = snapshot.playlistId, referenceHistory = null) }
+        readReferenceHistory(null)
+    }
+
+    private fun currentReferencePage(expected: PlaylistReferencePageBinding): Boolean = visible &&
+        surface == PlaylistEntrySurface.PLAYLISTS && mutableState.value.referencePageBinding == expected &&
+        model.uiState.value.playlistId == expected.playlistId
+
+    fun firstReferenceHistory(expected: PlaylistReferencePageBinding) {
+        val state = mutableState.value
+        if (!currentReferencePage(expected) || state.saving || state.loading) return
+        referenceUndoAttempt = null
+        mutableState.update { it.copy(screen = PlaylistPickerScreen.REFERENCE_HISTORY,
+            referenceUndoPreview = null, referenceUndoConfirmed = false, referenceUndoConflict = false) }
+        readReferenceHistory(null)
+    }
+
+    fun nextReferenceHistory(expected: PlaylistReferencePageBinding) {
+        val state = mutableState.value
+        if (!currentReferencePage(expected) || expected.screen != PlaylistPickerScreen.REFERENCE_HISTORY ||
+            state.saving || state.loading) return
+        val cursor = expected.history?.nextCursor ?: return
+        readReferenceHistory(cursor)
+    }
+
+    private fun readReferenceHistory(cursor: PlaylistReferenceHistoryCursor?) = runReferenceWork { generation, playlistId ->
+        val page = reassociation.history(playlistId, cursor)
+        currentCoroutineContext().ensureActive()
+        if (currentReferenceWork(generation, playlistId)) mutableState.update { it.copy(referenceHistory = page) }
+    }
+
+    fun previewReferenceUndo(expected: PlaylistReferencePageBinding, record: PlaylistReferenceHistoryRecord) {
+        val state = mutableState.value
+        if (!currentReferencePage(expected) || expected.screen != PlaylistPickerScreen.REFERENCE_HISTORY ||
+            state.loading || state.saving || record.undone || expected.history?.records?.none { it == record } != false) return
+        runReferenceWork { generation, playlistId ->
+            val preview = reassociation.previewUndo(playlistId, record.operationId)
+            currentCoroutineContext().ensureActive()
+            if (currentReferenceWork(generation, playlistId)) {
+                referenceUndoAttempt = null
+                mutableState.update { it.copy(screen = PlaylistPickerScreen.REFERENCE_UNDO,
+                    referenceUndoPreview = preview, referenceUndoConfirmed = false, referenceUndoConflict = false) }
+            }
+        }
+    }
+
+    fun confirmReferenceUndoChoice(expected: PlaylistReferencePageBinding, confirmed: Boolean) {
+        val state = mutableState.value
+        if (currentReferencePage(expected) && expected.screen == PlaylistPickerScreen.REFERENCE_UNDO &&
+            expected.preview != null && !state.loading && !state.saving && !state.referenceUndoConflict) {
+            mutableState.update { it.copy(referenceUndoConfirmed = confirmed) }
+        }
+    }
+
+    fun confirmReferenceUndo(expected: PlaylistReferencePageBinding) {
+        val state = mutableState.value
+        val preview = expected.preview ?: return
+        if (!currentReferencePage(expected) || expected.screen != PlaylistPickerScreen.REFERENCE_UNDO ||
+            state.loading || state.saving || !state.referenceUndoConfirmed || state.referenceUndoConflict) return
+        val previous = referenceUndoAttempt
+        if (previous != null && previous.second != preview) return
+        val attempt = previous ?: (newId() to preview).also { referenceUndoAttempt = it }
+        runReferenceWork(saving = true) { generation, playlistId ->
+            val commit = reassociation.confirmUndo(attempt.first, attempt.second, confirmed = true)
+            if (commit.playlistId != playlistId || commit.result != PlaylistOperationResult.REFERENCE_RESTORED) {
+                throw PlaylistException(PlaylistIssue.SOURCE_CHANGED)
+            }
+            currentCoroutineContext().ensureActive()
+            if (currentReferenceWork(generation, playlistId)) {
+                referenceUndoAttempt = null
+                mutableState.update { it.copy(screen = PlaylistPickerScreen.REFERENCE_HISTORY,
+                    referenceUndoPreview = null, referenceUndoConfirmed = false,
+                    referenceUndoConflict = false, notice = PlaylistEntryNotice.REFERENCE_RESTORED) }
+                model.reload()
+                // 写入已成功；记录读回失败只显示刷新错误，不能重建或撤销已提交结果。
+                val page = reassociation.history(playlistId)
+                if (currentReferenceWork(generation, playlistId)) mutableState.update { it.copy(referenceHistory = page) }
+            }
+        }
+    }
+
+    fun cancelReferenceUndo(expected: PlaylistReferencePageBinding) {
+        val state = mutableState.value
+        if (!currentReferencePage(expected) || expected.screen != PlaylistPickerScreen.REFERENCE_UNDO ||
+            state.saving || state.loading) return
+        referenceUndoAttempt = null
+        referenceGeneration += 1L
+        mutableState.update { it.copy(screen = PlaylistPickerScreen.REFERENCE_HISTORY, referencePageGeneration = referenceGeneration,
+            referenceUndoPreview = null, referenceUndoConfirmed = false, referenceUndoConflict = false, issue = null) }
+    }
+
+    fun closeReferenceHistory(expected: PlaylistReferencePageBinding) {
+        if (currentReferencePage(expected) && expected.screen == PlaylistPickerScreen.REFERENCE_HISTORY && !mutableState.value.saving) {
+            closePicker()
+        }
+    }
+
+    fun retryReferencePage(expected: PlaylistReferencePageBinding) {
+        val state = mutableState.value
+        if (!currentReferencePage(expected) || state.loading || state.saving) return
+        if (expected.screen == PlaylistPickerScreen.REFERENCE_UNDO && !state.referenceUndoConflict && state.referenceUndoConfirmed) {
+            confirmReferenceUndo(expected)
+        } else firstReferenceHistory(expected)
+    }
+
+    private fun currentReferenceWork(generation: Long, playlistId: String): Boolean = visible &&
+        surface == PlaylistEntrySurface.PLAYLISTS && generation == referenceGeneration &&
+        mutableState.value.referenceHistoryPlaylistId == playlistId && model.uiState.value.playlistId == playlistId
+
+    /** 两类入口共用真实退出屏障；保留原operation/preview，使显式重试仍是同一意图。 */
+    private fun runReferenceWork(saving: Boolean = false, block: suspend (Long, String) -> Unit) {
+        val playlistId = mutableState.value.referenceHistoryPlaylistId ?: return
+        if (!visible || surface != PlaylistEntrySurface.PLAYLISTS) return
+        val retired = retirePickerWork()
+        val generation = referenceGeneration
+        mutableState.update { it.copy(referencePageGeneration = generation, loading = !saving, saving = saving, issue = null) }
+        referenceWork = scope.launch {
+            try {
+                retired.awaitExit()
+                if (admitPickerOwner { currentReferenceWork(generation, playlistId) }) block(generation, playlistId)
+            } catch (error: CancellationException) { throw error }
+            catch (error: Exception) {
+                if (currentReferenceWork(generation, playlistId)) {
+                    val changed = error is PlaylistException && error.issue in setOf(PlaylistIssue.CONFLICT,
+                        PlaylistIssue.DUPLICATE_REFERENCE, PlaylistIssue.NOT_FOUND, PlaylistIssue.SOURCE_CHANGED)
+                    if (changed) referenceUndoAttempt = null
+                    mutableState.update { it.copy(issue = entryIssue(error), referenceUndoConflict = it.referenceUndoConflict || changed,
+                        referenceUndoConfirmed = if (changed) false else it.referenceUndoConfirmed) }
+                }
+            } finally {
+                if (currentReferenceWork(generation, playlistId)) mutableState.update { it.copy(loading = false, saving = false) }
+            }
+        }
+    }
+
     private suspend fun readReauthorization(owned: ChooserSession) {
         val target = (owned.anchor as ChooserAnchor.Recovery).target
         val key = target.member.reference.trackKey ?: throw PlaylistException(PlaylistIssue.SOURCE_UNAVAILABLE)
@@ -922,11 +1142,12 @@ class PlaylistEntryViewModel(
 
     fun closePicker(): Boolean {
         val open = mutableState.value.screen != PlaylistPickerScreen.NONE
-        chooserGeneration += 1L
-        chooserJob?.cancel()
-        chooser = null
-        chooserIntent = null
-        mutableState.update { it.copy(screen = PlaylistPickerScreen.NONE, loading = false, saving = false, folder = null,
+        retirePickerWork()
+        referenceUndoAttempt = null
+        mutableState.update { it.copy(referencePageGeneration = referenceGeneration,
+            referenceHistoryPlaylistId = null, referenceHistory = null,
+            referenceUndoPreview = null, referenceUndoConfirmed = false, referenceUndoConflict = false,
+            screen = PlaylistPickerScreen.NONE, loading = false, saving = false, folder = null,
             folders = null, replacements = null, recovery = null, reauthorization = null, reassociation = null,
             reassociationConfirmed = false, previewStale = false) }
         return open
@@ -941,6 +1162,7 @@ class PlaylistEntryViewModel(
     fun clearNotice() { mutableState.update { it.copy(notice = null, issue = null) } }
 
     fun retryCleanup() {
+        if (mutableState.value.screen in setOf(PlaylistPickerScreen.REFERENCE_HISTORY, PlaylistPickerScreen.REFERENCE_UNDO)) return
         if (mutableState.value.saving || documentCleanup?.isActive == true || cleanupJob?.isActive == true ||
             documentJob?.isActive == true || addJob?.isActive == true) return
         val retryChooser = chooserIntent?.takeIf { mutableState.value.issue != null &&
@@ -969,7 +1191,7 @@ class PlaylistEntryViewModel(
                 }
                 if (visible && surface == PlaylistEntrySurface.PLAYBACK && mutableState.value.favoriteReference == null) {
                     resolvedPlaying = null
-                    resolvePlayingFavorite()
+                    resolvePlayingTrack()
                 }
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) { fail(entryIssue(error)) }
@@ -1038,6 +1260,8 @@ class PlaylistEntryViewModel(
                     documentCleanup?.join()
                     cleanupJob?.join()
                     playingResolution?.join()
+                    referenceWork?.join()
+                    pickerOwner?.join()
                 }
             } catch (error: Exception) { fail(entryIssue(error)) }
             for (owned in retiredChoosers.toList()) closeChooserResources(owned)
@@ -1097,6 +1321,12 @@ class PlaylistEntryViewModel(
 
     private data class DocumentFlight(val request: PlaylistDocumentRequest, val anchor: DocumentAnchor)
     private data class ChooserIntent(val anchor: ChooserAnchor, val screen: PlaylistPickerScreen, val search: String)
+    private data class PickerRetirement(val owner: Job?) {
+        suspend fun awaitExit() {
+            owner?.join()
+            currentCoroutineContext().ensureActive()
+        }
+    }
     private fun suggestedExportName(anchor: DocumentAnchor.Export): String {
         val base = anchor.view.snapshot.name.replace(Regex("[\\\\/\\p{Cntrl}]"), "_").trim().ifBlank { "playlist" }
         val suffix = when (anchor.format) {

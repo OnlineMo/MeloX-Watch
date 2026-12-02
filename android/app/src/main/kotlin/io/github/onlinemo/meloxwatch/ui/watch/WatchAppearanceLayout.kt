@@ -1,17 +1,64 @@
 package io.github.onlinemo.meloxwatch.ui.watch
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
 import io.github.onlinemo.meloxwatch.model.ScreenShape
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchAppearance
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 /** Only application layout changes. System density/fontScale and minimum hit areas stay authoritative. */
 @Composable
 fun watchSpacing(value: Dp): Dp = value * LocalWatchAppearance.current.scale
 
 @Composable
-fun watchRowMinimum(): Dp = maxOf(48.dp, watchSpacing(56.dp))
+fun watchRowMinimum(): Dp = maxOf(48.dp, watchSpacing(52.dp))
+
+/**
+ * 完整窗口圆几何使用窗口像素，不能由 IME 缩小后的可视区重建。
+ * [isPresentedNow] 在布局与绘制时即时核对当前页面所有者，不创建额外订阅。
+ */
+data class WatchRowEdgeContext(
+    val circleInWindow: BackgroundRoundClip,
+    val isPresentedNow: () -> Boolean,
+)
+
+val LocalWatchRowEdgeContext = staticCompositionLocalOf<WatchRowEdgeContext?> { null }
+
+/** 只收窄卡片材质并返回行内局部像素边界，布局、文字和独立触区仍保留原尺寸。 */
+internal fun watchRowSurfaceBounds(
+    circle: BackgroundRoundClip,
+    rowInWindow: Rect,
+    verticalSamplePx: Float,
+    horizontalInsetPx: Float,
+): Rect {
+    val width = rowInWindow.width
+    val height = rowInWindow.height
+    val full = Rect(0f, 0f, width, height)
+    if (width <= 0f || height <= 0f) return full
+    val sample = minOf(height / 2f, verticalSamplePx)
+    val centerY = rowInWindow.top + height / 2f
+    fun halfChord(y: Float): Float {
+        val distance = abs(y - circle.centerY)
+        if (distance >= circle.radius) return 0f
+        return sqrt(circle.radius * circle.radius - distance * distance)
+    }
+    val halfWidth = (minOf(halfChord(centerY - sample), halfChord(centerY + sample)) - horizontalInsetPx)
+        .coerceAtLeast(0f)
+    val circleCenter = circle.centerX - rowInWindow.left
+    val left = (circleCenter - halfWidth).coerceIn(0f, width)
+    val right = (circleCenter + halfWidth).coerceIn(0f, width)
+    val available = right - left
+    if (available >= width * 0.985f) return full
+    // 边缘预览保留材质，必要文字和控件不跟随卡片淡出。
+    val visualWidth = maxOf(width * 0.5f, available)
+    val visualCenter = circleCenter.coerceIn(visualWidth / 2f, width - visualWidth / 2f)
+    return Rect(visualCenter - visualWidth / 2f, 0f, visualCenter + visualWidth / 2f, height)
+}
 
 fun protectsPhysicalRoundBounds(preference: ScreenShape, actualRound: Boolean): Boolean =
     actualRound || preference == ScreenShape.ROUND

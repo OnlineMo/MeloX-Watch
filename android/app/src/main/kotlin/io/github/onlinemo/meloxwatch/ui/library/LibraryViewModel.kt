@@ -61,6 +61,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class LibraryScreen { ALL, SEARCH, ALBUMS, ARTISTS, FOLDERS, RECENT, DETAIL, SOURCES, HISTORY, STATISTICS }
+enum class LibraryLevel { ROOT, LOCAL_HOME, BROWSE }
 
 /** A real navigation retires this owner; Activity STOP/recreation does not grant a new route. */
 class LibraryNavigationOwner internal constructor() {
@@ -74,6 +75,8 @@ data class LibrarySortEdit(val base: UserPreferences, val context: LibraryListCo
 
 private data class LibrarySearchOrigin(
     val screen: LibraryScreen,
+    val level: LibraryLevel,
+    val browseParent: LibraryLevel,
     val context: LibraryListContext,
     val query: LibraryQuery,
     val folder: LibraryFolder?,
@@ -92,6 +95,8 @@ data class LibraryPlayDraft(
 
 data class LibraryUiState(
     val screen: LibraryScreen = LibraryScreen.ALL,
+    val level: LibraryLevel = LibraryLevel.BROWSE,
+    val browseParent: LibraryLevel = LibraryLevel.LOCAL_HOME,
     val context: LibraryListContext = LibraryListContext.ALL,
     val query: LibraryQuery = LibraryQuery(),
     val searchDraft: String = "",
@@ -125,9 +130,10 @@ data class LibraryUiState(
     val playDraft: LibraryPlayDraft? = null,
     val playIssue: LibraryIssue? = null,
 ) {
+    val showingHub: Boolean get() = level != LibraryLevel.BROWSE
     val searchIdle: Boolean get() = context == LibraryListContext.SEARCH && !searchSubmitted
     val canReload: Boolean get() = !loading && !searchIdle
-    val canPlay: Boolean get() = !searchIdle && !loading && !playPreparing && !showingPreviousData && issue == null && page?.view?.totalCount?.let { it > 0L } == true
+    val canPlay: Boolean get() = level != LibraryLevel.ROOT && !searchIdle && !loading && !playPreparing && !showingPreviousData && issue == null && page?.view?.totalCount?.let { it > 0L } == true
     val hasPrevious: Boolean get() = !loading && !showingPreviousData && pageStart > 0L && page?.previousCursor != null
     val hasNext: Boolean get() = !loading && !showingPreviousData && page?.nextCursor != null
     val layout: LibraryLayout get() = preferences.libraryLayout
@@ -276,8 +282,34 @@ class LibraryViewModel internal constructor(
         app.artworks.trimUnused()
     }
 
-    fun show(screen: LibraryScreen) {
+    fun showHub() {
+        if (mutableState.value.level != LibraryLevel.ROOT) show(LibraryScreen.ALL, LibraryLevel.ROOT)
+    }
+
+    fun showLocalHome() {
+        if (mutableState.value.level != LibraryLevel.LOCAL_HOME) show(LibraryScreen.ALL, LibraryLevel.LOCAL_HOME)
+    }
+
+    fun showBrowseHome() {
+        if (mutableState.value.browseParent == LibraryLevel.ROOT) showHub() else showLocalHome()
+    }
+
+    fun show(screen: LibraryScreen) = show(screen, LibraryLevel.BROWSE,
+        if (screen == LibraryScreen.RECENT) when (mutableState.value.level) {
+            LibraryLevel.ROOT -> LibraryLevel.ROOT
+            LibraryLevel.LOCAL_HOME -> LibraryLevel.LOCAL_HOME
+            LibraryLevel.BROWSE -> mutableState.value.browseParent
+        } else LibraryLevel.LOCAL_HOME)
+
+    private fun show(screen: LibraryScreen, level: LibraryLevel, browseParent: LibraryLevel = LibraryLevel.LOCAL_HOME) {
         if (screen == LibraryScreen.SEARCH) { beginSearch(); return }
+        val state = mutableState.value
+        // 本地首页与全部歌曲复用同一完整视图；根目录只观察概览，不持有歌曲视图。
+        val reuseView = state.level != level && level != LibraryLevel.ROOT && state.level != LibraryLevel.ROOT &&
+            screen == LibraryScreen.ALL &&
+            state.screen == LibraryScreen.ALL && state.context == LibraryListContext.ALL &&
+            state.query == LibraryQuery() && state.sortEdit == null && !state.loading &&
+            !state.showingPreviousData && view != null && state.page?.view == view
         stopArtworkForNavigation()
         searchOrigin = null
         parentScreen = LibraryScreen.ALL
@@ -289,10 +321,15 @@ class LibraryViewModel internal constructor(
             LibraryScreen.RECENT -> LibraryQuery(addedSinceEpochMs = System.currentTimeMillis() - RECENT_WINDOW_MS)
             else -> LibraryQuery()
         }
-        selectScreen { it.copy(screen = screen, context = context, query = query, detail = null, folder = null,
-            sortEdit = null, searchDraft = "", searchSubmitted = false, searchInputValid = true) }
+        selectScreen { it.copy(screen = screen, level = level, browseParent = browseParent, context = context, query = query,
+            detail = null, folder = null, sortEdit = null, searchDraft = "", searchSubmitted = false, searchInputValid = true,
+            page = if (level == LibraryLevel.ROOT) null else it.page,
+            pageStart = if (level == LibraryLevel.ROOT) 0L else it.pageStart,
+            groupPage = if (level == LibraryLevel.ROOT) null else it.groupPage,
+            folderPage = if (level == LibraryLevel.ROOT) null else it.folderPage,
+            sections = if (level == LibraryLevel.ROOT) emptyList() else it.sections) }
         rememberNavigation()
-        openView()
+        if (!reuseView) openView()
     }
 
     private fun beginSearch() {
@@ -300,15 +337,17 @@ class LibraryViewModel internal constructor(
         if (state.screen == LibraryScreen.SEARCH) return
         stopArtworkForNavigation()
         if (searchOrigin != null) {
-            selectScreen { it.copy(screen = LibraryScreen.SEARCH, detail = null, sortEdit = null) }
+            selectScreen { it.copy(screen = LibraryScreen.SEARCH, level = LibraryLevel.BROWSE, detail = null, sortEdit = null) }
             openView()
             return
         }
         // The source navigation remains saved; a new process restores it without a search term.
-        searchOrigin = LibrarySearchOrigin(state.screen, state.context, state.query, state.folder, state.detail,
+        searchOrigin = LibrarySearchOrigin(state.screen, state.level, state.browseParent, state.context, state.query, state.folder, state.detail,
             parentScreen, state.page?.tracks?.firstOrNull()?.trackKey)
         retireView()
-        selectScreen { it.copy(screen = LibraryScreen.SEARCH, context = LibraryListContext.SEARCH,
+        selectScreen { it.copy(screen = LibraryScreen.SEARCH, level = LibraryLevel.BROWSE,
+            browseParent = if (state.level == LibraryLevel.ROOT) LibraryLevel.ROOT else state.browseParent,
+            context = LibraryListContext.SEARCH,
             query = LibraryQuery(), searchSubmitted = false, detail = null, folder = null, sortEdit = null,
             page = null, pageStart = 0L, groupPage = null, folderPage = null, sections = emptyList(),
             loading = false, showingPreviousData = false, hasNewData = false, issue = null) }
@@ -344,7 +383,8 @@ class LibraryViewModel internal constructor(
         stopArtworkForNavigation()
         searchOrigin = null
         parentScreen = origin.parentScreen
-        selectScreen { it.copy(screen = origin.screen, context = origin.context, query = origin.query,
+        selectScreen { it.copy(screen = origin.screen, level = origin.level, browseParent = origin.browseParent,
+            context = origin.context, query = origin.query,
             folder = origin.folder, detail = origin.detail, searchDraft = "", searchSubmitted = false,
             searchInputValid = true, sortEdit = null, page = null, pageStart = 0L, groupPage = null,
             folderPage = null, sections = emptyList(), loading = false, showingPreviousData = false,
@@ -357,7 +397,7 @@ class LibraryViewModel internal constructor(
         stopArtworkForNavigation()
         parentScreen = if (kind == LibraryGroupKind.ALBUM) LibraryScreen.ALBUMS else LibraryScreen.ARTISTS
         val query = if (kind == LibraryGroupKind.ALBUM) LibraryQuery(albumKey = group.key) else LibraryQuery(artistKey = group.key)
-        selectScreen { it.copy(screen = LibraryScreen.ALL, query = query,
+        selectScreen { it.copy(screen = LibraryScreen.ALL, level = LibraryLevel.BROWSE, query = query,
             context = if (kind == LibraryGroupKind.ALBUM) LibraryListContext.ALBUM else LibraryListContext.ARTIST,
             sortEdit = null, detail = null) }
         rememberNavigation()
@@ -366,7 +406,7 @@ class LibraryViewModel internal constructor(
 
     fun openFolder(folder: LibraryFolder) {
         stopArtworkForNavigation()
-        selectScreen { it.copy(screen = LibraryScreen.FOLDERS, context = LibraryListContext.FOLDER,
+        selectScreen { it.copy(screen = LibraryScreen.FOLDERS, level = LibraryLevel.BROWSE, context = LibraryListContext.FOLDER,
             query = LibraryQuery(sourceId = folder.sourceId, folderNodeId = folder.nodeId), folder = folder, detail = null, sortEdit = null) }
         rememberNavigation()
         openView()
@@ -387,7 +427,7 @@ class LibraryViewModel internal constructor(
         if (!mutableState.value.canPlay) return
         stopArtworkForNavigation()
         parentScreen = mutableState.value.screen
-        selectScreen { it.copy(screen = LibraryScreen.DETAIL, detail = track) }
+        selectScreen { it.copy(screen = LibraryScreen.DETAIL, level = LibraryLevel.BROWSE, detail = track) }
         if (searchOrigin == null) {
             saved["library.detail.provider"] = track.trackKey.providerId
             saved["library.detail.track"] = track.trackKey.trackId
@@ -400,7 +440,7 @@ class LibraryViewModel internal constructor(
         parentScreen = mutableState.value.screen
         saved["library.detail.provider"] = key.providerId
         saved["library.detail.track"] = key.trackId
-        selectScreen { it.copy(screen = LibraryScreen.DETAIL, context = LibraryListContext.ALL,
+        selectScreen { it.copy(screen = LibraryScreen.DETAIL, level = LibraryLevel.BROWSE, context = LibraryListContext.ALL,
             query = LibraryQuery(), folder = null, detail = null, sortEdit = null) }
         rememberNavigation()
         openView(anchor = key)
@@ -410,6 +450,8 @@ class LibraryViewModel internal constructor(
         val state = mutableState.value
         if (state.playDraft != null || state.playPreparing) { cancelPlay(); return true }
         if (state.sortEdit != null) { cancelSort(); return true }
+        if (state.level == LibraryLevel.ROOT) return false
+        if (state.level == LibraryLevel.LOCAL_HOME) { showHub(); return true }
         if (state.screen == LibraryScreen.DETAIL) {
             stopArtworkForNavigation()
             selectScreen { it.copy(screen = parentScreen, detail = null) }
@@ -420,8 +462,8 @@ class LibraryViewModel internal constructor(
         if (state.screen == LibraryScreen.SEARCH) { cancelSearch(); return true }
         if (state.screen == LibraryScreen.FOLDERS && state.folder != null) { upFolder(); return true }
         if (state.query.albumKey != null || state.query.artistKey != null) { show(parentScreen); return true }
-        if (state.screen != LibraryScreen.ALL) { show(LibraryScreen.ALL); return true }
-        return false
+        showBrowseHome()
+        return true
     }
 
     fun reload() {
@@ -438,7 +480,7 @@ class LibraryViewModel internal constructor(
     private fun selectScreen(change: (LibraryUiState) -> LibraryUiState) {
         val previous = mutableState.value
         val next = change(previous)
-        if (previous.screen != next.screen) {
+        if (previous.screen != next.screen || previous.level != next.level) {
             mutableNavigation.value.retire()
             // Distinct owners preserve a leave/reenter even when StateFlow coalesces both screens.
             mutableNavigation.value = LibraryNavigationOwner()
@@ -610,7 +652,7 @@ class LibraryViewModel internal constructor(
         if (!visible) return
         val state = mutableState.value
         val visibleKeys = keys.toSet()
-        visibleArtwork = if (state.screen == LibraryScreen.DETAIL) {
+        visibleArtwork = if (state.showingHub) emptyList() else if (state.screen == LibraryScreen.DETAIL) {
             listOfNotNull(state.detail)
         } else if (state.layout == LibraryLayout.GRID) {
             state.page?.tracks.orEmpty().chunked(2).filter { "pair:${it.first().trackKey.trackId}" in visibleKeys }.flatten()
@@ -687,7 +729,8 @@ class LibraryViewModel internal constructor(
             mutableState.update { it.copy(loading = false, showingPreviousData = false) }
             return
         }
-        if (requested.screen in setOf(LibraryScreen.SOURCES, LibraryScreen.HISTORY, LibraryScreen.STATISTICS)) {
+        if (requested.level == LibraryLevel.ROOT ||
+            requested.screen in setOf(LibraryScreen.SOURCES, LibraryScreen.HISTORY, LibraryScreen.STATISTICS)) {
             mutableState.update { it.copy(loading = false, issue = null, showingPreviousData = false) }
             return
         }
@@ -767,6 +810,9 @@ class LibraryViewModel internal constructor(
         val state = mutableState.value
         if (searchOrigin != null || state.context == LibraryListContext.SEARCH) return
         saved["library.screen"] = state.screen.name
+        saved["library.hub"] = state.showingHub
+        saved["library.level"] = state.level.name
+        saved["library.browse-parent"] = state.browseParent.name
         saved["library.context"] = state.context.name
         saved["library.source"] = state.query.sourceId
         saved["library.folder"] = state.query.folderNodeId
@@ -796,11 +842,22 @@ class LibraryViewModel internal constructor(
                 "library.detail.provider", "library.detail.track")) saved.remove<String>(key)
         }
         val source = saved.get<String>("library.source")
-        return LibraryUiState(screen = screen, context = context, query = LibraryQuery(sourceId = source,
+        val recent = screen == LibraryScreen.RECENT || context == LibraryListContext.RECENT ||
+            screen == LibraryScreen.DETAIL && saved.get<String>("library.parent") == LibraryScreen.RECENT.name
+        val query = LibraryQuery(sourceId = source,
             folderNodeId = saved.get<String>("library.folder").takeIf { source != null },
             albumKey = saved.get<String>("library.album"), artistKey = saved.get<String>("library.artist"),
-            addedSinceEpochMs = if (screen == LibraryScreen.RECENT) System.currentTimeMillis() - RECENT_WINDOW_MS else null,
-        ))
+            addedSinceEpochMs = if (recent) System.currentTimeMillis() - RECENT_WINDOW_MS else null,
+        )
+        val homeCompatible = screen == LibraryScreen.ALL && context == LibraryListContext.ALL && query == LibraryQuery()
+        val restoredLevel = LibraryLevel.entries.firstOrNull { it.name == saved.get<String>("library.level") }
+            ?: if (saved.get<Any?>("library.hub") as? Boolean != false && homeCompatible) LibraryLevel.ROOT
+            else LibraryLevel.BROWSE
+        val level = if (homeCompatible) restoredLevel else LibraryLevel.BROWSE
+        val browseParent = if (saved.get<String>("library.browse-parent") == LibraryLevel.ROOT.name &&
+            (screen == LibraryScreen.RECENT || screen == LibraryScreen.DETAIL &&
+                saved.get<String>("library.parent") == LibraryScreen.RECENT.name)) LibraryLevel.ROOT else LibraryLevel.LOCAL_HOME
+        return LibraryUiState(screen = screen, level = level, browseParent = browseParent, context = context, query = query)
     }
 
     companion object {

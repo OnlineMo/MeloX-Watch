@@ -28,9 +28,11 @@ class NeteaseLyricsApiTest {
         val calls = CopyOnWriteArrayList<HttpRequest>()
         val original = "[offset:100]\n[00:01.230]原文\n[00:03]second"
         val translated = "[offset:100]\n[00:01.230]translation"
+        val romanized = "[offset:100]\n[00:01.230]gen bun"
         val json = JsonObject(mapOf("code" to io.github.onlinemo.meloxwatch.data.network.JsonNumber("200"),
             "lrc" to JsonObject(mapOf("lyric" to JsonText(original))),
             "tlyric" to JsonObject(mapOf("lyric" to JsonText(translated))),
+            "romalrc" to JsonObject(mapOf("lyric" to JsonText(romanized))),
             "yrc" to JsonObject(mapOf("lyric" to JsonText("[1230,1770](1230,300,0)not LRC")))))
         val api = NeteaseLyricsApi(NeteaseEapi(HttpExchange { request ->
             calls += request
@@ -39,6 +41,8 @@ class NeteaseLyricsApiTest {
         val result = api.fetch("201", fixtureSession().stored.credential)
         assertEquals(original, result.primary?.toString(Charsets.UTF_8))
         assertEquals(translated, result.translation?.toString(Charsets.UTF_8))
+        assertEquals(romanized, result.romanization?.toString(Charsets.UTF_8))
+        assertNull(result.romanizationIssue)
         assertEquals(1, calls.size)
         assertEquals(NeteaseEapi.ORIGIN + "/eapi/song/lyric", calls.single().url)
         val fields = catalogFields(calls.single())
@@ -58,6 +62,8 @@ class NeteaseLyricsApiTest {
         val missing = api.fetch("201", fixtureSession().stored.credential)
         assertNull(missing.primary)
         assertNull(missing.translation)
+        assertNull(missing.romanization)
+        assertNull(missing.romanizationIssue)
         assertEquals(1, calls)
         body = "{\"code\":200,\"lrc\":{\"lyric\":123}}"
         val issue = lyricsFailure { api.fetch("201", fixtureSession().stored.credential) }
@@ -90,6 +96,21 @@ class NeteaseLyricsApiTest {
         assertEquals("[00:01]primary", loaded.primary?.toString(Charsets.UTF_8))
         assertNull(loaded.translation)
         assertEquals(NeteaseLyricsIssue.INVALID_RESPONSE, loaded.translationIssue)
+        assertEquals(1, calls)
+    }
+
+    @Test fun malformedRomanizationRetainsPrimaryAndTranslationInTheSameBoundedResponse() = runBlocking {
+        var calls = 0
+        val api = NeteaseLyricsApi(NeteaseEapi(HttpExchange {
+            calls++
+            HttpResponse(200, emptyList(), "{\"code\":200,\"lrc\":{\"lyric\":\"[00:01]primary\"},\"tlyric\":{\"lyric\":\"[00:01]translation\"},\"romalrc\":{\"lyric\":123}}".toByteArray())
+        }))
+        val loaded = api.fetch("201", fixtureSession().stored.credential)
+        assertEquals("[00:01]primary", loaded.primary?.toString(Charsets.UTF_8))
+        assertEquals("[00:01]translation", loaded.translation?.toString(Charsets.UTF_8))
+        assertNull(loaded.translationIssue)
+        assertNull(loaded.romanization)
+        assertEquals(NeteaseLyricsIssue.INVALID_RESPONSE, loaded.romanizationIssue)
         assertEquals(1, calls)
     }
 

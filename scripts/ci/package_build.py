@@ -104,8 +104,10 @@ def write_state(root, state):
     return digest
 
 
-def start(mode, root=ROOT, legacy=None):
+def start(mode, root=ROOT, legacy=None, *, lint_first=False):
     started = time.monotonic()
+    require(type(lint_first) is bool and (not lint_first or mode == 'debug'),
+            'Lint-first admission requires a normal Debug session')
     binding = context(root, mode)
     plan = project_plan(root, binding['build_sha'])
     declarations = room_declarations(root, binding['build_sha'])
@@ -114,6 +116,7 @@ def start(mode, root=ROOT, legacy=None):
     require(not path.exists(), 'Package session must start in a fresh runner')
     request = safe_path(root, REQUEST_FILE)
     collection = request.exists() or request.is_symlink()
+    require(not lint_first or not collection, 'Lint-first admission cannot collect unreviewed inputs')
     if collection:
         require(mode == 'debug', 'Trusted builds cannot collect unreviewed inputs')
         from package_migration import admit
@@ -129,7 +132,7 @@ def start(mode, root=ROOT, legacy=None):
     if legacy is not None:
         legacy.check(require_android=True, release_snapshot=mode != 'debug', unit_checks=False)
     limit = COLLECTION_SECONDS if collection else NORMAL_SECONDS if mode == 'debug' else CANDIDATE_SECONDS
-    state = {'schema_version': 1, 'mode': mode, 'binding': binding, 'plan': plan,
+    state = {'schema_version': 1, 'mode': mode, 'lint_first': lint_first, 'binding': binding, 'plan': plan,
              'room_declarations': declarations,
              'version': properties(Path(root) / 'version.properties'), 'toolchain': properties(Path(root) / '.ci/toolchain.properties'),
              'source_input_hashes': source_hashes(root), 'input_hashes': input_hashes(root),
@@ -151,6 +154,9 @@ def load_state(root, digest):
     state = json.loads(path.read_text(encoding='utf-8'))
     require(type(state.get('schema_version')) is int and state['schema_version'] == 1 and
             state.get('status') == 'active', 'Package session is inactive')
+    require(type(state.get('lint_first')) is bool and
+            (not state['lint_first'] or state['mode'] == 'debug' and state['collection'] is None),
+            'Package lint-first admission is invalid')
     require(exact_data(state['binding'], context(root, state['mode'])) and
             exact_data(state['plan'], project_plan(root, state['binding']['build_sha'])),
             'Package stage uses a different source or run')
@@ -170,8 +176,13 @@ def load_state(root, digest):
 
 def stage_order(state):
     require(state['mode'] in ('debug', 'candidate'), 'Paired optimized builds require one compile-candidate producer')
+    lint_first = state.get('lint_first', False)
+    require(type(lint_first) is bool and (not lint_first or state['mode'] == 'debug' and state['collection'] is None),
+            'Package lint-first admission is invalid')
     if state['collection'] is not None:
         return ['acquire', 'strict-inputs', 'seal']
+    if lint_first:
+        return ['lint', 'test-debug', 'assemble', 'seal']
     return ['test-debug', 'lint-build', 'seal']
 
 
@@ -220,19 +231,32 @@ def execute_stage(root, state, stage, before, legacy):
     elif stage == 'strict-inputs':
         from package_migration import strict_inputs
         strict_inputs(root, state, legacy)
-    elif stage in ('test-debug', 'lint-build'):
+    elif stage in ('lint', 'test-debug', 'assemble', 'lint-build'):
         from package_test_evidence import begin as begin_debug, collect as collect_debug, validate_archive as validate_debug, REPORT as DEBUG_REPORT, ARCHIVE_FILE
+        if stage in ('lint', 'assemble'):
+            require(state['mode'] == 'debug' and state['collection'] is None and state['lint_first'] is True,
+                    'Separated lint and assembly require the admitted lint-first Debug session')
         if stage == 'test-debug':
             begin_debug(root)
-        else:
+        elif stage in ('assemble', 'lint-build'):
             validate_debug(safe_path(root, DEBUG_REPORT + '/' + ARCHIVE_FILE, file=True), state['binding'], state['debug_test_evidence'])
-        tasks = (tasks_debug_tests(state['plan']) if stage == 'test-debug' else tasks_outputs(state))
+        if stage == 'lint':
+            tasks = tasks_debug_lint(state['plan'])
+        elif stage == 'test-debug':
+            tasks = tasks_debug_tests(state['plan'])
+        elif stage == 'assemble':
+            tasks = tasks_debug_assemble(state['plan'])
+        else:
+            tasks = tasks_outputs(state)
         environment = legacy.gradle_environment(unsigned=state['binding']['event'] != 'pull_request' or state['collection'] is not None)
         for name in ('CI_DEPENDENCY_PACKAGE_REQUEST_SHA256', 'CI_DEPENDENCY_PACKAGE_VARIANTS', 'CI_PACKAGE_FRESH_ROOM_SCHEMA', 'CI_PACKAGE_DEBUG_BINDING'):
             environment.pop(name, None)
         if stage == 'test-debug':
             environment['CI_PACKAGE_DEBUG_BINDING'] = json.dumps(state['binding'], sort_keys=True, separators=(',', ':'), allow_nan=False)
         command = legacy.gradle_command(tasks)
+        # App modules own separate outputs; the existing worker cap still bounds parallel work.
+        if state['mode'] == 'debug' and state['collection'] is None:
+            command.append('--parallel')
         if stage == 'test-debug':
             # Keep independent application scopes in one invocation; its failure still gates later stages.
             command.append('--continue')
@@ -257,6 +281,16 @@ def tasks_debug_tests(plan):
     return tasks_for('debug', plan, tests=True, outputs=False)
 
 
+def tasks_debug_lint(plan):
+    from package_contract import tasks_for
+    return [task for task in tasks_for('debug', plan, tests=False) if task.rsplit(':', 1)[-1].startswith('lint')]
+
+
+def tasks_debug_assemble(plan):
+    from package_contract import tasks_for
+    return [task for task in tasks_for('debug', plan, tests=False) if task.rsplit(':', 1)[-1].startswith('assemble')]
+
+
 def tasks_outputs(state):
     from package_contract import tasks_for
     mode = state['mode']
@@ -272,6 +306,10 @@ def export(root, state):
     validate_debug(debug_archive, state['binding'], state['debug_test_evidence'])
     tools = build_tools(state['toolchain'])
     mode = state['mode']
+    if state['lint_first']:
+        executed_tasks = tasks_debug_lint(state['plan']) + tasks_debug_tests(state['plan']) + tasks_debug_assemble(state['plan'])
+    else:
+        executed_tasks = tasks_debug_tests(state['plan']) + tasks_outputs(state) if 'test-debug' in state['completed'] else tasks_outputs(state)
     variants = ['release', 'diagnostic'] if mode == 'candidate' else [mode]
     output_root = safe_path(root, 'artifacts')
     require(not output_root.exists() or not any(output_root.iterdir()), 'Package artifact destination must be empty')
@@ -321,7 +359,7 @@ def export(root, state):
                     'room_declarations': state['room_declarations'],
                     'debug_test_evidence': state['debug_test_evidence'],
                     'license_assets': license_assets,
-                    'tasks': tasks_debug_tests(state['plan']) + tasks_outputs(state) if 'test-debug' in state['completed'] else tasks_outputs(state),
+                    'tasks': executed_tasks,
                     'test_scope': 'full-debug-once',
                     'device_validation': 'NOT RUN',
                     'actual_tools': {'java': run_tool(['java', '--version']),
@@ -346,10 +384,12 @@ def build_packages(mode, legacy):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('mode', choices=('debug', 'candidate'))
-    parser.add_argument('--stage', choices=('start', 'acquire', 'strict-inputs', 'test-debug', 'lint-build', 'seal'), required=True)
+    parser.add_argument('--stage', choices=('start', 'acquire', 'strict-inputs', 'lint', 'test-debug', 'assemble', 'lint-build', 'seal'), required=True)
     parser.add_argument('--session-sha256')
+    parser.add_argument('--lint-first', action='store_true')
     args = parser.parse_args()
+    require(not args.lint_first or args.stage == 'start', 'Lint-first can be selected only at session start')
     if args.stage == 'start':
-        start(args.mode)
+        start(args.mode, lint_first=args.lint_first)
     else:
         run_stage(args.stage, args.session_sha256)

@@ -25,6 +25,7 @@ import io.github.onlinemo.meloxwatch.data.lyrics.load.LyricsLoadSelection
 import io.github.onlinemo.meloxwatch.data.lyrics.load.LyricsSiblingStatus
 import io.github.onlinemo.meloxwatch.data.lyrics.load.LyricsSourceOrigin
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsAssociation
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsWordAnimationQuality
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsTrackCommitResult
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsTrackPreferences
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsTrackReadResult
@@ -666,6 +667,60 @@ class LyricsEntryViewModelTest {
         assertEquals(200L, lyricsNextSampleDelay(document, mapping, clock, true, listOf(1)))
         assertEquals(200L, lyricsNextSampleDelay(document, mapping, clock, false, listOf(0)))
         assertEquals(200L, lyricsNextSampleDelay(document, mapping, clock, true, emptyList()))
+        val insideWord = clock.copy(positionMs = 1_350L)
+        assertEquals(50L, lyricsNextSampleDelay(document, mapping, insideWord, true, listOf(0), LyricsWordAnimationQuality.SMOOTH))
+        assertEquals(200L, lyricsNextSampleDelay(document, mapping, insideWord, true, listOf(0), LyricsWordAnimationQuality.STATIC))
+        assertEquals(400L, lyricsNextSampleDelay(document, mapping, insideWord, true, listOf(1), LyricsWordAnimationQuality.POWER_SAVING))
+        assertEquals(200L, lyricsNextSampleDelay(document, mapping, insideWord, true, listOf(0), LyricsWordAnimationQuality.POWER_SAVING))
+        assertEquals(200L, lyricsNextSampleDelay(document, mapping, insideWord, false, listOf(0), LyricsWordAnimationQuality.SMOOTH))
+        assertEquals(50L, lyricsNextSampleDelay(document, mapping, clock, true, listOf(0), LyricsWordAnimationQuality.SMOOTH, advanceMs = 50))
+        assertEquals(1_280L, clock.positionMs)
+        assertEquals(LyricsClockMapping(userOffset = LyricsUserOffset(200)), mapping)
+    }
+
+    @Test fun qualityRequestsUseTheExistingClockAndStopOnPauseAndPresentationRetirement(): Unit = runTest {
+        val fixture = fixture()
+        fixture.automaticText = "[00:00]<00:00>one<00:00.500>two<00:01>"
+        fixture.playback.playing = true
+        try {
+            fixture.vm.onVisible(LyricsEntrySurface.PAGE)
+            runCurrent()
+            fixture.vm.setVisibleLines(listOf(0))
+            fixture.vm.setWordEmphasis(true)
+            fixture.vm.setDisplayQuality(LyricsWordAnimationQuality.SMOOTH, advanceMs = 200)
+            runCurrent()
+            val denseReads = fixture.playback.clockReads
+            advanceTimeBy(101L)
+            runCurrent()
+            assertEquals(2, fixture.playback.clockReads - denseReads)
+            assertEquals(0L, fixture.vm.mediaClock.value?.positionMs)
+            assertEquals(LyricsClockMapping(), fixture.vm.uiState.value.mapping)
+            fixture.playback.playing = false
+            advanceTimeBy(51L)
+            runCurrent()
+            assertEquals(false, fixture.vm.mediaClock.value?.isPlaying)
+            val pausedReads = fixture.playback.clockReads
+            advanceTimeBy(500L)
+            runCurrent()
+            assertEquals(pausedReads, fixture.playback.clockReads)
+            fixture.playback.playing = true
+            fixture.vm.setWordEmphasis(false)
+            fixture.vm.setDisplayQuality(LyricsWordAnimationQuality.POWER_SAVING)
+            runCurrent()
+            val sparseReads = fixture.playback.clockReads
+            advanceTimeBy(801L)
+            runCurrent()
+            assertEquals(2, fixture.playback.clockReads - sparseReads)
+            fixture.vm.onHidden()
+            fixture.vm.setDisplayQuality(LyricsWordAnimationQuality.SMOOTH, advanceMs = 800)
+            runCurrent()
+            val hiddenReads = fixture.playback.clockReads
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertEquals(hiddenReads, fixture.playback.clockReads)
+            assertNull(fixture.vm.mediaClock.value)
+            assertTrue(fixture.playback.dispatched.isEmpty())
+        } finally { fixture.vm.close(); runCurrent() }
     }
 
     private fun TestScope.fixture() = EntryFixture(this, StandardTestDispatcher(testScheduler))

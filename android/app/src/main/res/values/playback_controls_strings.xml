@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="prefs_section_general">Library and display</string>
+    <string name="prefs_section_general">Display and haptics</string>
     <string name="prefs_section_playback">Playback</string>
     <string name="prefs_section_controls">Progress, crown and timer</string>
     <string name="prefs_back_to_sections">Back to settings</string>
@@ -17,10 +17,11 @@
     <string name="prefs_rotary_direction">Crown direction</string>
     <string name="prefs_rotary_volume">Media volume</string>
     <string name="prefs_rotary_seek">Playback position</string>
+    <string name="prefs_rotary_track">Previous / next track</string>
     <string name="prefs_rotary_normal">Normal direction</string>
     <string name="prefs_rotary_reversed">Reverse direction</string>
     <string name="prefs_rotary_haptics">Crown vibration</string>
-    <string name="prefs_rotary_scope">On the playback page, one step adjusts one volume level or seeks five seconds. Lists keep their scrolling control. Touch controls are always available.</string>
+    <string name="prefs_rotary_scope">On the playback page, one step adjusts one volume level, seeks five seconds, or selects the previous or next track. Lists keep their scrolling control. Touch controls are always available.</string>
     <string name="prefs_rotary_value">Crown: %1$s · %2$s · %3$s</string>
     <string name="prefs_rotary_haptics_value">Crown vibration: %1$s</string>
     <string name="prefs_sleep_summary">Timer notification</string>

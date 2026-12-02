@@ -47,12 +47,17 @@ data class PlaybackBackgroundOptions(
     val darkMaskPercent: Int = 50,
     val crop: BackgroundCrop = BackgroundCrop(),
     val customImage: BackgroundImageRef? = null,
+    val saturationPercent: Int = 100,
 ) {
     init {
         require(blurLevel in 0..PlaybackBackgroundLimits.BLUR_MAX && darkMaskPercent in 0..100)
+        require(saturationPercent in 50..150)
     }
     val supportsBlur: Boolean get() = mode == ThemeBackgroundMode.COVER_BLUR || mode == ThemeBackgroundMode.CUSTOM_IMAGE
     val effectiveBlur: Int get() = if (supportsBlur) blurLevel else 0
+    val supportsSaturation: Boolean get() = mode == ThemeBackgroundMode.COVER_BLUR ||
+        mode == ThemeBackgroundMode.FLUID || mode == ThemeBackgroundMode.CUSTOM_IMAGE
+    val effectiveSaturationPercent: Int get() = if (supportsSaturation) saturationPercent else 100
 }
 
 data class PlaybackBackgroundSettings(val revision: Long = 0, val options: PlaybackBackgroundOptions = PlaybackBackgroundOptions()) {

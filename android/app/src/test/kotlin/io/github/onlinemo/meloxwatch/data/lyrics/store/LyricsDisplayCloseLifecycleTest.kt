@@ -33,7 +33,7 @@ internal class LyricsDisplayCloseLifecycleTest : LyricsDisplayFileFixture() {
             withTimeout(10000L) { closing.await() }
             assertFalse(session.fileOwnerActive)
             assertFalse(file.exists())
-            assertEquals(LyricsDisplayState.Ready(LyricsDisplayPreferences(), persisted = false), openDisplay(file).ready())
+            assertEquals(LyricsDisplayState.Ready(LyricsDisplayPreferences.referenceDefaults(), persisted = false), openDisplay(file).ready())
         } finally {
             submit.complete(Unit)
             withTimeout(10000L) { closing.await() }

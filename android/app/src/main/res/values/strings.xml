@@ -181,4 +181,11 @@
     <string name="dsp_name_invalid">Use a nonempty name of at most 64 characters without control characters.</string>
     <string name="dsp_name_conflict">That preset name is already used. Choose another name.</string>
     <string name="dsp_preset_limit">The 32 custom preset slots are full. Remove one before adding another.</string>
+    <string name="watch_listen_now">Listen Now</string>
+    <string name="watch_discovery_for_you">Made for You</string>
+    <string name="watch_discovery_favorites">Your Favorites</string>
+    <string name="watch_discovery_recent">Recently Played</string>
+    <string name="watch_search_online">Online Songs</string>
+    <string name="watch_search_local">On This Watch</string>
+    <string name="watch_search_placeholder">Artist, song or album</string>
 </resources>

@@ -31,11 +31,12 @@ fun WatchLyricsFontSettings(
     modifier: Modifier = Modifier,
     // The host passes an observed capability alongside face-free display metadata.
     canAdjustFontWeight: Boolean = state.canAdjustWeight,
+    hostOwnsHeader: Boolean = false,
 ) {
     if (!visible) return
     val draft = state.draft
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        WatchSettingTitle(stringResource(R.string.lyrics_fonts_title))
+        if (!hostOwnsHeader) WatchSettingTitle(stringResource(R.string.lyrics_fonts_title))
         if (state.working) WatchText(stringResource(R.string.lyrics_settings_working))
         state.issue?.let { WatchText(stringResource(fontIssueMessage(it)), error = true) }
         if (draft == null) {
@@ -90,8 +91,9 @@ fun WatchLyricsFontSettings(
         } else {
             R.string.lyrics_settings_cancel
         }
-        WatchActionRow(stringResource(exitLabel),
-            enabled = !state.working, onClick = onCancel)
+        if (!hostOwnsHeader || draft != null || state.retry != null) {
+            WatchActionRow(stringResource(exitLabel), enabled = !state.working, onClick = onCancel)
+        }
     }
 }
 

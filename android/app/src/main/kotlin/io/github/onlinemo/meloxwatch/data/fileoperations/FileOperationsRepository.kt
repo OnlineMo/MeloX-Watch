@@ -5,9 +5,11 @@ import io.github.onlinemo.meloxwatch.data.library.LibraryException
 import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
 import io.github.onlinemo.meloxwatch.data.library.LibrarySourceState
 import io.github.onlinemo.meloxwatch.data.local.LocalProviderIo
+import io.github.onlinemo.meloxwatch.data.local.LocalSourceKind
 import io.github.onlinemo.meloxwatch.data.local.SourceReadException
 import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -29,6 +31,7 @@ class FileOperationsRepository(
     private val references: FileOperationQueueReferences,
     private val requireFileMutationReady: () -> Unit,
     private val onRecoveryStateChanged: suspend () -> Unit,
+    private val systemDeletion: FileSystemDeletionGate = UnavailableFileSystemDeletionGate,
 ) {
     private val mutableProgress = MutableStateFlow<FileOperationProgress?>(null)
     val progress = mutableProgress.asStateFlow()
@@ -122,7 +125,7 @@ class FileOperationsRepository(
         return prepare(operationId, token, FileOperationCommand.removeSource(sourceId, expectedAuthEpoch), producer)
     }
 
-    suspend fun confirm(confirmation: FileOperationConfirmation): FileOperationProgress = guard.originalMutation {
+    suspend fun confirm(confirmation: FileOperationConfirmation): FileOperationProgress = originalMutation(confirmation.operationId) {
         requireMutationReady()
         val record = worker { journal.record(confirmation.operationId) } ?: fail(FileOperationIssue.INVALID_INPUT)
         if (confirmation.kind == FileOperationKind.DELETE_COMPLETED_MOVE_SOURCE) return@originalMutation confirmSourceDeletion(record, confirmation)
@@ -139,21 +142,42 @@ class FileOperationsRepository(
     }
 
     /** 明确重试只用原来绑定的行，不向新 producer 取得另一批曲目。 */
-    suspend fun retry(confirmation: FileOperationConfirmation): FileOperationProgress = guard.originalMutation {
+    suspend fun retry(confirmation: FileOperationConfirmation): FileOperationProgress = originalMutation(confirmation.operationId) {
         requireMutationReady()
         val record = worker { journal.record(confirmation.operationId) } ?: fail(FileOperationIssue.INVALID_INPUT)
         validateConfirmation(preview(record), confirmation)
-        if (!confirmation.accepted || record.phase !in setOf(FileOperationPhase.FAILED, FileOperationPhase.PARTIAL, FileOperationPhase.WAITING_SOURCE_CONFIRMATION)) {
+        val returnedSystemFailure = record.command.kind == FileOperationKind.DELETE_ORIGINAL && record.phase == FileOperationPhase.NEEDS_RECOVERY
+        if (!confirmation.accepted || !returnedSystemFailure && record.phase !in setOf(FileOperationPhase.FAILED, FileOperationPhase.PARTIAL, FileOperationPhase.WAITING_SOURCE_CONFIRMATION)) {
             return@originalMutation publish(record.operationId)
         }
         if (record.sourceDeletionConfirmed && worker { journal.progress(record.operationId).copiedWithSourceRetained > 0L }) {
             fail(FileOperationIssue.SOURCE_DELETE_CONFIRMATION_REQUIRED)
         }
         visit(record.operationId) { item ->
-            if (item.phase == FileItemPhase.FAILED && item.artifacts == FileOperationArtifacts()) {
-                worker { journal.updateItem(item.copy(phase = FileItemPhase.REQUESTED, issue = null)) }
+            val ticket = item.artifacts.systemDeletion
+            if (returnedSystemFailure && item.phase == FileItemPhase.NEEDS_RECOVERY && ticket?.state != FileSystemDeletionState.ACCEPTED) {
+                fail(FileOperationIssue.RECOVERY_REQUIRED)
+            }
+            if (item.phase == FileItemPhase.NEEDS_RECOVERY && ticket?.state == FileSystemDeletionState.LAUNCHED) {
+                fail(FileOperationIssue.RECOVERY_REQUIRED)
+            }
+            if (ticket?.state == FileSystemDeletionState.ACCEPTED &&
+                item.phase in setOf(FileItemPhase.NEEDS_RECOVERY, FileItemPhase.CANCELLED)) {
+                library.check(item.target)
+                verifyFrozenScope(item, record.command)
+                worker { signal -> physical.validateSystemDeletion(item, signal) }
             }
         }
+        visit(record.operationId) { item ->
+            if (item.phase == FileItemPhase.FAILED && item.artifacts == FileOperationArtifacts()) {
+                worker { journal.updateItem(item.copy(phase = FileItemPhase.REQUESTED, issue = null)) }
+            } else if (item.artifacts.systemDeletion?.state == FileSystemDeletionState.ACCEPTED &&
+                item.phase in setOf(FileItemPhase.NEEDS_RECOVERY, FileItemPhase.CANCELLED)) {
+                // 新明确重试重新核验原对象；旧系统票据已返回，下一次系统请求使用新 nonce。
+                worker { journal.updateItem(item.copy(phase = FileItemPhase.REQUESTED, artifacts = FileOperationArtifacts(), issue = null)) }
+            }
+        }
+        onRecoveryStateChanged()
         execute(record)
     }
 
@@ -372,6 +396,7 @@ class FileOperationsRepository(
         } else playback.withClosedResources { reservation ->
             var cancelled = false
             var primaryFailure: Throwable? = null
+            var callerLostUnit: String? = null
             try {
                 stopScans(original.operationId)
                 io.awaitIdle()
@@ -381,7 +406,7 @@ class FileOperationsRepository(
                         try {
                             library.check(item.target, original.command.destination)
                             verifyFrozenScope(item, original.command)
-                            val applied = worker { signal -> physical.apply(item, original.command, original.sourceDeletionConfirmed, signal, journal::updateItem) }
+                            val applied = applyPhysical(original, item, reservation) { callerLostUnit = item.target.unitKey }
                             reconcile(applied, original.command, reservation)
                         } catch (failure: CancellationException) { throw failure }
                         catch (failure: Exception) {
@@ -404,7 +429,7 @@ class FileOperationsRepository(
                 cleanupPreserving(primaryFailure) {
                     // LocalProviderIo 的取消不能提前释放写入或原生资源围栏。
                     io.awaitIdle()
-                    reconcileObserved(original, reservation, compensateInterruptedTag = true)
+                    reconcileObserved(original, reservation, compensateInterruptedTag = true, callerLostUnit = callerLostUnit)
                     if (cancelled) cancelRemaining(original.operationId)
                     finish(original.operationId, cancelled)
                     onRecoveryStateChanged()
@@ -425,6 +450,129 @@ class FileOperationsRepository(
         val next = record.copy(phase = FileOperationPhase.RUNNING, sourceDeletionConfirmed = true)
         worker { journal.updateRecord(next) }
         return execute(next)
+    }
+
+    private suspend fun applyPhysical(record: FileOperationRecord, item: FileOperationItem,
+        reservation: FilePlaybackReservation, onCallerLost: () -> Unit): FileOperationItem {
+        if (record.command.kind == FileOperationKind.DELETE_ORIGINAL &&
+            item.target.descriptor?.source?.spec?.kind == LocalSourceKind.MEDIA_STORE &&
+            worker { journal.pendingSystemDeletion() } != null) fail(FileOperationIssue.RECOVERY_REQUIRED)
+        try {
+            return worker { signal -> physical.apply(item, record.command, record.sourceDeletionConfirmed, signal, journal::updateItem) }
+        } catch (required: FileSystemDeletionRequired) {
+            val current = worker { journal.unit(item.operationId, item.target.unitKey) } ?: fail(FileOperationIssue.RECOVERY_REQUIRED)
+            if (record.command.kind != FileOperationKind.DELETE_ORIGINAL || current.phase != FileItemPhase.APPLYING ||
+                current.artifacts.systemDeletion != null) fail(FileOperationIssue.CONFIRMATION_REQUIRED)
+            val ticket = FileSystemDeletionTicket(record.operationId, item.target.unitKey, fileSystemDeletionBinding(record, current),
+                java.util.UUID.randomUUID().toString(), required.mode)
+            worker { journal.updateItem(current.copy(artifacts = current.artifacts.copy(systemDeletion = ticket))) }
+            var resolved: FileOperationItem? = null
+            var rejected = false
+            systemDeletion.confirm(FileSystemDeletionRequest(ticket, required.intent), beforeLaunch = {
+                requireMutationReady()
+                val bound = requireSystemDeletionItem(ticket, FileSystemDeletionState.PREPARED)
+                library.check(bound.target)
+                verifyFrozenScope(bound, record.command)
+                worker { signal ->
+                    physical.validateSystemDeletion(bound, signal)
+                    journal.updateItem(bound.copy(artifacts = bound.artifacts.copy(sourceDeletionStarted = true,
+                        systemDeletion = ticket.copy(state = FileSystemDeletionState.LAUNCHED))))
+                }
+            }, onReturned = settled@ { outcome ->
+                if (outcome.resultUnknown) onCallerLost()
+                val bound = requireSystemDeletionItem(ticket)
+                val state = when { outcome.resultUnknown -> FileSystemDeletionState.CALLER_LOST
+                    outcome.launchFailed -> FileSystemDeletionState.LAUNCH_FAILED
+                    outcome.accepted -> FileSystemDeletionState.ACCEPTED
+                    else -> FileSystemDeletionState.REJECTED }
+                val returned = bound.copy(phase = if (outcome.resultUnknown) FileItemPhase.NEEDS_RECOVERY else bound.phase,
+                    issue = if (outcome.resultUnknown) FileOperationIssue.RECOVERY_REQUIRED else bound.issue,
+                    artifacts = bound.artifacts.copy(systemDeletion = ticket.copy(state = state)))
+                worker { journal.updateItem(returned) }
+                if (outcome.resultUnknown) {
+                    // caller 退出只结清私有日志；显式恢复再观察外部资源。
+                    resolved = returned
+                    rejected = true
+                    return@settled
+                }
+                val retry = outcome.accepted && !outcome.retired && !outcome.launchFailed && !outcome.resultUnknown &&
+                    ticket.mode == FileSystemDeletionMode.AUTHORIZE_RETRY
+                if (retry) {
+                    requireMutationReady()
+                    library.check(returned.target)
+                    verifyFrozenScope(returned, record.command)
+                }
+                val observed = worker { signal -> physical.resolveSystemDeletion(returned, retry, signal, journal::updateItem) }
+                if (observed.phase == FileItemPhase.EXTERNAL_APPLIED) reconcile(observed, record.command, reservation)
+                resolved = worker { journal.unit(ticket.operationId, ticket.unitKey) }
+                rejected = !outcome.accepted || outcome.retired || outcome.launchFailed || outcome.resultUnknown
+            })
+            if (rejected) throw CancellationException("SYSTEM_DELETION_CANCELLED")
+            return resolved ?: fail(FileOperationIssue.RECOVERY_REQUIRED)
+        }
+    }
+
+    private suspend fun requireSystemDeletionItem(ticket: FileSystemDeletionTicket,
+        expectedState: FileSystemDeletionState? = null): FileOperationItem {
+        val record = worker { journal.record(ticket.operationId) } ?: fail(FileOperationIssue.CONFIRMATION_REQUIRED)
+        val item = worker { journal.unit(ticket.operationId, ticket.unitKey) } ?: fail(FileOperationIssue.CONFIRMATION_REQUIRED)
+        val saved = item.artifacts.systemDeletion ?: fail(FileOperationIssue.CONFIRMATION_REQUIRED)
+        if (saved.copy(state = ticket.state) != ticket || ticket.binding != fileSystemDeletionBinding(record, item) ||
+            expectedState != null && saved.state != expectedState) fail(FileOperationIssue.CONFIRMATION_REQUIRED)
+        return item
+    }
+
+    /** 只有取得原 guard 的动作可宣告收尾；通知发生在原生 finally 和 mutex 释放之后。 */
+    private suspend fun <T> originalMutation(operationId: String, action: suspend () -> T): T {
+        var admitted = false
+        try {
+            return guard.originalMutation { admitted = true; action() }
+        } finally {
+            if (admitted) withContext(NonCancellable + Dispatchers.Main.immediate) {
+                systemDeletion.operationSettled(operationId)
+            }
+        }
+    }
+
+    /** 进程重建收到旧系统结果时仅协调已发起的原对象，不能继承 API29 重试授权。 */
+    suspend fun coordinateSystemDeletionResult(ticket: FileSystemDeletionTicket): FileOperationProgress = guard.originalMutation {
+        if (ticket.state !in setOf(FileSystemDeletionState.ACCEPTED, FileSystemDeletionState.REJECTED,
+                FileSystemDeletionState.CALLER_LOST, FileSystemDeletionState.LAUNCHED, FileSystemDeletionState.REMOVAL_OBSERVED)) {
+            fail(FileOperationIssue.CONFIRMATION_REQUIRED)
+        }
+        requireMutationReady()
+        val record = worker { journal.record(ticket.operationId) } ?: fail(FileOperationIssue.CONFIRMATION_REQUIRED)
+        val item = requireSystemDeletionItem(ticket)
+        val saved = checkNotNull(item.artifacts.systemDeletion)
+        if (ticket.state == FileSystemDeletionState.CALLER_LOST && saved.state in setOf(FileSystemDeletionState.ACCEPTED,
+                FileSystemDeletionState.REJECTED, FileSystemDeletionState.REMOVAL_OBSERVED)) return@originalMutation publish(ticket.operationId)
+        if (saved.state !in setOf(FileSystemDeletionState.LAUNCHED, FileSystemDeletionState.CALLER_LOST,
+                FileSystemDeletionState.REMOVAL_OBSERVED) && saved != ticket) fail(FileOperationIssue.CONFIRMATION_REQUIRED)
+        val returned = item.copy(phase = if (ticket.state == FileSystemDeletionState.CALLER_LOST) FileItemPhase.NEEDS_RECOVERY else item.phase,
+            issue = if (ticket.state == FileSystemDeletionState.CALLER_LOST) FileOperationIssue.RECOVERY_REQUIRED else item.issue,
+            artifacts = item.artifacts.copy(systemDeletion = ticket))
+        worker { journal.updateItem(returned) }
+        if (item.phase == FileItemPhase.INDEX_RECONCILED) {
+            onRecoveryStateChanged()
+            return@originalMutation publish(ticket.operationId)
+        }
+        playback.withClosedResources { reservation ->
+            withContext(NonCancellable) {
+                var failure: Throwable? = null
+                try {
+                    io.awaitIdle()
+                    val observed = worker { signal -> physical.resolveSystemDeletion(returned, false, signal, journal::updateItem) }
+                    if (observed.phase == FileItemPhase.EXTERNAL_APPLIED) reconcile(observed, record.command, reservation)
+                    cancelRemaining(ticket.operationId)
+                    finish(ticket.operationId, cancelled = true)
+                } catch (error: Throwable) {
+                    failure = error
+                    recordFailure(returned, (error as? FileOperationException)?.issue ?: FileOperationIssue.RECOVERY_REQUIRED)
+                    throw error
+                } finally { cleanupPreserving(failure) { io.awaitIdle(); onRecoveryStateChanged() } }
+            }
+        }
+        publish(ticket.operationId)
     }
 
     private suspend fun freezeImpacts(operationId: String, target: FileOperationTarget) {
@@ -514,8 +662,10 @@ class FileOperationsRepository(
         }
     }
 
-    private suspend fun reconcileObserved(record: FileOperationRecord, reservation: FilePlaybackReservation, compensateInterruptedTag: Boolean = false) {
+    private suspend fun reconcileObserved(record: FileOperationRecord, reservation: FilePlaybackReservation,
+        compensateInterruptedTag: Boolean = false, callerLostUnit: String? = null) {
         visit(record.operationId) { item ->
+            if (item.target.unitKey == callerLostUnit) return@visit
             if (item.phase in setOf(FileItemPhase.STAGING, FileItemPhase.VALIDATED, FileItemPhase.APPLYING, FileItemPhase.EXTERNAL_APPLIED,
                     FileItemPhase.COPY_VALIDATED, FileItemPhase.NEEDS_RECOVERY) || item.phase == FileItemPhase.INDEX_RECONCILED && item.artifacts.originalBackup != null) {
                 try {

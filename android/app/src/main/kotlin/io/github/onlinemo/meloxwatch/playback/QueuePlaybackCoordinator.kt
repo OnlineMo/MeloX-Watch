@@ -20,6 +20,9 @@ import io.github.onlinemo.meloxwatch.data.queue.QueueStoreIssue
 import io.github.onlinemo.meloxwatch.model.QueueCheckpoint
 import io.github.onlinemo.meloxwatch.model.QueueEntry
 import io.github.onlinemo.meloxwatch.model.QueueMutationRequest
+import io.github.onlinemo.meloxwatch.model.QueueNavigationBinding
+import io.github.onlinemo.meloxwatch.model.QueueNavigationReceipt
+import io.github.onlinemo.meloxwatch.model.QueueNavigationRequest
 import io.github.onlinemo.meloxwatch.model.QueueSeekBinding
 import io.github.onlinemo.meloxwatch.model.QueueSeekRequest
 import io.github.onlinemo.meloxwatch.model.QueueSnapshot
@@ -128,6 +131,12 @@ class QueuePlaybackCoordinator(
     // One accepted explicit Play remains visible while its existing owner prepares paused.
     private data class PlayPreparation(val owner: Job, val intent: Long)
     private var playPreparation: PlayPreparation? = null
+    private class SessionPreparation(val owner: Job, val intent: Long, val backendGeneration: Long,
+        val window: QueueWindow) {
+        var playRequested = false
+        var projection: PlayPreparation? = null
+    }
+    private var sessionPreparation: SessionPreparation? = null
     private var playbackCycle = 0L
     private var handledNaturalCycle = -1L
     private var manualEndCycle = -1L
@@ -894,6 +903,23 @@ class QueuePlaybackCoordinator(
         backend.duration != C.TIME_UNSET && backend.duration > 0L &&
         backend.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
 
+    private fun ownsSessionPreparation(preparation: SessionPreparation): Boolean {
+        val saved = _state.value.snapshot ?: return false
+        val loaded = loadedWindow ?: return false
+        return sessionPreparation === preparation && acceptsSessionCommands() && _state.value.preparing &&
+            preparation.owner === currentOperation && preparation.owner.isActive && preparation.intent == intentRevision &&
+            preparation.backendGeneration == backendGeneration && saved.generationId == preparation.window.generationId &&
+            saved.queueRevision == preparation.window.queueRevision && saved.currentEntryId == preparation.window.current.queueEntryId &&
+            loaded.generationId == preparation.window.generationId && loaded.queueRevision == preparation.window.queueRevision &&
+            sameSource(loaded.current, preparation.window.current)
+    }
+
+    private fun requestedSessionPreparationPlay(preparation: SessionPreparation?, saved: QueueSnapshot,
+        window: QueueWindow): Boolean = preparation != null && preparation.playRequested && ownsSessionPreparation(preparation) &&
+        saved.generationId == preparation.window.generationId && saved.queueRevision == preparation.window.queueRevision &&
+        saved.currentEntryId == preparation.window.current.queueEntryId && window.generationId == preparation.window.generationId &&
+        window.queueRevision == preparation.window.queueRevision && sameSource(window.current, preparation.window.current)
+
     internal fun prepareFromSession() {
         assertMain()
         if (!acceptsSessionCommands() || _state.value.preparing) return
@@ -901,12 +927,50 @@ class QueuePlaybackCoordinator(
         if (backend.playbackState == Player.STATE_READY && backend.playerError == null) return
         launchCommand {
             action { token ->
-                val live = activeSnapshot()
-                val entryId = live.currentEntryId ?: return@action
-                val window = queueStore.window(live.generationId, entryId)
-                pauseForWindowChange()
-                if (window.current.trackKey.providerId != TrackKey.LOCAL_PROVIDER) restoreOnlineReference(live, window)
-                else applyWindow(live, window, live.positionMs, explicitPlay = false, token, newRound = false)
+                // MediaSession's IDLE Play calls Prepare first; capture its owner before Room can suspend.
+                val captured = loadedWindow?.takeIf { window ->
+                    val saved = _state.value.snapshot
+                    saved != null && saved.generationId == window.generationId && saved.queueRevision == window.queueRevision &&
+                        saved.currentEntryId == window.current.queueEntryId
+                }
+                val preparation = currentOperation?.let { owner -> captured?.let { SessionPreparation(owner, token, backendGeneration, it) } }
+                if (preparation != null) sessionPreparation = preparation
+                try {
+                    val live = activeSnapshot()
+                    val entryId = live.currentEntryId ?: return@action
+                    val window = queueStore.window(live.generationId, entryId)
+                    currentCoroutineContext().ensureActive()
+                    val play = requestedSessionPreparationPlay(preparation, live, window)
+                    if (preparation?.playRequested == true && !play) throw QueueStoreException(QueueStoreIssue.CONFLICT)
+                    fun atEnd(): Boolean = backend.playbackState == Player.STATE_ENDED ||
+                        (backend.duration != C.TIME_UNSET && backend.duration > 0L && backend.currentPosition >= backend.duration)
+                    val replay = play && atEnd()
+                    pauseForWindowChange()
+                    if (replay) {
+                        onUserIntentChanged()
+                        selectInternal(live.generationId, live.queueRevision, entryId, true, 0, token, manualTrackChange = true)
+                    } else {
+                        if (window.current.trackKey.providerId != TrackKey.LOCAL_PROVIDER) restoreOnlineReference(live, window)
+                        if (window.current.trackKey.providerId == TrackKey.LOCAL_PROVIDER || play)
+                            applyWindow(live, window, live.positionMs, explicitPlay = play, token, newRound = false)
+                    }
+                    // A later explicit Play can join this paused Prepare, never another action's work.
+                    if (!play && requestedSessionPreparationPlay(preparation, live, window)) {
+                        if (atEnd()) {
+                            onUserIntentChanged()
+                            selectInternal(live.generationId, live.queueRevision, entryId, true, 0, token, manualTrackChange = true)
+                        } else if (sessionPausedOnlineReference() != null || backend.playbackState != Player.STATE_READY) {
+                            applyWindow(live, window, live.positionMs, explicitPlay = true, token, newRound = false)
+                        } else {
+                            resumeIntent = true
+                            if (!resumeFinalizedRollingStream(token) && requestedSessionPreparationPlay(preparation, live, window)) authorizePlay()
+                            updateTicker()
+                        }
+                    }
+                } finally {
+                    if (preparation != null && sessionPreparation === preparation) sessionPreparation = null
+                    finishPlayPreparation(preparation?.projection)
+                }
             }
         }
     }
@@ -1004,6 +1068,91 @@ class QueuePlaybackCoordinator(
         return manualQueueTarget(order, snapshot.entryCount, snapshot.mode.repeat, direction) != null
     }
 
+    /** A read does not consume a seek preview, write a checkpoint, or require a known duration. */
+    internal fun navigationBinding(): QueueNavigationBinding? {
+        assertMain()
+        if (!acceptsSessionCommands() || _state.value.preparing) return null
+        return currentNavigationBinding()
+    }
+
+    /** A completion read adds current failure/output checks without revoking the recovery owner. */
+    internal fun completedNavigationBinding(expectedAfter: QueueNavigationBinding): QueueNavigationBinding? {
+        assertMain()
+        if (navigationBinding() != expectedAfter || _state.value.failure != null) return null
+        val window = loadedWindow ?: return null
+        if (window.generationId != expectedAfter.generationId || window.queueRevision != expectedAfter.queueRevision ||
+            window.totalCount != expectedAfter.entryCount || window.current.queueEntryId != expectedAfter.queueEntryId ||
+            window.current.playbackOrder != expectedAfter.playbackOrder || backend.playerError != null ||
+            backend.currentMediaItem?.mediaId != expectedAfter.queueEntryId) return null
+        // Player getters can flush callbacks; reject a fault or replacement observed during this read.
+        return expectedAfter.takeIf { navigationBinding() == it && _state.value.failure == null && backend.playerError == null }
+    }
+
+    internal fun navigationSessionState(): QueueNavigationSessionState {
+        assertMain()
+        return if (acceptsSessionCommands()) QueueNavigationSessionState(sessionId, backendGeneration)
+            else QueueNavigationSessionState()
+    }
+
+    private fun currentNavigationBinding(): QueueNavigationBinding? {
+        if (!acceptsSessionCommands()) return null
+        val saved = _state.value.snapshot ?: return null
+        val entry = saved.currentEntryId ?: return null
+        val order = saved.currentPlaybackOrder ?: return null
+        return QueueNavigationBinding(sessionId, backendGeneration, saved.generationId, saved.queueRevision,
+            entry, order, saved.entryCount, playbackCycle)
+    }
+
+    private suspend fun validateNavigationBinding(binding: QueueNavigationBinding): QueueSnapshot {
+        val saved = activeSnapshot()
+        if (currentNavigationBinding() != binding || saved.generationId != binding.generationId ||
+            saved.queueRevision != binding.queueRevision || saved.currentEntryId != binding.queueEntryId ||
+            saved.currentPlaybackOrder != binding.playbackOrder || saved.entryCount != binding.entryCount) {
+            throw QueuePlaybackException(QueuePlaybackFailure(QueuePlaybackIssue.CONFLICT, binding.queueEntryId))
+        }
+        return saved
+    }
+
+    /** The returned receipt follows durable selection and the actual backend preparation/seek. */
+    internal suspend fun navigate(request: QueueNavigationRequest): QueueNavigationReceipt = withContext(Dispatchers.Main.immediate) {
+        currentCoroutineContext().ensureActive()
+        val initial = validateNavigationBinding(request.binding)
+        val target = manualQueueTarget(request.binding.playbackOrder, initial.entryCount, initial.mode.repeat, request.direction)
+        // A boundary or a one-item repeat has no different track to select.
+        if (target == null || target == request.binding.playbackOrder) {
+            return@withContext QueueNavigationReceipt(request, request.binding, changed = false)
+        }
+        val play = backend.playWhenReady || resumeIntent
+        action(explicitPlayPreparation = play) { token ->
+            val active = validateNavigationBinding(request.binding)
+            val actualTarget = manualQueueTarget(request.binding.playbackOrder, active.entryCount, active.mode.repeat, request.direction)
+            if (actualTarget != target) throw QueuePlaybackException(QueuePlaybackFailure(QueuePlaybackIssue.CONFLICT))
+            val entry = queueStore.page(active.generationId, target, 1).singleOrNull()
+                ?: throw QueueStoreException(QueueStoreIssue.RECOVERY_REQUIRED)
+            currentCoroutineContext().ensureActive()
+            validateNavigationBinding(request.binding)
+            onUserIntentChanged()
+            resetRecoveryBudget()
+            selectInternal(active.generationId, active.queueRevision, entry.queueEntryId, play, 0, token,
+                manualTrackChange = true)
+            entry.queueEntryId
+        }.let { selected ->
+            currentCoroutineContext().ensureActive()
+            _state.value.failure?.let { throw QueuePlaybackException(it) }
+            val after = navigationBinding() ?: throw QueuePlaybackException(QueuePlaybackFailure(QueuePlaybackIssue.NOT_READY))
+            val durable = activeSnapshot()
+            currentCoroutineContext().ensureActive()
+            if (navigationBinding() != after || durable.generationId != after.generationId || durable.queueRevision != after.queueRevision ||
+                durable.currentEntryId != after.queueEntryId || durable.currentPlaybackOrder != after.playbackOrder ||
+                durable.entryCount != after.entryCount || after.queueEntryId != selected || after.playbackOrder != target ||
+                after.playbackCycle != Math.addExact(request.binding.playbackCycle, 1L) ||
+                backend.currentMediaItem?.mediaId != selected || loadedWindow?.current?.queueEntryId != selected) {
+                throw QueuePlaybackException(QueuePlaybackFailure(QueuePlaybackIssue.CONFLICT, selected))
+            }
+            QueueNavigationReceipt(request, after, changed = true)
+        }
+    }
+
     internal fun navigateFromSession(direction: Int) {
         assertMain()
         if (!acceptsSessionCommands()) return
@@ -1042,7 +1191,16 @@ class QueuePlaybackCoordinator(
         // 显式播放按实际音源放行网络意图；可用适配器及账户权限仍由 SourcePlaybackResolver 核验。
         val provider = loadedWindow?.current?.trackKey?.providerId
         if (provider != null && provider != TrackKey.LOCAL_PROVIDER) sourceIntent = PlaybackSourceIntent.ONLINE_ALLOWED
-        if (_state.value.preparing) return
+        if (_state.value.preparing) {
+            val preparation = sessionPreparation
+            if (preparation != null && ownsSessionPreparation(preparation) && !preparation.playRequested) {
+                val projection = beginPlayPreparation(explicitPlay = true, preparation.intent) ?: return
+                preparation.projection = projection
+                preparation.playRequested = true
+                resetRecoveryBudget()
+            }
+            return
+        }
         val reference = sessionPausedOnlineReference()
         if (reference != null) {
             resetRecoveryBudget()

@@ -5,6 +5,8 @@ import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import io.github.onlinemo.meloxwatch.data.themes.ThemeLimits
 import io.github.onlinemo.meloxwatch.data.themes.ThemeStorageRecords
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayPreferences
+import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
@@ -12,6 +14,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardOpenOption
 import java.util.UUID
+import java.security.MessageDigest
 
 internal enum class BackupRestorePhase { PREPARING, CONFIGURING, MAIN_PREPARED, FINISHING_FORWARD, ROLLING_BACK, FINISHING_ROLLBACK }
 internal enum class BackupConfigDirection { FORWARD, ROLLBACK }
@@ -55,6 +58,24 @@ internal class BackupConfigStep(
     val confirmedRevision: Long?,
 ) {
     override fun toString(): String = "BackupConfigStep"
+}
+
+/** 独立的新尝试回执保留旧 config_steps 前像、目标和 ACK0 原字节。 */
+internal class BackupLegacyDisplayEmptyCas(
+    val runId: String,
+    val archiveSha256: String,
+    val direction: BackupConfigDirection,
+    val entryPhase: BackupRestorePhase,
+    val originalStepSha256: String,
+    val attemptBefore: BackupConfigVersion,
+    val attemptTarget: BackupRecord,
+    val confirmedRevision: Long?,
+) {
+    fun confirms(actual: BackupConfigVersion, expectedDirection: BackupConfigDirection): Boolean =
+        direction == expectedDirection && confirmedRevision == 1L && actual.revision == 1L &&
+            actual.record.sameContent(attemptTarget)
+
+    override fun toString(): String = "BackupLegacyDisplayEmptyCas"
 }
 
 /** Native resource identities are private journal data, never archive grants or diagnostics. */
@@ -161,6 +182,7 @@ internal class BackupRestoreJournal private constructor(
 
     fun configureTargets(runId: String, targets: Map<String, BackupRecord>) {
         requireRun(runId, BackupRestorePhase.PREPARING)
+        if (legacyDisplayEmptyCas() != null) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
         if (targets.keys != BackupPreferencesCodec.KEYS) throw BackupException(BackupIssue.INVALID_INPUT)
         if (connection.prepare("SELECT COUNT(*) FROM resource_plans WHERE confirmed!=1").use { it.step(); it.getLong(0) } != 0L) {
             throw BackupException(BackupIssue.RECOVERY_REQUIRED)
@@ -177,6 +199,7 @@ internal class BackupRestoreJournal private constructor(
 
     fun planConfig(runId: String, direction: BackupConfigDirection, current: BackupConfigVersion, target: BackupRecord) {
         val run = requireRun(runId)
+        if (current.record.key == "lyrics-display" && legacyDisplayEmptyCas() != null) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
         if (direction == BackupConfigDirection.FORWARD && run.phase != BackupRestorePhase.CONFIGURING ||
             direction == BackupConfigDirection.ROLLBACK && run.phase !in setOf(BackupRestorePhase.ROLLING_BACK, BackupRestorePhase.FINISHING_ROLLBACK)) {
             throw BackupException(BackupIssue.RECOVERY_REQUIRED)
@@ -196,6 +219,7 @@ internal class BackupRestoreJournal private constructor(
 
     fun confirmConfig(runId: String, actual: BackupConfigVersion) {
         requireRun(runId)
+        if (actual.record.key == "lyrics-display" && legacyDisplayEmptyCas() != null) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
         val step = configs().single { it.key == actual.record.key }
         val before = step.attemptBefore ?: throw BackupException(BackupIssue.RECOVERY_REQUIRED)
         val target = step.attemptTarget ?: throw BackupException(BackupIssue.RECOVERY_REQUIRED)
@@ -239,6 +263,125 @@ internal class BackupRestoreJournal private constructor(
                 add(BackupConfigStep(key, before, forward, direction, attempt, target, confirmed))
             }
         }.also { if (it.map { step -> step.key }.toSet() != BackupPreferencesCodec.KEYS) throw BackupException(BackupIssue.RECOVERY_REQUIRED) }
+    }
+
+    fun canPlanLegacyDisplayEmptyCas(runId: String, direction: BackupConfigDirection): Boolean {
+        val run = requireRun(runId)
+        return legacyDisplayEmptyCandidate(configs().single { it.key == "lyrics-display" }, run.phase, direction)
+    }
+
+    fun legacyDisplayEmptyCas(): BackupLegacyDisplayEmptyCas? = connection.prepare(
+        "SELECT runId,archiveSha256,direction,entryPhase,originalStepSha256,attemptRevision,attemptBefore,attemptTarget,confirmedRevision FROM legacy_display_empty_cas WHERE id=1",
+    ).use { row ->
+        if (!row.step()) return@use null
+        val run = readRun() ?: throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        val marker = BackupLegacyDisplayEmptyCas(row.getText(0), row.getText(1), enumAt(row.getLong(2)),
+            enumAt(row.getLong(3)), row.getText(4), BackupConfigVersion(row.getLong(5),
+                canonicalJournalRecord(row.getBlob(6), "lyrics-display")),
+            canonicalJournalRecord(row.getBlob(7), "lyrics-display"), row.nullableLong(8))
+        if (row.step() || marker.runId != run.id || marker.archiveSha256 != run.archiveSha256 ||
+            !marker.originalStepSha256.matches(Regex("[0-9a-f]{64}")) ||
+            marker.originalStepSha256 != legacyDisplayStepSha256() ||
+            marker.attemptBefore.revision != 0L ||
+            !marker.attemptBefore.record.sameContent(BackupPreferencesCodec.display(LyricsDisplayPreferences.referenceDefaults())) ||
+            !marker.attemptTarget.sameContent(BackupPreferencesCodec.display(LyricsDisplayPreferences())) ||
+            marker.confirmedRevision != null && marker.confirmedRevision != 1L ||
+            !legacyDisplayEmptyCandidate(configs().single { it.key == "lyrics-display" }, marker.entryPhase, marker.direction) ||
+            !legacyDisplayPhaseMatches(marker, run.phase)) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        marker
+    }
+
+    /** 调用者已核原 run 的来源和真实空快照；专用 store CAS 再核原子空前提。 */
+    fun planLegacyDisplayEmptyCas(runId: String, direction: BackupConfigDirection,
+        actualEmpty: BackupConfigVersion, verifiedArchiveSha256: String): BackupLegacyDisplayEmptyCas {
+        val run = requireRun(runId)
+        if (verifiedArchiveSha256 != run.archiveSha256 || actualEmpty.revision != 0L ||
+            !actualEmpty.record.sameContent(BackupPreferencesCodec.display(LyricsDisplayPreferences.referenceDefaults())) ||
+            !canPlanLegacyDisplayEmptyCas(runId, direction)) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        if (legacyDisplayEmptyCas() != null) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        val target = configs().single { it.key == "lyrics-display" }.before.record
+        val fingerprint = legacyDisplayStepSha256()
+        transaction {
+            connection.prepare("INSERT INTO legacy_display_empty_cas(id,runId,archiveSha256,direction,entryPhase,originalStepSha256,attemptRevision,attemptBefore,attemptTarget,confirmedRevision) VALUES(1,?,?,?,?,?,0,?,?,NULL)").use {
+                it.bindText(1, runId); it.bindText(2, verifiedArchiveSha256); it.bindLong(3, direction.ordinal.toLong())
+                it.bindLong(4, run.phase.ordinal.toLong()); it.bindText(5, fingerprint)
+                it.bindBlob(6, BackupJsonCodec.record(actualEmpty.record)); it.bindBlob(7, BackupJsonCodec.record(target)); it.step()
+            }
+        }
+        return legacyDisplayEmptyCas() ?: throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+    }
+
+    fun confirmLegacyDisplayEmptyCas(runId: String, actual: BackupConfigVersion) {
+        requireRun(runId)
+        val marker = legacyDisplayEmptyCas() ?: throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        if (actual.revision != 1L || !actual.record.sameContent(marker.attemptTarget)) {
+            throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        }
+        if (marker.confirmedRevision == 1L) return
+        transaction {
+            connection.prepare("UPDATE legacy_display_empty_cas SET confirmedRevision=? WHERE id=1 AND runId=? AND confirmedRevision IS NULL").use {
+                it.bindLong(1, actual.revision); it.bindText(2, runId); it.step(); requireOneChanged()
+            }
+        }
+    }
+
+    private fun legacyDisplayEmptyCandidate(step: BackupConfigStep, phase: BackupRestorePhase,
+        direction: BackupConfigDirection): Boolean {
+        val defaults = BackupPreferencesCodec.display(LyricsDisplayPreferences())
+        if (step.before.revision != 0L || !step.before.record.sameContent(defaults) ||
+            step.forward != null && step.forward.values.size != 8) return false
+        if (phase in setOf(BackupRestorePhase.CONFIGURING, BackupRestorePhase.MAIN_PREPARED, BackupRestorePhase.FINISHING_FORWARD) &&
+            step.forward == null) return false
+        val noAttempt = step.direction == null && step.attemptBefore == null && step.attemptTarget == null && step.confirmedRevision == null
+        val attemptBefore = step.attemptBefore
+        val attemptTarget = step.attemptTarget
+        val oldAttempt = attemptBefore != null && attemptBefore.revision == 0L && attemptBefore.record.sameContent(defaults) &&
+            attemptTarget?.values?.size == 8 && (step.confirmedRevision == null || step.confirmedRevision == 0L)
+        if (!noAttempt && !oldAttempt) return false
+        return when (direction) {
+            BackupConfigDirection.FORWARD -> phase in setOf(BackupRestorePhase.MAIN_PREPARED, BackupRestorePhase.FINISHING_FORWARD) &&
+                oldAttempt && step.direction == BackupConfigDirection.FORWARD && step.confirmedRevision == 0L &&
+                step.forward?.sameContent(defaults) == true && step.attemptTarget?.sameContent(defaults) == true
+            BackupConfigDirection.ROLLBACK -> when (phase) {
+                BackupRestorePhase.PREPARING -> noAttempt && step.forward == null
+                BackupRestorePhase.CONFIGURING -> noAttempt || oldAttempt && step.direction == BackupConfigDirection.FORWARD
+                BackupRestorePhase.MAIN_PREPARED -> oldAttempt && step.direction == BackupConfigDirection.FORWARD && step.confirmedRevision == 0L
+                BackupRestorePhase.ROLLING_BACK -> noAttempt || oldAttempt
+                BackupRestorePhase.FINISHING_ROLLBACK -> oldAttempt && step.direction == BackupConfigDirection.ROLLBACK &&
+                    step.confirmedRevision == 0L && attemptTarget?.sameContent(defaults) == true
+                BackupRestorePhase.FINISHING_FORWARD -> false
+            }
+        }
+    }
+
+    private fun legacyDisplayPhaseMatches(marker: BackupLegacyDisplayEmptyCas, current: BackupRestorePhase): Boolean =
+        when (marker.direction) {
+            BackupConfigDirection.FORWARD -> current == marker.entryPhase ||
+                marker.entryPhase == BackupRestorePhase.MAIN_PREPARED && current == BackupRestorePhase.FINISHING_FORWARD
+            BackupConfigDirection.ROLLBACK -> current == marker.entryPhase ||
+                marker.entryPhase != BackupRestorePhase.FINISHING_ROLLBACK &&
+                current in setOf(BackupRestorePhase.ROLLING_BACK, BackupRestorePhase.FINISHING_ROLLBACK)
+        }
+
+    /** 长度与 null 标记固定；摘要绑定原 SQL 列字节，不经新 codec 重写旧回执。 */
+    private fun legacyDisplayStepSha256(): String = connection.prepare(
+        "SELECT configKey,beforeRevision,beforePayload,forwardPayload,direction,attemptRevision,attemptBefore,attemptTarget,confirmedRevision FROM config_steps WHERE configKey='lyrics-display'",
+    ).use { row ->
+        if (!row.step()) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        val digest = MessageDigest.getInstance("SHA-256")
+        fun bytes(value: ByteArray?) {
+            digest.update(if (value == null) byteArrayOf(0) else byteArrayOf(1))
+            if (value != null) {
+                digest.update(ByteBuffer.allocate(8).putLong(value.size.toLong()).array())
+                digest.update(value)
+            }
+        }
+        fun number(index: Int) = bytes(row.nullableLong(index)?.let { ByteBuffer.allocate(8).putLong(it).array() })
+        bytes(row.getText(0).toByteArray(Charsets.UTF_8)); number(1)
+        bytes(row.getBlob(2)); bytes(row.nullableBlob(3)); number(4); number(5)
+        bytes(row.nullableBlob(6)); bytes(row.nullableBlob(7)); number(8)
+        if (row.step()) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        digest.digest().joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
     }
 
     fun planResource(runId: String, plan: BackupResourcePlan) {
@@ -291,18 +434,35 @@ internal class BackupRestoreJournal private constructor(
 
     fun beginRollback(runId: String) {
         val run = requireRun(runId)
+        if (legacyDisplayEmptyCas()?.direction == BackupConfigDirection.FORWARD) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
         if (run.phase == BackupRestorePhase.FINISHING_FORWARD) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
         if (run.phase in setOf(BackupRestorePhase.ROLLING_BACK, BackupRestorePhase.FINISHING_ROLLBACK)) return
         transaction { phase(runId, BackupRestorePhase.ROLLING_BACK) }
     }
 
     fun finishDirection(runId: String, direction: BackupConfigDirection, cleanupBindings: Map<String, BackupCell>) {
+        if (legacyDisplayEmptyCas() != null) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        finishDirectionActual(runId, direction, cleanupBindings, legacyDisplay = null)
+    }
+
+    fun finishDirectionAfterLegacyDisplayEmptyCas(runId: String, direction: BackupConfigDirection,
+        cleanupBindings: Map<String, BackupCell>) {
+        val marker = legacyDisplayEmptyCas() ?: throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        if (marker.direction != direction || marker.confirmedRevision != 1L) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        finishDirectionActual(runId, direction, cleanupBindings, marker)
+    }
+
+    private fun finishDirectionActual(runId: String, direction: BackupConfigDirection,
+        cleanupBindings: Map<String, BackupCell>, legacyDisplay: BackupLegacyDisplayEmptyCas?) {
         val run = requireRun(runId)
         val expected = if (direction == BackupConfigDirection.FORWARD) BackupRestorePhase.FINISHING_FORWARD else BackupRestorePhase.FINISHING_ROLLBACK
         val admitted = if (direction == BackupConfigDirection.FORWARD) setOf(BackupRestorePhase.MAIN_PREPARED, expected)
             else setOf(BackupRestorePhase.ROLLING_BACK, expected)
         if (run.phase !in admitted) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
-        if (configs().any { it.direction != direction || it.confirmedRevision == null }) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        if (configs().any { step ->
+                if (step.key == "lyrics-display" && legacyDisplay != null) legacyDisplay.direction != direction || legacyDisplay.confirmedRevision != 1L
+                else step.direction != direction || step.confirmedRevision == null
+            }) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
         val combined = run.nativeBindings + cleanupBindings
         if (combined.size > 16) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
         validateRunBindings(expected, run.scopes, run.targetGeneration != null, combined)
@@ -414,12 +574,17 @@ internal class BackupRestoreJournal private constructor(
         val run = requireRun(runId)
         if (run.phase !in setOf(BackupRestorePhase.FINISHING_FORWARD, BackupRestorePhase.FINISHING_ROLLBACK)) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
         val direction = if (run.phase == BackupRestorePhase.FINISHING_FORWARD) BackupConfigDirection.FORWARD else BackupConfigDirection.ROLLBACK
-        if (configs().any { it.direction != direction || it.confirmedRevision == null }) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        val legacyDisplay = legacyDisplayEmptyCas()
+        if (configs().any { step ->
+                if (step.key == "lyrics-display" && legacyDisplay != null) legacyDisplay.direction != direction || legacyDisplay.confirmedRevision != 1L
+                else step.direction != direction || step.confirmedRevision == null
+            }) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
         transaction {
             for (id in setOfNotNull(run.incomingGeneration, run.beforeGeneration, run.targetGeneration)) connection.prepare(
                 "DELETE FROM generation_owners WHERE generationId=?",
             ).use { it.bindText(1, id); it.step() }
             connection.execute("DELETE FROM config_steps"); connection.execute("DELETE FROM resource_plans"); connection.execute("DELETE FROM pending_relinks")
+            connection.execute("DELETE FROM legacy_display_empty_cas")
             connection.prepare("DELETE FROM restore_run WHERE id=1 AND runId=?").use { it.bindText(1, runId); it.step(); requireOneChanged() }
         }
     }
@@ -441,7 +606,7 @@ internal class BackupRestoreJournal private constructor(
     }
 
     /** A missing run with surviving steps is a damaged journal, never a fresh startup. */
-    private fun verifyState() {
+    private fun verifyState(includeLegacyDisplayEmpty: Boolean = true) {
         for (table in listOf("history_merge_receipts", "statistics_merge_receipts")) {
             val badReceipts = connection.prepare("SELECT COUNT(*) FROM $table WHERE archiveSha256 GLOB '*[^0-9a-f]*' OR length(archiveSha256)!=64").use {
                 if (!it.step()) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
@@ -466,7 +631,8 @@ internal class BackupRestoreJournal private constructor(
         }
         val run = readRun()
         if (run == null) {
-            val orphaned = connection.prepare("SELECT (SELECT COUNT(*) FROM config_steps)+(SELECT COUNT(*) FROM resource_plans)+(SELECT COUNT(*) FROM pending_relinks)").use {
+            val orphaned = connection.prepare("SELECT (SELECT COUNT(*) FROM config_steps)+(SELECT COUNT(*) FROM resource_plans)+(SELECT COUNT(*) FROM pending_relinks)" +
+                if (includeLegacyDisplayEmpty) "+(SELECT COUNT(*) FROM legacy_display_empty_cas)" else "").use {
                 if (!it.step()) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
                 it.getLong(0)
             }
@@ -474,6 +640,7 @@ internal class BackupRestoreJournal private constructor(
             return
         }
         val steps = configs()
+        val legacyDisplay = if (includeLegacyDisplayEmpty) legacyDisplayEmptyCas() else null
         ThemeStorageRecords.decode(themeBaseline())
         for (id in setOfNotNull(run.incomingGeneration, run.beforeGeneration, run.targetGeneration)) {
             if (generationOwner(id) == null) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
@@ -489,7 +656,12 @@ internal class BackupRestoreJournal private constructor(
             BackupRestorePhase.FINISHING_ROLLBACK -> BackupConfigDirection.ROLLBACK
             else -> null
         }
-        if (finalDirection != null && steps.any { it.direction != finalDirection || it.confirmedRevision == null }) {
+        // MAIN_PREPARED 仍核原 FORWARD ACK；回滚兼容 ACK 可先于 ROLLING_BACK 阶段落盘。
+        if (finalDirection != null && steps.any { step ->
+                if (run.phase != BackupRestorePhase.MAIN_PREPARED && step.key == "lyrics-display" &&
+                    legacyDisplay != null && legacyDisplay.confirmedRevision == 1L) legacyDisplay.direction != finalDirection
+                else step.direction != finalDirection || step.confirmedRevision == null
+            }) {
             throw BackupException(BackupIssue.RECOVERY_REQUIRED)
         }
         // Decode every bounded page now. Invalid owner/slot/metadata must block before admission.
@@ -515,6 +687,11 @@ internal class BackupRestoreJournal private constructor(
         } catch (error: Throwable) { failure = error; throw error }
         finally { if (!committed) try { connection.execute("ROLLBACK") }
         catch (closing: Throwable) { val original = failure; if (original == null) throw closing else if (original !== closing) original.addSuppressed(closing) } }
+    }
+
+    private fun migrateLegacyDisplayEmptyCas() = transaction {
+        connection.execute(LEGACY_DISPLAY_EMPTY_SCHEMA)
+        connection.execute("PRAGMA user_version=3")
     }
 
     /** Only an already verified v1 table is replaced; receipt bytes and owner ordinals are retained. */
@@ -566,27 +743,35 @@ internal class BackupRestoreJournal private constructor(
                 opened.execute("PRAGMA journal_mode=DELETE"); opened.execute("PRAGMA synchronous=FULL")
                 opened.execute("PRAGMA cache_size=-512"); opened.execute("PRAGMA temp_store=FILE")
                 opened.execute("PRAGMA max_page_count=131072")
-                val version = opened.prepare("PRAGMA user_version").use { it.step(); it.getLong(0) }
+                var version = opened.prepare("PRAGMA user_version").use { it.step(); it.getLong(0) }
                 if (created) {
                     if (version != 0L) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
                     opened.execute("BEGIN IMMEDIATE")
                     try {
                         for (sql in SCHEMA) opened.execute(sql)
-                        opened.execute("PRAGMA user_version=2")
+                        opened.execute("PRAGMA user_version=3")
                         opened.execute("COMMIT")
                     } catch (failure: Throwable) {
                         try { opened.execute("ROLLBACK") } catch (closing: Throwable) { if (failure !== closing) failure.addSuppressed(closing) }
                         throw failure
                     }
-                } else if (version == 1L) {
-                    verifySchema(opened, LEGACY_SCHEMA)
-                    journal.verifyState()
-                    if (opened.prepare("SELECT COUNT(*) FROM resource_plans WHERE owner NOT BETWEEN 0 AND 3").use {
-                            if (!it.step()) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
-                            it.getLong(0)
-                        } != 0L) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
-                    journal.migrateLegacyResourceOwners()
-                } else if (version != 2L) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+                } else {
+                    if (version == 1L) {
+                        verifySchema(opened, LEGACY_SCHEMA)
+                        journal.verifyState(includeLegacyDisplayEmpty = false)
+                        if (opened.prepare("SELECT COUNT(*) FROM resource_plans WHERE owner NOT BETWEEN 0 AND 3").use {
+                                if (!it.step()) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+                                it.getLong(0)
+                            } != 0L) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+                        journal.migrateLegacyResourceOwners()
+                        version = 2L
+                    }
+                    if (version == 2L) {
+                        verifySchema(opened, SCHEMA_V2)
+                        journal.verifyState(includeLegacyDisplayEmpty = false)
+                        journal.migrateLegacyDisplayEmptyCas()
+                    } else if (version != 3L) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+                }
                 verifySchema(opened)
                 identity.requireSame(file)
                 syncBackupDirectory(directory.root)
@@ -617,7 +802,7 @@ internal class BackupRestoreJournal private constructor(
             }
         }
         private fun normalizedSql(sql: String): String = sql.trim().replace(Regex("\\s+"), " ").lowercase(java.util.Locale.ROOT)
-        private val SCHEMA = listOf(
+        private val SCHEMA_V2 = listOf(
             "CREATE TABLE generation_owners(generationId TEXT NOT NULL PRIMARY KEY CHECK(length(generationId)=36),device INTEGER NOT NULL CHECK(device>=0),inode INTEGER NOT NULL CHECK(inode>=0)) WITHOUT ROWID, STRICT",
             "CREATE TABLE restore_run(id INTEGER NOT NULL PRIMARY KEY CHECK(id=1),runId TEXT NOT NULL,exportId TEXT NOT NULL,archiveSha256 TEXT NOT NULL,incomingGeneration TEXT NOT NULL,beforeGeneration TEXT NOT NULL,scopes BLOB NOT NULL CHECK(length(scopes) BETWEEN 1 AND 8),mode INTEGER NOT NULL CHECK(mode IN (0,1)),beforeMainDigest TEXT NOT NULL,phase INTEGER NOT NULL CHECK(phase BETWEEN 0 AND 5),targetGeneration TEXT,targetMainDigest TEXT,nativeBindings BLOB NOT NULL CHECK(length(nativeBindings)<=1048576),themeBaseline BLOB NOT NULL CHECK(length(themeBaseline)<=65536),CHECK((targetGeneration IS NULL)=(targetMainDigest IS NULL))) STRICT",
             "CREATE TABLE config_steps(configKey TEXT NOT NULL PRIMARY KEY,beforeRevision INTEGER NOT NULL CHECK(beforeRevision>=0),beforePayload BLOB NOT NULL CHECK(length(beforePayload)<=1048576),forwardPayload BLOB CHECK(length(forwardPayload)<=1048576),direction INTEGER CHECK(direction IN (0,1)),attemptRevision INTEGER CHECK(attemptRevision>=0),attemptBefore BLOB CHECK(length(attemptBefore)<=1048576),attemptTarget BLOB CHECK(length(attemptTarget)<=1048576),confirmedRevision INTEGER CHECK(confirmedRevision>=0)) WITHOUT ROWID, STRICT",
@@ -627,7 +812,9 @@ internal class BackupRestoreJournal private constructor(
             "CREATE TABLE pending_relinks(hintId TEXT NOT NULL PRIMARY KEY CHECK(length(hintId)=36),trackId TEXT NOT NULL CHECK(length(trackId) BETWEEN 1 AND 128),locationId TEXT NOT NULL CHECK(length(locationId) BETWEEN 1 AND 128),archiveSha256 TEXT NOT NULL CHECK(length(archiveSha256)=64),payload BLOB NOT NULL CHECK(length(payload)<=1048576)) WITHOUT ROWID, STRICT",
             "CREATE TABLE relink_hints(hintId TEXT NOT NULL PRIMARY KEY CHECK(length(hintId)=36),trackId TEXT NOT NULL CHECK(length(trackId) BETWEEN 1 AND 128),locationId TEXT NOT NULL CHECK(length(locationId) BETWEEN 1 AND 128),archiveSha256 TEXT NOT NULL CHECK(length(archiveSha256)=64),payload BLOB NOT NULL CHECK(length(payload)<=1048576)) WITHOUT ROWID, STRICT",
         )
-        private val LEGACY_SCHEMA = SCHEMA.map { it.replace("CHECK(owner BETWEEN 0 AND 4)", "CHECK(owner BETWEEN 0 AND 3)") }
+        private const val LEGACY_DISPLAY_EMPTY_SCHEMA = "CREATE TABLE legacy_display_empty_cas(id INTEGER NOT NULL PRIMARY KEY CHECK(id=1),runId TEXT NOT NULL CHECK(length(runId)=36),archiveSha256 TEXT NOT NULL CHECK(length(archiveSha256)=64),direction INTEGER NOT NULL CHECK(direction IN (0,1)),entryPhase INTEGER NOT NULL CHECK(entryPhase BETWEEN 0 AND 5),originalStepSha256 TEXT NOT NULL CHECK(length(originalStepSha256)=64),attemptRevision INTEGER NOT NULL CHECK(attemptRevision=0),attemptBefore BLOB NOT NULL CHECK(length(attemptBefore)<=1048576),attemptTarget BLOB NOT NULL CHECK(length(attemptTarget)<=1048576),confirmedRevision INTEGER CHECK(confirmedRevision=1)) STRICT"
+        private val SCHEMA = SCHEMA_V2 + LEGACY_DISPLAY_EMPTY_SCHEMA
+        private val LEGACY_SCHEMA = SCHEMA_V2.map { it.replace("CHECK(owner BETWEEN 0 AND 4)", "CHECK(owner BETWEEN 0 AND 3)") }
     }
 }
 

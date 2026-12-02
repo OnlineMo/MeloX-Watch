@@ -4,6 +4,7 @@ import io.github.onlinemo.meloxwatch.data.lyrics.LocalLyricsParser
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsEncodingChoice
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsLimits
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsMemoryOwner
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsRomanizationOrigin
 import io.github.onlinemo.meloxwatch.data.lyrics.active.LyricsDocuments
 import io.github.onlinemo.meloxwatch.data.lyrics.active.LyricsLoadAuthority
 import io.github.onlinemo.meloxwatch.data.lyrics.active.PreparedLyricsAssociation
@@ -371,6 +372,7 @@ class OnlineLyricsEntryViewModelTest {
         OnlineLyricsRepositoryFixture(directory, this).use { real ->
             real.signIn()
             real.openNative()
+            real.nativeBody = "{\"code\":200,\"lrc\":{\"lyric\":\"[00:01.230]original\\n[00:03]second\"},\"tlyric\":{\"lyric\":\"[00:01.230]translation\"},\"romalrc\":{\"lyric\":\"[00:01.230]o ri ji na ru\"}}"
             val scheduledParser = StandardTestDispatcher(testScheduler)
             val parserDispatches = AtomicInteger()
             val parser = object : CoroutineDispatcher() {
@@ -405,6 +407,9 @@ class OnlineLyricsEntryViewModelTest {
                 val initial = fixture.vm.uiState.first { it.content is LyricsPageContent.Ready }
                 runCurrent()
                 val originalDocument = (initial.content as LyricsPageContent.Ready).document
+                val originalRomanization = checkNotNull((initial.content as LyricsPageContent.Ready).romanization)
+                assertEquals(LyricsRomanizationOrigin.NETEASE_ROMALRC, originalRomanization.origin)
+                assertEquals("o ri ji na ru", originalRomanization.line(0, originalDocument.documentId)?.text)
                 val originalRequest = loads.single()
                 val cacheFile = directory.listFiles().orEmpty().single()
                 val originalCacheBytes = cacheFile.readBytes()
@@ -452,6 +457,10 @@ class OnlineLyricsEntryViewModelTest {
                 assertEquals(LyricsLimits.ACCOUNTED_BYTES - 262_144L, loads.last().maxAccountedBytes)
                 assertTrue(restored.onlineFromCache)
                 assertTrue((restored.content as LyricsPageContent.Ready).document !== originalDocument)
+                val restoredContent = restored.content as LyricsPageContent.Ready
+                val restoredRomanization = checkNotNull(restoredContent.romanization)
+                assertEquals(originalRomanization.romanizationDocumentId, restoredRomanization.romanizationDocumentId)
+                assertEquals("o ri ji na ru", restoredRomanization.line(0, restoredContent.document.documentId)?.text)
                 assertTrue(parserDispatches.get() > parsedBefore)
                 assertArrayEquals(originalCacheBytes, cacheFile.readBytes())
                 assertEquals(1, real.requests.size)

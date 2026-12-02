@@ -52,7 +52,7 @@ import androidx.compose.ui.window.Dialog
 import io.github.onlinemo.meloxwatch.companion.R
 
 /*
- * Structure adapted from MeloX-Android, commit 83632b17e1ee857bc428134528e0fd86c5fd4d01:
+ * Structure adapted from MeloX-Third/MeloX-Android, commit 83632b17e1ee857bc428134528e0fd86c5fd4d01:
  * ui/library/LibraryScreen.kt (MeloXLibrarySegmentedPicker) and ui/MeloXApp.kt (RootTabButton).
  * GNU GPL v3; see LICENSE. Adapted on 2026-11-26 for six existing companion destinations.
  */

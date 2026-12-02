@@ -34,7 +34,7 @@ internal data class ProbePageSelectionSnapshot(
 }
 
 /**
- * One Activity owns one page and four fixed resource slots. Navigation/media producers and the
+ * One Activity owns one page and five fixed resource slots. Navigation/media producers and the
  * sole Window callback retire these slots synchronously; Compose only starts caller work for a
  * newly admitted identity. This class starts no coroutine, observer, queue, cache or file read.
  * The bookkeeping monitor never encloses a VM call, resource callback or Job cancellation.
@@ -304,6 +304,7 @@ internal class ProbePageRuntime internal constructor(
         @Volatile private var font: FontRegistration? = null
         @Volatile private var background: BackgroundBinding? = null
         @Volatile private var uiWork: UiWorkRegistration? = null
+        @Volatile private var overviewObservers: OverviewObserverRegistration? = null
         @Volatile internal var lyricsLease: LyricsLease? = null
         val identity: Any get() = this
         val epoch: Any get() = this
@@ -326,6 +327,10 @@ internal class ProbePageRuntime internal constructor(
         internal fun detachUiWork(exact: UiWorkRegistration) = synchronized(lock) {
             if (uiWork === exact) uiWork = null
         }
+        internal fun ownsOverviewObservers(exact: OverviewObserverRegistration): Boolean = overviewObservers === exact
+        internal fun detachOverviewObservers(exact: OverviewObserverRegistration) = synchronized(lock) {
+            if (overviewObservers === exact) overviewObservers = null
+        }
 
         /** The host registers before coverage/native work and owns one exact binding and caller Job. */
         fun installFont(
@@ -343,7 +348,7 @@ internal class ProbePageRuntime internal constructor(
 
         /** The actual surface must pass its model; a mismatched model cannot steal this slot. */
         fun bindBackground(model: PlaybackBackgroundViewModel? = null): BackgroundBinding? {
-            if (!visibleNow || kind !in BACKGROUND_KINDS ||
+            if (!visibleNow || kind !in BACKGROUND_KINDS || kind == ProbePresentedPageKind.THEME_UI && route != ProbePage.QUEUE ||
                 model != null && !resources.ownsBackgroundModel(model)) return null
             background?.close()
             val exact = synchronized(lock) {
@@ -370,31 +375,59 @@ internal class ProbePageRuntime internal constructor(
             }
         }
 
+        /** Queue and current-track observers retire with this page before a swipe consumes input. */
+        fun installOverviewObservers(closeExact: () -> Unit): OverviewObserverRegistration? {
+            if (!visibleNow) return null
+            overviewObservers?.close()
+            return synchronized(lock) {
+                if (!visibleNow || overviewObservers != null) null else
+                    OverviewObserverRegistration(this, closeExact).also { overviewObservers = it }
+            }
+        }
+
         override fun close() {
             val retired = synchronized(lock) {
                 if (!open.compareAndSet(true, false)) return
                 if (currentPage === this) currentPage = null
-                RetiredSlots(font, background, lyricsLease, uiWork).also {
+                RetiredSlots(font, background, lyricsLease, uiWork, overviewObservers).also {
                     font = null
                     background = null
                     lyricsLease = null
                     uiWork = null
+                    overviewObservers = null
                 }
             }
             // Visibility/identity was revoked first. All drops finish before this call returns.
-            try { retired.font?.releaseMemory() }
+            try { retired.overviewObservers?.close() }
             finally {
-                try { retired.lyrics?.close() }
+                try { retired.font?.releaseMemory() }
                 finally {
-                    // Background and Entry ticket close can cancel Jobs. Neither runs inside a
-                    // runtime monitor or a font memory-only callback, even if another drop fails.
-                    try { retired.background?.close() }
+                    try { retired.lyrics?.close() }
                     finally {
-                        try { retired.uiWork?.close() }
-                        finally { retired.font?.cancelRetiredWork() }
+                        // Background and Entry ticket close can cancel Jobs. Neither runs inside a
+                        // runtime monitor or a font memory-only callback, even if another drop fails.
+                        try { retired.background?.close() }
+                        finally {
+                            try { retired.uiWork?.close() }
+                            finally { retired.font?.cancelRetiredWork() }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    inner class OverviewObserverRegistration internal constructor(
+        private val page: PageBinding,
+        private val closeExact: () -> Unit,
+    ) : AutoCloseable {
+        private val open = AtomicBoolean(true)
+        val isCurrent: Boolean get() = open.get() && page.ownsOverviewObservers(this) && page.visibleNow
+
+        override fun close() {
+            if (!open.compareAndSet(true, false)) return
+            page.detachOverviewObservers(this)
+            closeExact()
         }
     }
 
@@ -472,11 +505,13 @@ internal class ProbePageRuntime internal constructor(
         val background: BackgroundBinding?,
         val lyrics: LyricsLease?,
         val uiWork: UiWorkRegistration?,
+        val overviewObservers: OverviewObserverRegistration?,
     )
 
     internal data class SourceStamp(val route: ProbePage, val mediaId: String?, val validMedia: Boolean?) {
         companion object {
-            fun of(state: ProbeUiState): SourceStamp = if (state.page.showsPlaybackMetadata() || state.page in UI_WORK_ROUTES) {
+            fun of(state: ProbeUiState): SourceStamp = if (state.page.showsPlaybackMetadata() || state.page in UI_WORK_ROUTES ||
+                state.page == ProbePage.QUEUE) {
                 SourceStamp(state.page, state.playback.mediaId, validLyricsMedia(state.playback))
             } else SourceStamp(state.page, null, null)
         }
@@ -488,7 +523,7 @@ internal class ProbePageRuntime internal constructor(
         const val FONT_RETIRED = 2
         const val FONT_CANCELLED = 3
         val BACKGROUND_KINDS = setOf(ProbePresentedPageKind.PLAYBACK, ProbePresentedPageKind.LYRICS,
-            ProbePresentedPageKind.APPEARANCE)
+            ProbePresentedPageKind.APPEARANCE, ProbePresentedPageKind.THEME_UI)
         val LYRICS_ENTRY_ROUTES = setOf(ProbePage.LYRICS, ProbePage.LYRICS_OPTIONS,
             ProbePage.LYRICS_OFFSET, ProbePage.LYRICS_ASSOCIATION)
         val UI_WORK_ROUTES = LYRICS_ENTRY_ROUTES + setOf(ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP)

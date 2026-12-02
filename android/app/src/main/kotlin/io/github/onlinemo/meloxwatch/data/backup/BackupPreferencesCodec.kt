@@ -5,7 +5,10 @@ import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontLimits
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontSelection
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontSettings
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayAlignment
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayEffects
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayPreferences
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsFocusCoordinateMode
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsWordAnimationQuality
 import io.github.onlinemo.meloxwatch.data.themes.AppLanguage
 import io.github.onlinemo.meloxwatch.data.themes.AppearanceOptions
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundCrop
@@ -51,13 +54,21 @@ internal object BackupPreferencesCodec {
         "onboardingCompletedVersion", "onboardingDismissedVersion", "onboardingStep", "showTips", "privacyNoticeVersion", "privacyNoticeChoice") +
         LibraryListContext.entries.flatMap { listOf("sort" + it.name + "Field", "sort" + it.name + "Descending") }
     private val appearanceFields = setOf("scalePercent", "horizontalMarginDp", "verticalMarginDp", "compactPlaybackTitle", "lyricsKeepBright", "language")
+    private val appearanceV2Fields = appearanceFields + setOf("appearanceVersion", "shrinkPaused", "showArtist")
+    private val appearanceV3Fields = appearanceV2Fields + "showVolumeButton"
     private val displayFields = setOf("textSizeSp", "blockSpacingDp", "alignment", "anchorFraction", "horizontalMarginDp",
         "showTranslation", "emphasizeWords", "legacyKeepScreenOn")
+    private const val DISPLAY_VERSION = 2L
+    private val displayV2Fields = displayFields + setOf("displayVersion", "showRomanization", "romanizationScale",
+        "romanizationOpacity", "wordAnimationQuality", "glowEnabled", "glowIntensity", "baseBlurIntensity",
+        "distanceBlurIntensity", "nonFocusedDim", "uniformBrowseDim", "advanceMs", "currentLineScale",
+        "longToneThresholdMs", "longToneExpansion", "focusCoordinateMode", "windowFocusFraction")
     private val fontFields = listOf("original", "translation").flatMap { prefix ->
         listOf("AssetId", "Sha256", "Bytes", "DisplayName", "RequestedWeight").map { prefix + it }
     }.toSet()
     private val backgroundFields = setOf("mode", "blurLevel", "darkMaskPercent", "zoom", "horizontal", "vertical",
         "imageId", "imageSha256", "imageBytes", "imageMediaType", "imageWidth", "imageHeight", "imageOrientation")
+    private val backgroundV2Fields = backgroundFields + setOf("backgroundVersion", "saturationPercent")
     private val themeFields = listOf("selected", "previous").flatMap { prefix ->
         listOf("Type", "Builtin", "InstallationId", "ThemeId", "ManifestSha256", "PackageResourceId").map { prefix + it }
     }.toSet()
@@ -68,8 +79,8 @@ internal object BackupPreferencesCodec {
     fun validate(record: BackupRecord) {
         if (record.kind != BackupRecordKind.PREFERENCE || record.key !in KEYS) reject()
         val expected = when (record.key) {
-            "player" -> playerFields; "appearance" -> appearanceFields; "lyrics-display" -> displayFields
-            "lyrics-fonts" -> fontFields; "background" -> backgroundFields; "theme" -> themeFields; "dsp" -> dspFields
+            "player" -> playerFields; "appearance" -> appearanceEnvelopeFields(record); "lyrics-display" -> displayEnvelopeFields(record)
+            "lyrics-fonts" -> fontFields; "background" -> backgroundEnvelopeFields(record); "theme" -> themeFields; "dsp" -> dspFields
             else -> reject()
         }
         if (record.values.keys != expected || record.values.any { (key, value) -> value is BackupCell.Text &&
@@ -130,26 +141,106 @@ internal object BackupPreferencesCodec {
             privacyNoticeChoice = enum<PrivacyNoticeChoice>(record.text("privacyNoticeChoice"))),
     )
 
-    fun appearance(value: AppearanceOptions): BackupRecord = preference("appearance", mapOf(
-        "scalePercent" to BackupCell.Integer(value.scalePercent.toLong()), "horizontalMarginDp" to BackupCell.Integer(value.horizontalMarginDp.toLong()),
-        "verticalMarginDp" to BackupCell.Integer(value.verticalMarginDp.toLong()), "compactPlaybackTitle" to BackupCell.Flag(value.compactPlaybackTitle),
-        "lyricsKeepBright" to BackupCell.Flag(value.lyricsKeepBright), "language" to BackupCell.Text(value.language.name),
-    ))
-    fun appearance(record: BackupRecord): AppearanceOptions = AppearanceOptions(record.int("scalePercent"), record.int("horizontalMarginDp"),
-        record.int("verticalMarginDp"), record.flag("compactPlaybackTitle"), record.flag("lyricsKeepBright"), enum<AppLanguage>(record.text("language")))
+    fun appearance(value: AppearanceOptions): BackupRecord {
+        val legacy = mapOf(
+            "scalePercent" to BackupCell.Integer(value.scalePercent.toLong()), "horizontalMarginDp" to BackupCell.Integer(value.horizontalMarginDp.toLong()),
+            "verticalMarginDp" to BackupCell.Integer(value.verticalMarginDp.toLong()), "compactPlaybackTitle" to BackupCell.Flag(value.compactPlaybackTitle),
+            "lyricsKeepBright" to BackupCell.Flag(value.lyricsKeepBright), "language" to BackupCell.Text(value.language.name),
+        )
+        if (value.hasLegacyPlaybackDisplay) return preference("appearance", legacy)
+        val extended = legacy + mapOf(
+            "appearanceVersion" to BackupCell.Integer(if (value.showVolumeButton) 2L else 3L),
+            "shrinkPaused" to BackupCell.Flag(value.shrinkPaused), "showArtist" to BackupCell.Flag(value.showArtist),
+        )
+        return preference("appearance", if (value.showVolumeButton) extended
+            else extended + ("showVolumeButton" to BackupCell.Flag(false)))
+    }
 
-    fun display(value: LyricsDisplayPreferences): BackupRecord = preference("lyrics-display", mapOf(
-        "textSizeSp" to BackupCell.Decimal(value.textSizeSp.toDouble()), "blockSpacingDp" to BackupCell.Decimal(value.blockSpacingDp.toDouble()),
-        "alignment" to BackupCell.Text(value.alignment.name), "anchorFraction" to BackupCell.Decimal(value.anchorFraction.toDouble()),
-        "horizontalMarginDp" to BackupCell.Decimal(value.horizontalMarginDp.toDouble()), "showTranslation" to BackupCell.Flag(value.showTranslation),
-        "emphasizeWords" to BackupCell.Flag(value.emphasizeWords), "legacyKeepScreenOn" to BackupCell.Flag(value.legacyKeepScreenOn),
-    ))
-    fun display(record: BackupRecord): LyricsDisplayPreferences = LyricsDisplayPreferences(
-        textSizeSp = record.finiteFloat("textSizeSp"), blockSpacingDp = record.finiteFloat("blockSpacingDp"),
-        alignment = enum<LyricsDisplayAlignment>(record.text("alignment")), anchorFraction = record.finiteFloat("anchorFraction"),
-        horizontalMarginDp = record.finiteFloat("horizontalMarginDp"), showTranslation = record.flag("showTranslation"),
-        emphasizeWords = record.flag("emphasizeWords"), legacyKeepScreenOn = record.flag("legacyKeepScreenOn"),
-    )
+    private fun appearanceEnvelopeFields(record: BackupRecord): Set<String> {
+        val version = record.values["appearanceVersion"] ?: return appearanceFields
+        if (version !is BackupCell.Integer) reject()
+        return when (version.value) {
+            2L -> appearanceV2Fields
+            3L -> appearanceV3Fields
+            else -> throw BackupException(BackupIssue.UNSUPPORTED_VERSION)
+        }
+    }
+
+    fun appearance(record: BackupRecord): AppearanceOptions {
+        val fields = appearanceEnvelopeFields(record)
+        if (record.values.keys != fields) reject()
+        val extended = fields != appearanceFields
+        val value = AppearanceOptions(record.int("scalePercent"), record.int("horizontalMarginDp"),
+            record.int("verticalMarginDp"), record.flag("compactPlaybackTitle"), record.flag("lyricsKeepBright"),
+            enum<AppLanguage>(record.text("language")), if (extended) record.flag("shrinkPaused") else false,
+            if (extended) record.flag("showArtist") else true,
+            if (fields == appearanceV3Fields) record.flag("showVolumeButton") else true)
+        // 中性扩展必须继续使用原 envelope，保证旧 journal/current 的精确内容不变。
+        if (fields == appearanceV2Fields && value.hasLegacyPlaybackDisplay) reject()
+        if (fields == appearanceV3Fields && value.showVolumeButton) reject()
+        return value
+    }
+
+    fun display(value: LyricsDisplayPreferences): BackupRecord {
+        val legacy = mapOf(
+            "textSizeSp" to BackupCell.Decimal(value.textSizeSp.toDouble()), "blockSpacingDp" to BackupCell.Decimal(value.blockSpacingDp.toDouble()),
+            "alignment" to BackupCell.Text(value.alignment.name), "anchorFraction" to BackupCell.Decimal(value.anchorFraction.toDouble()),
+            "horizontalMarginDp" to BackupCell.Decimal(value.horizontalMarginDp.toDouble()), "showTranslation" to BackupCell.Flag(value.showTranslation),
+            "emphasizeWords" to BackupCell.Flag(value.emphasizeWords), "legacyKeepScreenOn" to BackupCell.Flag(value.legacyKeepScreenOn),
+        )
+        // 旧 journal 的前后像按原字段比较；兼容效果不能增加版本或改变其记录形状。
+        if (value.hasLegacyEffects) return preference("lyrics-display", legacy)
+        val effects = value.effects
+        return preference("lyrics-display", legacy + mapOf(
+            "displayVersion" to BackupCell.Integer(DISPLAY_VERSION),
+            "showRomanization" to BackupCell.Flag(effects.showRomanization),
+            "romanizationScale" to BackupCell.Decimal(effects.romanizationScale.toDouble()),
+            "romanizationOpacity" to BackupCell.Decimal(effects.romanizationOpacity.toDouble()),
+            "wordAnimationQuality" to BackupCell.Text(effects.wordAnimationQuality.name),
+            "glowEnabled" to BackupCell.Flag(effects.glowEnabled),
+            "glowIntensity" to BackupCell.Decimal(effects.glowIntensity.toDouble()),
+            "baseBlurIntensity" to BackupCell.Decimal(effects.baseBlurIntensity.toDouble()),
+            "distanceBlurIntensity" to BackupCell.Decimal(effects.distanceBlurIntensity.toDouble()),
+            "nonFocusedDim" to BackupCell.Decimal(effects.nonFocusedDim.toDouble()),
+            "uniformBrowseDim" to BackupCell.Flag(effects.uniformBrowseDim),
+            "advanceMs" to BackupCell.Integer(effects.advanceMs.toLong()),
+            "currentLineScale" to BackupCell.Decimal(effects.currentLineScale.toDouble()),
+            "longToneThresholdMs" to BackupCell.Integer(effects.longToneThresholdMs.toLong()),
+            "longToneExpansion" to BackupCell.Decimal(effects.longToneExpansion.toDouble()),
+            "focusCoordinateMode" to BackupCell.Text(value.focusCoordinateMode.name),
+            "windowFocusFraction" to BackupCell.Decimal(value.windowFocusFraction.toDouble()),
+        ))
+    }
+
+    fun display(record: BackupRecord): LyricsDisplayPreferences {
+        if (record.kind != BackupRecordKind.PREFERENCE || record.key != "lyrics-display" ||
+            record.values.keys != displayEnvelopeFields(record)) reject()
+        val legacy = LyricsDisplayPreferences(
+            textSizeSp = record.finiteFloat("textSizeSp"), blockSpacingDp = record.finiteFloat("blockSpacingDp"),
+            alignment = enum<LyricsDisplayAlignment>(record.text("alignment")), anchorFraction = record.finiteFloat("anchorFraction"),
+            horizontalMarginDp = record.finiteFloat("horizontalMarginDp"), showTranslation = record.flag("showTranslation"),
+            emphasizeWords = record.flag("emphasizeWords"), legacyKeepScreenOn = record.flag("legacyKeepScreenOn"),
+        )
+        if ("displayVersion" !in record.values) return legacy
+        return legacy.copy(effects = LyricsDisplayEffects(
+            showRomanization = record.flag("showRomanization"), romanizationScale = record.finiteFloat("romanizationScale"),
+            romanizationOpacity = record.finiteFloat("romanizationOpacity"),
+            wordAnimationQuality = enum<LyricsWordAnimationQuality>(record.text("wordAnimationQuality")),
+            glowEnabled = record.flag("glowEnabled"), glowIntensity = record.finiteFloat("glowIntensity"),
+            baseBlurIntensity = record.finiteFloat("baseBlurIntensity"), distanceBlurIntensity = record.finiteFloat("distanceBlurIntensity"),
+            nonFocusedDim = record.finiteFloat("nonFocusedDim"), uniformBrowseDim = record.flag("uniformBrowseDim"),
+            advanceMs = record.int("advanceMs"), currentLineScale = record.finiteFloat("currentLineScale"),
+            longToneThresholdMs = record.int("longToneThresholdMs"), longToneExpansion = record.finiteFloat("longToneExpansion"),
+        ), focusCoordinateMode = enum<LyricsFocusCoordinateMode>(record.text("focusCoordinateMode")),
+            windowFocusFraction = record.finiteFloat("windowFocusFraction"))
+    }
+
+    private fun displayEnvelopeFields(record: BackupRecord): Set<String> {
+        if ("displayVersion" !in record.values) return displayFields
+        val version = (record.values["displayVersion"] as? BackupCell.Integer)?.value ?: reject()
+        if (version != DISPLAY_VERSION) throw BackupException(BackupIssue.UNSUPPORTED_VERSION)
+        return displayV2Fields
+    }
 
     fun fonts(value: LyricsFontSettings): BackupRecord = preference("lyrics-fonts", mutableMapOf<String, BackupCell>().apply {
         for ((prefix, selected) in listOf("original" to value.original, "translation" to value.translation)) {
@@ -177,7 +268,8 @@ internal object BackupPreferencesCodec {
         return LyricsFontSettings(original = selection("original"), translation = selection("translation"))
     }
 
-    fun background(value: PlaybackBackgroundOptions): BackupRecord = preference("background", mapOf(
+    fun background(value: PlaybackBackgroundOptions): BackupRecord {
+        val legacy = mapOf(
         "mode" to BackupCell.Text(value.mode.name), "blurLevel" to BackupCell.Integer(value.blurLevel.toLong()),
         "darkMaskPercent" to BackupCell.Integer(value.darkMaskPercent.toLong()), "zoom" to BackupCell.Decimal(value.crop.zoom.toDouble()),
         "horizontal" to BackupCell.Decimal(value.crop.horizontal.toDouble()), "vertical" to BackupCell.Decimal(value.crop.vertical.toDouble()),
@@ -185,15 +277,32 @@ internal object BackupPreferencesCodec {
         "imageBytes" to backupNumber(value.customImage?.byteCount), "imageMediaType" to backupText(value.customImage?.mediaType),
         "imageWidth" to backupNumber(value.customImage?.width?.toLong()), "imageHeight" to backupNumber(value.customImage?.height?.toLong()),
         "imageOrientation" to backupNumber(value.customImage?.orientation?.toLong()),
-    ))
+        )
+        return preference("background", if (value.saturationPercent == 100) legacy else legacy + mapOf(
+            "backgroundVersion" to BackupCell.Integer(2L), "saturationPercent" to BackupCell.Integer(value.saturationPercent.toLong()),
+        ))
+    }
+
+    private fun backgroundEnvelopeFields(record: BackupRecord): Set<String> {
+        val version = record.values["backgroundVersion"] ?: return backgroundFields
+        if (version !is BackupCell.Integer) reject()
+        if (version.value != 2L) throw BackupException(BackupIssue.UNSUPPORTED_VERSION)
+        return backgroundV2Fields
+    }
+
     fun background(record: BackupRecord): PlaybackBackgroundOptions {
+        val expected = backgroundEnvelopeFields(record)
+        if (record.values.keys != expected) reject()
+        val extended = expected == backgroundV2Fields
+        val saturation = if (extended) record.int("saturationPercent") else 100
+        if (extended && saturation == 100) reject()
         val fields = listOf("imageId", "imageSha256", "imageBytes", "imageMediaType", "imageWidth", "imageHeight", "imageOrientation")
         val count = fields.count { record.values[it] != BackupCell.Null }
         if (count != 0 && count != fields.size) reject()
         val image = if (count == 0) null else BackgroundImageRef(record.text("imageId"), record.text("imageSha256"), record.long("imageBytes"),
             record.text("imageMediaType"), record.int("imageWidth"), record.int("imageHeight"), record.int("imageOrientation"))
         return PlaybackBackgroundOptions(enum<ThemeBackgroundMode>(record.text("mode")), record.int("blurLevel"), record.int("darkMaskPercent"),
-            BackgroundCrop(record.finiteFloat("zoom"), record.finiteFloat("horizontal"), record.finiteFloat("vertical")), image)
+            BackgroundCrop(record.finiteFloat("zoom"), record.finiteFloat("horizontal"), record.finiteFloat("vertical")), image, saturation)
     }
 
     fun theme(selected: ThemeChoice, previous: ThemeChoice, packages: Map<String, String> = emptyMap()): BackupRecord = preference("theme", mutableMapOf<String, BackupCell>().apply {

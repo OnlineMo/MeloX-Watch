@@ -199,8 +199,10 @@ def historical_schema_paths(main_version):
     """Retain admitted predecessors; the first single-current6 contract stays unchanged."""
     require(type(main_version) is int and 0 < main_version <= 2147483647,
             'Watch history requires one actual integer main schema version')
+    # 仅增加已准入10的历史路径，不枚举未来schema或补造4/5。
     versions = (HISTORICAL_SCHEMA_VERSIONS + ((7,) if main_version >= 8 else ()) +
-                ((8,) if main_version >= 9 else ()))
+                ((8,) if main_version >= 9 else ()) + ((9,) if main_version >= 10 else ()) +
+                ((10,) if main_version >= 11 else ()))
     return {SCHEMA_DIRECTORY + '/' + str(version) + '.json' for version in versions}
 
 

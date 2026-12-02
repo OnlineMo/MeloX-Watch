@@ -1,6 +1,13 @@
 package io.github.onlinemo.meloxwatch.ui.lyrics
 
+import io.github.onlinemo.meloxwatch.data.lyrics.LocalLyricsParser
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsClockMapping
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsUserOffset
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayEffects
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsFocusCoordinateMode
+import io.github.onlinemo.meloxwatch.model.TrackKey
 import kotlin.math.hypot
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -94,6 +101,7 @@ class LyricsViewportGeometryTest {
         assertNull(layout(Window(192f, 0f, round = true)))
         assertNull(layout(Window(192f, 192f, leftInset = -1f, round = true)))
         assertNull(layout(Window(192f, 192f, round = true), toolbarControls = 3))
+        assertNull(layout(Window(192f, 192f, round = true), fontScale = Float.NaN))
 
         val options = LyricsDisplayOptions(anchorFraction = Float.NaN, horizontalMarginDp = Float.POSITIVE_INFINITY)
         val normalWindow = Window(192f, 192f, round = true)
@@ -120,6 +128,61 @@ class LyricsViewportGeometryTest {
         assertEquals(0, lyricsAnchorScrollOffset(longHeight, Float.NaN))
     }
 
+    @Test
+    fun windowFocusKeepsItsPhysicalPositionAcrossInsetsAndContentAreaRetainsItsOriginalMeaning() {
+        for (round in listOf(false, true)) {
+            val options = LyricsDisplayOptions(anchorFraction = 0.75f,
+                focusCoordinateMode = LyricsFocusCoordinateMode.WINDOW, windowFocusFraction = 0.5f)
+            for (window in listOf(Window(240f, 240f, round = round),
+                    Window(220f, 218f, 240f, 240f, 12f, 8f, round = round))) {
+                val geometry = checkNotNull(layout(window, options = options))
+                assertEquals(120f, window.topInset + geometry.bodyTopDp + geometry.anchorDp, TOLERANCE)
+                assertSafe(window, geometry)
+            }
+        }
+        val rectangular = Window(240f, 240f, round = false)
+        val legacy = checkNotNull(layout(rectangular, options = LyricsDisplayOptions(anchorFraction = 0.75f,
+            focusCoordinateMode = LyricsFocusCoordinateMode.CONTENT_AREA, windowFocusFraction = 0.12f)))
+        assertEquals(legacy.bodyHeightDp * 0.75f, legacy.anchorDp, TOLERANCE)
+        val roundWindow = Window(192f, 192f, round = true)
+        val constrained = checkNotNull(layout(roundWindow, options = LyricsDisplayOptions(
+            focusCoordinateMode = LyricsFocusCoordinateMode.WINDOW, windowFocusFraction = 0.12f,
+            effects = LyricsDisplayEffects(currentLineScale = 1.15f)), fontScale = 2f))
+        assertSafe(roundWindow, constrained)
+        val readingCenter = constrained.bodyTopDp + constrained.anchorDp
+        val halfBand = 18f * 1.15f * 2f * 1.4f / 2f + 8f
+        for (x in listOf(constrained.lineLeftDp, constrained.lineLeftDp + constrained.lineWidthDp)) {
+            for (y in listOf(readingCenter - halfBand, readingCenter + halfBand)) {
+                assertTrue(hypot(x.toDouble() - 96.0, y.toDouble() - 96.0) <= 88.0 + TOLERANCE)
+            }
+        }
+    }
+
+    @Test
+    fun displayAdvanceChangesTheVisibleLineWithoutChangingTheConfirmedSeekOrUnknownClock() = runBlocking {
+        val document = LocalLyricsParser().parse("[00:01]one\n[00:02]two".toByteArray())
+        val mapping = LyricsClockMapping(userOffset = LyricsUserOffset(200))
+        assertNull(lyricsDisplayFrame(document, 900L, mapping, visible = true, bound = true).position)
+        val advanced = lyricsDisplayFrame(document, lyricsVisualMediaPosition(900L, 400), mapping, visible = true, bound = true)
+        assertEquals(0, advanced.anchorIndex)
+        val identity = LyricsPageIdentity(TrackKey("local", "geometry-track"), "queue", "entry", 1L)
+        val preview = checkNotNull(lyricsPlayPreview(identity, document, 0, 10_000L, mapping, canSeek = true))
+        assertEquals(1_200L, preview.target.mediaPositionMs)
+        assertEquals(mapping, preview.clockMapping)
+        assertEquals(-1L, lyricsVisualMediaPosition(-1L, 800))
+        assertEquals(-1L, lyricsVisualMediaPosition(Long.MAX_VALUE, 800))
+        assertNull(lyricsDisplayFrame(document, lyricsVisualMediaPosition(50L, -100), mapping, visible = true, bound = true).position)
+        assertEquals(0, lyricsLineDistance(3, 3))
+        assertEquals(2, lyricsLineDistance(1, 3))
+        assertEquals(6, lyricsLineDistance(Int.MAX_VALUE, 0))
+        val timed = LocalLyricsParser().parse("[00:00]<00:01>one<00:02>two<00:03>".toByteArray())
+        val line = timed.timeline.line(0)
+        assertEquals(0, lyricsCompletedPrefixEnd(line, 500L, null))
+        val wordPosition = checkNotNull(timed.timeline.position(2_500L))
+        assertEquals(3, lyricsCompletedPrefixEnd(line, wordPosition.lyricTimeMs, timed.timeline.word(0, wordPosition)))
+        assertEquals(6, lyricsCompletedPrefixEnd(line, 3_500L, null))
+    }
+
     private data class Window(
         val width: Float,
         val height: Float,
@@ -134,9 +197,10 @@ class LyricsViewportGeometryTest {
         window: Window,
         toolbarControls: Int = 2,
         options: LyricsDisplayOptions = LyricsDisplayOptions(),
+        fontScale: Float = 1f,
     ): LyricsViewportGeometry? = lyricsViewportGeometry(
         window.width, window.height, window.physicalWidth, window.physicalHeight,
-        window.leftInset, window.topInset, window.round, toolbarControls, options,
+        window.leftInset, window.topInset, window.round, toolbarControls, options, fontScale = fontScale,
     )
 
     // 断言实际触区和中央阅读带的边界，不复制布局选择算法；这些定义留给云端执行。

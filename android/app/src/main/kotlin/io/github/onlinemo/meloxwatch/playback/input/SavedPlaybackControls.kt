@@ -10,6 +10,7 @@ fun PlaybackControlsPreferences.asRotaryInputSettings() = RotaryInputSettings(
     target = when (rotaryAction) {
         RotaryAction.MEDIA_VOLUME -> RotaryTarget.MEDIA_VOLUME
         RotaryAction.SEEK -> RotaryTarget.SEEK
+        RotaryAction.TRACK -> RotaryTarget.TRACK
     },
     direction = when (rotaryOrientation) {
         RotaryOrientation.NORMAL -> RotaryDirection.NORMAL

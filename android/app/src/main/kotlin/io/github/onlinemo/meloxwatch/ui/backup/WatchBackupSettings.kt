@@ -32,7 +32,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.onlinemo.meloxwatch.R
@@ -51,9 +50,13 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchCheckRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.WatchReferenceHeader
+import io.github.onlinemo.meloxwatch.ui.watch.WatchScrollingHeader
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.watch.protectsPhysicalRoundBounds
 import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchRotaryScroll
+import io.github.onlinemo.meloxwatch.ui.watch.supportsWatchReferenceHeader
 import io.github.onlinemo.meloxwatch.ui.watch.watchPageMargins
 import io.github.onlinemo.meloxwatch.ui.watch.watchRotaryInput
 import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
@@ -68,6 +71,7 @@ fun WatchBackupSettings(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onInputFocus: (Boolean, Boolean) -> Unit = { _, _ -> },
+    hostOwnsHeader: Boolean = false,
 ) {
     val listState = rememberLazyListState()
     if (!visible) {
@@ -75,6 +79,9 @@ fun WatchBackupSettings(
         return
     }
     LaunchedEffect(state.page) { listState.scrollToItem(0) }
+    val title = stringResource(pageTitle(state.page))
+    val leaveLabel = stringResource(R.string.backup_ui_leave)
+    val topLabel = stringResource(R.string.watch_scroll_to_top)
     val colors = LocalWatchThemeColors.current
     val appearance = LocalWatchAppearance.current
     val configuration = LocalConfiguration.current
@@ -98,8 +105,13 @@ fun WatchBackupSettings(
                 LyricsDisplayOptions(), appearance.scale)
             val width = (geometry?.lineWidthDp ?: maxWidth.value).coerceIn(minOf(48f, maxWidth.value), maxWidth.value).dp
             val left = (geometry?.lineLeftDp ?: 0f).coerceIn(0f, (maxWidth - width).value).dp
-            val before = if (round) (geometry?.beforePaddingDp ?: maxHeight.value / 2f).dp else watchSpacing(12.dp)
-            val after = if (round) (geometry?.afterPaddingDp ?: maxHeight.value / 2f).dp else watchSpacing(12.dp)
+            val fixedHeader = !hostOwnsHeader && supportsWatchReferenceHeader(
+                maxWidth.value, maxHeight.value, round, density.fontScale, windowWidth, windowHeight)
+            val before = if (fixedHeader) {
+                if (round) maxWidth * 0.1575f + watchSpacing(37.dp) else watchSpacing(60.dp)
+            } else if (round) (geometry?.beforePaddingDp ?: maxHeight.value / 2f).dp else watchSpacing(12.dp)
+            val after = if (fixedHeader) watchSpacing(if (round) 72.dp else 30.dp)
+                else if (round) (geometry?.afterPaddingDp ?: maxHeight.value / 2f).dp else watchSpacing(12.dp)
             LazyColumn(
                 Modifier.fillMaxSize().watchRotaryInput(visible, "backup:${state.page}", onInputFocus, scroll),
                 state = listState,
@@ -107,11 +119,10 @@ fun WatchBackupSettings(
                 verticalArrangement = Arrangement.spacedBy(watchSpacing(8.dp)),
                 horizontalAlignment = AbsoluteAlignment.Left,
             ) {
-                backupItem("heading", left, width) {
-                    WatchText(stringResource(pageTitle(state.page)), primary = true, textAlign = TextAlign.Center)
-                }
-                backupItem("leave", left, width) {
-                    WatchActionRow(stringResource(R.string.backup_ui_leave), onClick = onBack)
+                if (!hostOwnsHeader && !fixedHeader) backupItem("header", left, width) {
+                    WatchScrollingHeader(title, leaveLabel, onLeft = onBack,
+                        clockDescription = { "$it, $topLabel" },
+                        onScrollToTop = { listState.requestScrollToItem(0) })
                 }
                 backupStatus(state, actions, left, width)
                 when (state.page) {
@@ -130,6 +141,10 @@ fun WatchBackupSettings(
                         !state.targetPickerPending, onClick = actions.home)
                 }
             }
+            if (fixedHeader) WatchReferenceHeader(title, round, visible, leaveLabel,
+                leftGlyph = WatchGlyph.BACK, onLeft = onBack,
+                clockDescription = { "$it, $topLabel" },
+                onScrollToTop = { listState.requestScrollToItem(0) })
         }
     }
 }

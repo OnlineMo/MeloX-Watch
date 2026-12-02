@@ -1,0 +1,7 @@
+<resources>
+    <string name="playlist_section_playback">Playback</string>
+    <string name="playlist_section_manage">Manage</string>
+    <string name="playlist_section_exchange">Import and export</string>
+    <string name="playlist_section_members">Members</string>
+    <string name="playlist_section_recovery">Reference and access</string>
+</resources>

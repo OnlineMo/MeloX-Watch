@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="prefs_section_general">音乐库与显示</string>
+    <string name="prefs_section_general">显示与触感</string>
     <string name="prefs_section_playback">播放</string>
     <string name="prefs_section_controls">进度、表冠与定时</string>
     <string name="prefs_back_to_sections">返回设置分类</string>
@@ -17,10 +17,11 @@
     <string name="prefs_rotary_direction">表冠方向</string>
     <string name="prefs_rotary_volume">媒体音量</string>
     <string name="prefs_rotary_seek">播放位置</string>
+    <string name="prefs_rotary_track">上一首 / 下一首</string>
     <string name="prefs_rotary_normal">正常方向</string>
     <string name="prefs_rotary_reversed">反向</string>
     <string name="prefs_rotary_haptics">表冠振动反馈</string>
-    <string name="prefs_rotary_scope">在播放页，每步调整一档音量或跳转五秒；列表页保持滚动操作。触控操作始终可用。</string>
+    <string name="prefs_rotary_scope">在播放页，每步调整一档音量、跳转五秒或切换上一首/下一首；列表页保持滚动操作。触控操作始终可用。</string>
     <string name="prefs_rotary_value">表冠：%1$s · %2$s · %3$s</string>
     <string name="prefs_rotary_haptics_value">表冠振动：%1$s</string>
     <string name="prefs_sleep_summary">定时通知摘要</string>

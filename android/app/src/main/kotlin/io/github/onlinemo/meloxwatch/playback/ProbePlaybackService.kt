@@ -10,11 +10,13 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.DefaultMediaNotificationProvider
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyCommands
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionError
@@ -47,6 +49,7 @@ import io.github.onlinemo.meloxwatch.data.queue.QueueStoreException
 import io.github.onlinemo.meloxwatch.data.queue.QueueStoreIssue
 import io.github.onlinemo.meloxwatch.model.OnlineCatalogException
 import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeCommands
+import io.github.onlinemo.meloxwatch.playback.route.OutputSelectionCommands
 import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeResult
 import io.github.onlinemo.meloxwatch.playback.route.ServiceMediaVolumeIssue
 import io.github.onlinemo.meloxwatch.playback.resources.SourcePlaybackResolver
@@ -104,6 +107,7 @@ class ProbePlaybackService : MediaSessionService() {
     private var initialization: Job? = null
     private var extrasObserver: Job? = null
     private var routeStateObserver: Job? = null
+    private var outputSafetyObserver: Job? = null
     private var seekStateObserver: Job? = null
     private var commandPreferencesObserver: Job? = null
     private var onlineAccountObserver: Job? = null
@@ -111,6 +115,7 @@ class ProbePlaybackService : MediaSessionService() {
     private var resourceStatusObserver: Job? = null
     private var initializing = true
     private var initializationComplete = false
+    private var initializationRecoveryRequired = false
     private var mediaButtonsEnabled = true
     private var destroyed = false
     private var quiescing = false
@@ -154,6 +159,7 @@ class ProbePlaybackService : MediaSessionService() {
         }
         initializing = true
         initializationComplete = false
+        initializationRecoveryRequired = false
         quiescing = false
         resourcesClosed = false
         closing = null
@@ -291,6 +297,9 @@ class ProbePlaybackService : MediaSessionService() {
         routeStateObserver = serviceScope.launch {
             owner.routeState.collect { if (!destroyed) refreshSessionState() }
         }
+        outputSafetyObserver = serviceScope.launch {
+            owner.outputSafetyState.collect { if (!destroyed) refreshSessionState() }
+        }
         seekStateObserver = serviceScope.launch {
             queues.seekState.collect { if (!destroyed) refreshSessionState() }
         }
@@ -346,6 +355,7 @@ class ProbePlaybackService : MediaSessionService() {
         val startup = checkNotNull(playbackStartup)
         initializing = true
         initializationComplete = false
+        initializationRecoveryRequired = false
         try {
             startup.stage = "BACKUP_STORAGE"
             application.requireBackupStorageReady()
@@ -381,7 +391,6 @@ class ProbePlaybackService : MediaSessionService() {
             if (destroyed || quiescing || playbackOwner !== owner) {
                 throw CancellationException("Playback service owner retired")
             }
-            initializationComplete = true
             startup.stage = "LYRICS_BINDING"
             if (lyricsPlaybackBinding == null) {
                 lyricsPlaybackBinding = application.lyricsEntryOwner.playback.bindService(queues.sessionPlayer)
@@ -389,7 +398,16 @@ class ProbePlaybackService : MediaSessionService() {
             startup.stage = "OBSERVERS"
             dsp.observe()
             owner.observePreferences()
+            initializationComplete = true
             startup.stage = "COMPLETE"
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            initializationComplete = false
+            initializationRecoveryRequired = true
+            // Exception messages can contain source identifiers; record only the fixed stage and type.
+            Log.e("MeloXPlayback", "startup:${startup.stage}:${error.javaClass.simpleName}")
+            throw error
         } finally {
             if (!destroyed && !quiescing && playbackOwner === owner) {
                 initializing = false
@@ -431,7 +449,7 @@ class ProbePlaybackService : MediaSessionService() {
         val application = application as MeloXApplication
         val lyricsBinding = lyricsPlaybackBinding
         lyricsPlaybackBinding = null
-        val pendingJobs = listOfNotNull(activeCommand, initialization, extrasObserver, routeStateObserver,
+        val pendingJobs = listOfNotNull(activeCommand, initialization, extrasObserver, routeStateObserver, outputSafetyObserver,
             seekStateObserver, commandPreferencesObserver, onlineAccountObserver, cueMetadataObserver, resourceStatusObserver, timerSaveCommand).distinct()
         pendingJobs.forEach { it.cancel() }
         val session = mediaSession
@@ -543,7 +561,12 @@ class ProbePlaybackService : MediaSessionService() {
     }
 
     private fun sessionExtras(): Bundle = Bundle(playbackOwner?.sessionExtras() ?: Bundle.EMPTY).apply {
-        coordinator?.let { putAll(it.seekSessionState().toSessionExtras()) }
+        // An error event can precede controller connection; retain recovery availability in the snapshot.
+        putBoolean(PlaybackCommands.STARTUP_RECOVERY_REQUIRED, initializationRecoveryRequired)
+        coordinator?.let {
+            putAll(it.seekSessionState().toSessionExtras())
+            putAll(it.navigationSessionState().toSessionExtras())
+        }
         coordinator?.state?.value?.resourceStatus?.let { putAll(it.toSessionExtras()) }
         sleepTimer?.let { putAll(SleepTimerSessionState.fromService(it.state.value).toSessionExtras()) }
     }
@@ -729,9 +752,12 @@ class ProbePlaybackService : MediaSessionService() {
                 .add(PlaybackCommands.playlistQueue)
                 .add(PlaybackCommands.selectEntry).add(PlaybackCommands.retryRestore).add(PlaybackCommands.mutateQueue)
                 .add(PlaybackCommands.beginSeek).add(PlaybackCommands.seekQueue)
+                .add(QueueNavigationCommands.read).add(QueueNavigationCommands.navigate)
+                .add(PlaybackOutputSafetyCommands.confirmAndPlay)
                 .add(SleepTimerCommands.arm).add(SleepTimerCommands.cancel)
                 .add(SleepTimerCommands.retrySave).add(SleepTimerCommands.refresh)
                 .add(MediaVolumeCommands.read).add(MediaVolumeCommands.set).add(MediaVolumeCommands.adjust)
+                .add(OutputSelectionCommands.read).add(OutputSelectionCommands.request)
         }
         return commands.build()
     }
@@ -779,6 +805,24 @@ class ProbePlaybackService : MediaSessionService() {
                 return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
             }
             return when (customCommand.customAction) {
+                OutputSelectionCommands.read.customAction -> commandFuture {
+                    OutputSelectionCommands.validateRead(args)
+                    val reply = checkNotNull(playbackOwner).readOutputSelection()
+                    SessionResult(SessionResult.RESULT_SUCCESS, OutputSelectionCommands.replyArguments(reply))
+                }
+                OutputSelectionCommands.request.customAction -> commandFuture {
+                    val request = OutputSelectionCommands.readRequest(args)
+                    val reply = checkNotNull(playbackOwner).requestOutputSelection(request)
+                    SessionResult(SessionResult.RESULT_SUCCESS, OutputSelectionCommands.replyArguments(reply))
+                }
+                PlaybackOutputSafetyCommands.confirmAndPlay.customAction -> commandFuture {
+                    val token = PlaybackOutputSafetyCommands.read(args)
+                    val owner = checkNotNull(playbackOwner)
+                    if (!owner.confirmOutput(token)) failureResult("CONFLICT") else {
+                        checkNotNull(coordinator).playFromSession()
+                        SessionResult(SessionResult.RESULT_SUCCESS)
+                    }
+                }
                 OnlineQueueCommands.cancel.customAction -> {
                     val operationId = try { OnlineQueueCommands.readCancellation(args) }
                     catch (_: RuntimeException) { return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE)) }
@@ -847,23 +891,26 @@ class ProbePlaybackService : MediaSessionService() {
                     // Runtime failures travel through sendError and the observed backend extras.
                     SessionResult(SessionResult.RESULT_SUCCESS)
                 }
-                PlaybackCommands.replaceLibraryView.customAction -> commandFuture {
-                    val command = PlaybackCommands.readLibrary(args)
-                    val application = application as MeloXApplication
-                    val producer = LibraryQueueProducer(application.library, command)
-                    var primary: Exception? = null
-                    try {
-                        producer.commit(checkNotNull(coordinator))
-                        SessionResult(SessionResult.RESULT_SUCCESS)
-                    } catch (error: Exception) {
-                        primary = error
-                        throw error
-                    } finally {
-                        try { withContext(NonCancellable) { producer.close() } }
-                        catch (cleanup: Exception) {
-                            val original = primary
-                            if (original != null) original.addSuppressed(cleanup)
-                            else mediaSession?.sendError(SessionError(SessionError.ERROR_INVALID_STATE, "LIBRARY_VIEW_CLEANUP_FAILED"))
+                PlaybackCommands.replaceLibraryView.customAction -> {
+                    val command = try { PlaybackCommands.readLibrary(args) }
+                    catch (_: RuntimeException) { return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE)) }
+                    commandFuture(operationId = command.operationId) {
+                        val application = application as MeloXApplication
+                        val producer = LibraryQueueProducer(application.library, command)
+                        var primary: Exception? = null
+                        try {
+                            producer.commit(checkNotNull(coordinator))
+                            SessionResult(SessionResult.RESULT_SUCCESS)
+                        } catch (error: Exception) {
+                            primary = error
+                            throw error
+                        } finally {
+                            try { withContext(NonCancellable) { producer.close() } }
+                            catch (cleanup: Exception) {
+                                val original = primary
+                                if (original != null) original.addSuppressed(cleanup)
+                                else mediaSession?.sendError(SessionError(SessionError.ERROR_INVALID_STATE, "LIBRARY_VIEW_CLEANUP_FAILED"))
+                            }
                         }
                     }
                 }
@@ -906,6 +953,34 @@ class ProbePlaybackService : MediaSessionService() {
                     } catch (_: Exception) {
                         Futures.immediateFuture(failureResult("OUTPUT_ERROR"))
                     }
+                }
+                QueueNavigationCommands.read.customAction -> {
+                    // A pure read may observe the completed after-image while its original Job
+                    // still settles the ACK. New writes keep commandFuture's actual-completion slot.
+                    if (destroyed || quiescing || initializing || !initializationComplete ||
+                        (application as MeloXApplication).filePlaybackHost.isReadBlocked() ||
+                        playbackOwner?.state?.value?.switching == true) {
+                        Futures.immediateFuture(failureResult(if (destroyed) "CLOSED" else "BUSY"))
+                    } else try {
+                        val expectedAfter = QueueNavigationCommands.validateReadArguments(args)
+                        val queues = checkNotNull(coordinator)
+                        val binding = if (expectedAfter == null) queues.navigationBinding()
+                            else queues.completedNavigationBinding(expectedAfter)
+                        Futures.immediateFuture(if (binding == null) failureResult("NOT_READY") else SessionResult(
+                            SessionResult.RESULT_SUCCESS, QueueNavigationCommands.bindingArguments(binding)))
+                    } catch (_: IllegalArgumentException) {
+                        Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                    } catch (error: QueuePlaybackException) {
+                        Futures.immediateFuture(failureResult(error.failure.issue.name, error.failure.queueStoreIssue?.name))
+                    } catch (_: Exception) {
+                        Futures.immediateFuture(failureResult("OUTPUT_ERROR"))
+                    }
+                }
+                QueueNavigationCommands.navigate.customAction -> commandFuture {
+                    val receipt = checkNotNull(coordinator).navigate(QueueNavigationCommands.readRequest(args))
+                    val completed = playbackResult()
+                    if (completed.resultCode == SessionResult.RESULT_SUCCESS) SessionResult(
+                        SessionResult.RESULT_SUCCESS, QueueNavigationCommands.receiptArguments(receipt)) else completed
                 }
                 PlaybackCommands.seekQueue.customAction -> commandFuture {
                     checkNotNull(coordinator).seek(PlaybackCommands.readSeek(args))

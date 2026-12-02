@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_music_title">音乐</string>
+    <string name="watch_menu_favorite">喜爱</string>
+    <string name="watch_menu_favorited">已喜爱</string>
+    <string name="watch_menu_shuffle_on">开启随机播放</string>
+    <string name="watch_menu_shuffle_off">关闭随机播放</string>
+    <string name="watch_menu_repeat">循环</string>
+    <string name="watch_menu_discover">发现</string>
+    <string name="watch_menu_device">设备</string>
+    <string name="watch_settings_player">播放器</string>
+    <string name="watch_settings_appearance">外观</string>
+    <string name="watch_settings_themes_background">主题与背景</string>
+    <string name="watch_settings_player_appearance">播放器外观</string>
+    <string name="watch_settings_playback_display">播放显示</string>
+    <string name="watch_settings_themes_detail">内置主题与自定义背景</string>
+    <string name="watch_settings_appearance_detail">背景模糊与变暗程度</string>
+    <string name="watch_settings_lyrics_effects">歌词动效</string>
+    <string name="watch_settings_lyrics_detail">逐字、翻译、字体与位置</string>
+    <string name="watch_settings_sources_scan">来源与扫描</string>
+    <string name="watch_settings_sources_detail">授权来源、扫描规则、导入导出、无线接收</string>
+    <string name="watch_settings_haptics_display">触感与显示</string>
+    <string name="watch_settings_data_group">数据</string>
+    <string name="watch_settings_about">关于</string>
+    <string name="watch_settings_lyrics">歌词</string>
+    <string name="watch_settings_library">资料库</string>
+    <string name="watch_settings_watch">手表</string>
+    <string name="watch_settings_data">存储与数据</string>
+    <string name="watch_settings_audio">音频与音效</string>
+    <string name="watch_settings_behavior">播放行为</string>
+    <string name="watch_settings_controls">播放器控件</string>
+    <string name="watch_settings_exchange">歌单导入与导出</string>
+</resources>

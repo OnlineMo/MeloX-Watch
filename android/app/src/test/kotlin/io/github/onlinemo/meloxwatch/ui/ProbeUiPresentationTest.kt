@@ -80,7 +80,12 @@ class ProbeUiPresentationTest {
             assertEquals(route, restored.parentOf(ProbePage.HOME))
             assertEquals(route, restored.entering(ProbePage.HOME, route).parentOf(ProbePage.HOME))
         }
-        val corrupt = ProbeNavigationBookmarks.restore("HOME", "HOME", "retired-route", "LYRICS_OPTIONS")
+        val menuTimer = ProbeNavigationBookmarks().openMenu(ProbePage.QUEUE).entering(ProbePage.HOME, ProbePage.SLEEP_TIMER)
+        val restoredTimer = ProbeNavigationBookmarks.restore(menuTimer.menuReturn.name, menuTimer.controlReturn.name,
+            menuTimer.lyricsReturn.name, menuTimer.settingsReturn.name, menuTimer.detailsReturn.name)
+        assertEquals(ProbePage.HOME, restoredTimer.parentOf(ProbePage.SLEEP_TIMER))
+        assertEquals(ProbePage.QUEUE, restoredTimer.parentOf(ProbePage.HOME))
+        val corrupt = ProbeNavigationBookmarks.restore("HOME", "retired-route", "retired-route", "LYRICS_OPTIONS")
         assertEquals(ProbeNavigationBookmarks(), corrupt)
     }
 

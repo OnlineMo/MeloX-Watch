@@ -1,6 +1,10 @@
 package io.github.onlinemo.meloxwatch.ui.lyrics
 
+import android.os.Build
 import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,12 +24,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
@@ -33,17 +53,22 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsTimedLine
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsWordPosition
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsWordAnimationQuality
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
+import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 
 /**
  * 只消费调用层已经校验、解码并保有的两个 face；组件不打开文件、不下载字体、不缓存轴组合。
@@ -58,6 +83,43 @@ data class LyricsFonts(
 
 internal data class LyricsWordRange(val start: Int, val endExclusive: Int)
 
+private data class LyricsWordFillSlice(val path: Path, val bounds: Rect, val rightToLeft: Boolean)
+
+/** Prepared only when shaping or the real word changes, rather than on every animation frame. */
+private fun lyricsWordFillSlices(layout: TextLayoutResult, range: LyricsWordRange): List<LyricsWordFillSlice> {
+    val slices = ArrayList<LyricsWordFillSlice>()
+    var start = range.start
+    while (start < range.endExclusive) {
+        val line = layout.getLineForOffset(start)
+        val direction = layout.getBidiRunDirection(start)
+        var end = start + 1
+        while (end < range.endExclusive && layout.getLineForOffset(end) == line &&
+            layout.getBidiRunDirection(end) == direction) end++
+        val path = layout.getPathForRange(start, end)
+        val bounds = path.getBounds()
+        if (bounds.width > 0f && bounds.width.isFinite()) {
+            slices += LyricsWordFillSlice(path, bounds, direction == ResolvedTextDirection.Rtl)
+        }
+        start = end
+    }
+    return slices
+}
+
+/** Dimming retains a readable glyph core; decoration never determines the text contrast. */
+private fun lyricsReadableColor(foreground: Color, backdrop: Color, requestedAlpha: Float): Color {
+    val requested = requestedAlpha.coerceIn(0f, 1f)
+    fun mixed(alpha: Float): Color = foreground.copy(alpha = alpha).compositeOver(backdrop)
+    val initial = mixed(requested)
+    if (themeContrast(initial.toArgb(), backdrop.toArgb()) >= 4.5) return initial
+    var lower = requested
+    var upper = 1f
+    repeat(12) {
+        val middle = (lower + upper) / 2f
+        if (themeContrast(mixed(middle).toArgb(), backdrop.toArgb()) >= 4.5) upper = middle else lower = middle
+    }
+    return mixed(upper)
+}
+
 internal fun lyricsWordRange(line: LyricsTimedLine, word: LyricsWordPosition?): LyricsWordRange? {
     if (word == null || word.lineId != line.id || line.wordTimings.getOrNull(word.wordIndex) != word.timing) return null
     val start = word.timing.startChar
@@ -69,7 +131,7 @@ internal fun lyricsWordRange(line: LyricsTimedLine, word: LyricsWordPosition?): 
     return LyricsWordRange(start, end)
 }
 
-/** 静态行块只排版已解析文本和真正当前字；不产生时间、动画、seek 或文件读取。 */
+/** Only real timing enables word fill; this component owns no media clock, seek or file access. */
 @Composable
 internal fun LyricsTextBlock(
     text: String,
@@ -83,6 +145,14 @@ internal fun LyricsTextBlock(
     onPreview: (() -> Unit)?,
     visible: Boolean,
     modifier: Modifier = Modifier,
+    transparent: Boolean = false,
+    showActionLabel: Boolean = true,
+    romanization: String? = null,
+    wordProgress: Double? = null,
+    wordDurationMs: Long? = null,
+    lineDistance: Int = 0,
+    browsing: Boolean = false,
+    completedPrefixEnd: Int? = null,
 ) {
     val colors = LocalWatchThemeColors.current
     val interaction = remember { MutableInteractionSource() }
@@ -96,18 +166,66 @@ internal fun LyricsTextBlock(
     } else false
     val shape = RoundedCornerShape(8.dp)
     val alignment = if (options.alignment == LyricsAlignment.CENTER) TextAlign.Center else TextAlign.Start
-    val color = if (active) colors.text else colors.secondary
-    val original = remember(text, wordRange, pressed, colors) {
+    val effects = options.effects
+    val unfocused = (!active || browsing && effects.uniformBrowseDim) && !pressed && !focused
+    val actualProgress = wordProgress?.takeIf { it.isFinite() && it in 0.0..1.0 &&
+        wordRange != null && wordDurationMs != null && wordDurationMs > 0L && options.emphasizeWords }
+    val prefixEnd = (completedPrefixEnd ?: wordRange?.start)?.takeIf { end ->
+        end in 0..text.length && !(end in 1 until text.length && text[end].isLowSurrogate() && text[end - 1].isHighSurrogate())
+    }
+    val dynamicWords = options.emphasizeWords && effects.wordAnimationQuality != LyricsWordAnimationQuality.STATIC
+    val trackedWordPresentation = dynamicWords && (actualProgress != null ||
+        wordRange == null && prefixEnd != null && prefixEnd > 0)
+    val baseColor = if (!trackedWordPresentation && active && !(transparent && wordRange != null)) colors.text else colors.secondary
+    val color = remember(baseColor, colors, effects.nonFocusedDim, unfocused) {
+        lyricsReadableColor(baseColor, colors.surface, if (unfocused) 1f - effects.nonFocusedDim * 0.55f else 1f)
+    }
+    val fillProgress = if (actualProgress != null && visible && active &&
+        effects.wordAnimationQuality == LyricsWordAnimationQuality.SMOOTH) {
+        key(wordRange) {
+            val progress by animateFloatAsState(actualProgress.toFloat(),
+                animationSpec = tween(50, easing = LinearEasing), label = "lyrics-real-word-fill")
+            progress
+        }
+    } else actualProgress?.toFloat()
+    val continuous = fillProgress != null && effects.wordAnimationQuality != LyricsWordAnimationQuality.STATIC
+    val safeAccent = if (themeContrast(colors.accent.toArgb(),
+        (if (pressed) colors.pressed else colors.surface).toArgb()) >= 4.5) colors.accent else colors.text
+    val original = remember(text, wordRange, pressed, colors, transparent, safeAccent, continuous) {
         buildAnnotatedString {
             append(text)
-            if (wordRange != null) addStyle(
-                SpanStyle(color = if (pressed) colors.text else colors.accent,
-                    textDecoration = TextDecoration.Underline),
-                wordRange.start,
-                wordRange.endExclusive,
-            )
+            if (wordRange != null && !continuous) {
+                // 已唱前缀只来自当前真实字时间；照片上的强调文字使用白色，不把图形强调色当文字。
+                addStyle(SpanStyle(color = if (transparent || pressed) colors.text else safeAccent,
+                    textDecoration = if (transparent) TextDecoration.None else TextDecoration.Underline),
+                    if (transparent) 0 else wordRange.start, wordRange.endExclusive)
+            }
         }
     }
+    var textLayout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    val prepareFill = dynamicWords && actualProgress != null
+    val fillSlices = remember(textLayout, wordRange, prepareFill) {
+        val layout = textLayout
+        if (prepareFill && layout != null && wordRange != null) lyricsWordFillSlices(layout, wordRange) else emptyList()
+    }
+    val prefixPath = remember(textLayout, prefixEnd, trackedWordPresentation) {
+        if (trackedWordPresentation && textLayout != null && prefixEnd != null && prefixEnd > 0) {
+            textLayout?.getPathForRange(0, prefixEnd)
+        } else null
+    }
+    val haloRadius = if (unfocused) {
+        (effects.baseBlurIntensity * 2f + effects.distanceBlurIntensity * lineDistance.coerceIn(0, 6) * 2f).coerceAtMost(8f)
+    } else 0f
+    val density = LocalDensity.current
+    val blurRadius = with(density) { haloRadius.dp.toPx() }
+    // Focused controls and large text retain sharp glyphs; only the visible text layers own blur.
+    val glyphBlur = remember(blurRadius, density.fontScale) {
+        if (Build.VERSION.SDK_INT >= 31 && blurRadius > 0f && density.fontScale <= 1f) {
+            BlurEffect(blurRadius, blurRadius, TileMode.Decal)
+        } else null
+    }
+    val glyphModifier = Modifier.graphicsLayer { renderEffect = glyphBlur }
+    val longNote = actualProgress != null && wordDurationMs != null && wordDurationMs >= effects.longToneThresholdMs
     val intent = if (onPreview == null) Modifier else Modifier.clickable(
         interactionSource = interaction,
         indication = null,
@@ -119,7 +237,7 @@ internal fun LyricsTextBlock(
     Column(
         modifier.fillMaxWidth().heightIn(min = if (actionLabel != null) 48.dp else 0.dp)
             .clip(shape)
-            .background(if (pressed) colors.pressed else colors.surface)
+            .background(if (pressed) colors.pressed else if (transparent) Color.Transparent else colors.surface)
             .border(if (focused) 2.dp else 0.dp, if (focused) colors.focus else Color.Transparent, shape)
             .semantics(mergeDescendants = true) {
                 if (actionLabel != null && onPreview == null) disabled()
@@ -134,20 +252,50 @@ internal fun LyricsTextBlock(
     ) {
         BasicText(
             original,
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().then(glyphModifier).drawWithContent {
+                drawContent()
+                val layout = textLayout ?: return@drawWithContent
+                if (!visible || !active || !dynamicWords) return@drawWithContent
+                val highlight = if (transparent || pressed) colors.text else safeAccent
+                prefixPath?.let { path -> clipPath(path) { drawText(layout, color = highlight) } }
+                if (!continuous) return@drawWithContent
+                var remaining = fillSlices.sumOf { it.bounds.width.toDouble() }.toFloat() * (fillProgress ?: 0f)
+                for (slice in fillSlices) {
+                    val width = remaining.coerceIn(0f, slice.bounds.width)
+                    remaining -= slice.bounds.width
+                    if (width <= 0f) continue
+                    val left = if (slice.rightToLeft) slice.bounds.right - width else slice.bounds.left
+                    val right = if (slice.rightToLeft) slice.bounds.right else slice.bounds.left + width
+                    val expansion = if (longNote) effects.longToneExpansion * (fillProgress ?: 0f) else 0f
+                    val glow = if (longNote && effects.glowEnabled && effects.glowIntensity > 0f) {
+                        Shadow(highlight.copy(alpha = 0.6f), Offset.Zero, 6.dp.toPx() * effects.glowIntensity)
+                    } else null
+                    withTransform({ scale(1f + expansion, 1f + expansion, slice.bounds.center) }) {
+                        clipPath(slice.path) {
+                            clipRect(left, slice.bounds.top, right, slice.bounds.bottom) {
+                                drawText(layout, color = highlight, shadow = glow)
+                            }
+                        }
+                    }
+                }
+            },
             style = TextStyle(
                 color = color,
                 fontFamily = fonts.originalFamily,
                 fontWeight = fonts.originalWeight,
                 fontSynthesis = FontSynthesis.None,
-                fontSize = options.textSizeSp.sp,
-                lineHeight = (options.textSizeSp * 1.4f).sp,
+                fontSize = (options.textSizeSp * if (active) effects.currentLineScale else 1f).sp,
+                lineHeight = (options.textSizeSp * effects.currentLineScale * if (transparent) 1.2f else 1.4f).sp,
                 textAlign = alignment,
+                shadow = if (haloRadius > 0f && glyphBlur == null && density.fontScale <= 1f) {
+                    Shadow(color.copy(alpha = 0.55f), Offset.Zero, blurRadius)
+                } else null,
             ),
+            onTextLayout = { if (textLayout != it) textLayout = it },
         )
         if (translation != null) BasicText(
             translation,
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().then(glyphModifier),
             style = TextStyle(
                 color = colors.secondary,
                 fontFamily = fonts.translationFamily,
@@ -158,7 +306,22 @@ internal fun LyricsTextBlock(
                 textAlign = alignment,
             ),
         )
-        if (actionLabel != null) Row(
+        if (romanization != null && effects.showRomanization) BasicText(
+            romanization,
+            Modifier.fillMaxWidth().then(glyphModifier),
+            style = TextStyle(
+                color = remember(colors, effects.romanizationOpacity) {
+                    lyricsReadableColor(colors.secondary, colors.surface, effects.romanizationOpacity)
+                },
+                fontFamily = fonts.translationFamily,
+                fontWeight = fonts.translationWeight,
+                fontSynthesis = FontSynthesis.None,
+                fontSize = (options.textSizeSp * effects.romanizationScale).sp,
+                lineHeight = (options.textSizeSp * effects.romanizationScale * 1.4f).sp,
+                textAlign = alignment,
+            ),
+        )
+        if (actionLabel != null && showActionLabel) Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),

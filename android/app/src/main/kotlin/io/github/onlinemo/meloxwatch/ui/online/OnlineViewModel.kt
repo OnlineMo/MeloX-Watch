@@ -87,6 +87,9 @@ internal class OnlineViewModel(
     private var feature: OnlineCatalogFeature? = null
     private var query: OnlineCatalogQuery? = null
     private var returnToPlaylists = false
+    private var sharedSearch = false
+
+    internal val isSharedSearchPage: Boolean get() = sharedSearch
     private var operation: Job? = null
     private var pendingStart: PendingStart? = null
     private var sessionObserver: Job? = null
@@ -120,13 +123,69 @@ internal class OnlineViewModel(
             return
         }
         start {
-            val current = feature ?: featureProvider().also { feature = it }
-            current.sessions.restore()
-            observe(current)
+            val current = initializedFeature()
             if (mutableState.value.screen == OnlineScreen.LOGIN) enterLogin(current)
             else if (mutableState.value.screen == OnlineScreen.SEARCH) loadSearchHistory(current)
-            else if (query != null && mutableState.value.screen == OnlineScreen.CATALOG) load(current, refresh = false)
+            else if (!sharedSearch && query != null && mutableState.value.screen == OnlineScreen.CATALOG) load(current, refresh = false)
         }
+    }
+
+    /** A new discovery visit retires the old query before visibility can resume catalog IO. */
+    fun prepareListenNow(): Boolean {
+        if (visible) return false
+        sharedSearch = false
+        home()
+        return true
+    }
+
+    fun prepareSharedSearch(): Boolean {
+        if (visible) return false
+        sharedSearch = true
+        query = null
+        returnToPlaylists = false
+        navigate(OnlineScreen.SEARCH)
+        mutableState.value = mutableState.value.copy(kind = OnlineCatalogKind.SEARCH,
+            searchDraft = "", rows = emptyList(), snapshot = null, title = null, pageStart = 0L,
+            searchHistory = null, searchHistoryIssue = null)
+        return true
+    }
+
+    /** One explicit submit supersedes catalog work through its existing bounded cleanup slot. */
+    fun editSharedSearch(value: String) {
+        if (!visible || !sharedSearch || mutableState.value.screen !in
+            setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG)) return
+        query = null
+        navigate(OnlineScreen.SEARCH)
+        mutableState.value = mutableState.value.copy(kind = OnlineCatalogKind.SEARCH,
+            searchDraft = value.take(256), rows = emptyList(), snapshot = null, title = null, pageStart = 0L)
+    }
+
+    /** Submission initializes the original feature before using its session or catalog. */
+    fun searchShared(value: String) {
+        val term = value.trim()
+        if (!visible || !sharedSearch || term.isBlank() || value.length > 256 || value.any { it.code < 32 } ||
+            mutableState.value.screen !in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG)) return
+        val requested = OnlineCatalogQuery(OnlineCatalogKind.SEARCH, term)
+        query = requested
+        navigate(OnlineScreen.CATALOG)
+        mutableState.value = mutableState.value.copy(kind = OnlineCatalogKind.SEARCH, searchDraft = value,
+            title = null, rows = emptyList(), snapshot = null, pageStart = 0L)
+        start {
+            val current = initializedFeature()
+            query = requested
+            mutableState.value = mutableState.value.copy(searchDraft = value, kind = OnlineCatalogKind.SEARCH)
+            recordSearch(current, current.sessions.snapshot.value, term)
+            load(current, refresh = false)
+        }
+    }
+
+    private suspend fun initializedFeature(): OnlineCatalogFeature {
+        val current = feature ?: featureProvider().also { feature = it }
+        currentCoroutineContext().ensureActive()
+        current.sessions.restore()
+        currentCoroutineContext().ensureActive()
+        observe(current)
+        return current
     }
 
     private fun observe(current: OnlineCatalogFeature) {
@@ -235,14 +294,15 @@ internal class OnlineViewModel(
         if (value.length <= 256 && value.none { it.code < 32 }) mutableState.value = mutableState.value.copy(searchDraft = value)
     }
     fun clearSearchDraft() { editSearch("") }
-    fun chooseSearchHistory(expected: OnlineSearchHistoryView, index: Int) {
+    fun chooseSearchHistory(expected: OnlineSearchHistoryView, index: Int): Boolean {
         if (!visible || mutableState.value.screen != OnlineScreen.SEARCH || mutableState.value.busy ||
             mutableState.value.searchHistory !== expected || expected.issue != null || index !in expected.queries.indices ||
-            !historyScopeCurrent(expected.scope)) return
+            !historyScopeCurrent(expected.scope)) return false
         query = null
         navigate(OnlineScreen.SEARCH)
         mutableState.value = mutableState.value.copy(searchDraft = expected.queries[index], rows = emptyList(), snapshot = null,
             title = null, kind = OnlineCatalogKind.SEARCH)
+        return true
     }
     fun clearSearchHistory(expected: OnlineSearchHistoryView) {
         if (!visible || mutableState.value.screen != OnlineScreen.SEARCH || mutableState.value.busy ||

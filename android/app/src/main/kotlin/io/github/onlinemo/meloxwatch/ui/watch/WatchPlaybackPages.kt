@@ -1,5 +1,6 @@
 package io.github.onlinemo.meloxwatch.ui.watch
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.stopScroll
@@ -28,7 +29,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -46,6 +46,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -54,9 +61,14 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontSynthesis
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +76,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
 import io.github.onlinemo.meloxwatch.model.ScreenShape
 import io.github.onlinemo.meloxwatch.ui.ProbePage
 import io.github.onlinemo.meloxwatch.ui.ProbePageRuntime
@@ -73,6 +87,8 @@ import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsViewportGeometry
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchAppearance
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
+import androidx.compose.ui.res.stringResource
+import io.github.onlinemo.meloxwatch.R
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
@@ -90,6 +106,7 @@ internal fun WatchPlaybackPages(
     bindPresentation: ((() -> ProbePageSelectionSnapshot) -> ProbePageRuntime.SelectionBinding?)? = null,
     onPresentationBound: (ProbePageRuntime.SelectionBinding) -> Unit = {},
     onPresentationRetired: (ProbePageRuntime.SelectionBinding) -> Unit = {},
+    isExternalMotion: () -> Boolean = { false },
     content: @Composable (ProbePage, Boolean) -> Unit,
 ) {
     val pages = remember { listOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS) }
@@ -97,6 +114,7 @@ internal fun WatchPlaybackPages(
     val currentRoute by rememberUpdatedState(page)
     val currentPresented by rememberUpdatedState(presented)
     val currentEnabled by rememberUpdatedState(enabled)
+    val currentExternalMotion by rememberUpdatedState(isExternalMotion)
     val currentBindPresentation by rememberUpdatedState(bindPresentation)
     val currentOnBound by rememberUpdatedState(onPresentationBound)
     val currentOnRetired by rememberUpdatedState(onPresentationRetired)
@@ -115,7 +133,7 @@ internal fun WatchPlaybackPages(
                 route = pages.getOrNull(currentIndex) ?: ProbePage.HOME,
                 current = currentIndex in pages.indices && currentPresented,
                 settled = pager.settledPage == currentIndex,
-                scrolling = pager.isScrollInProgress,
+                scrolling = pager.isScrollInProgress || currentExternalMotion(),
             )
         }
         val retiredCallback = currentOnRetired
@@ -131,7 +149,7 @@ internal fun WatchPlaybackPages(
         }
     }
     val motion = remember(pager, selectionBinding) {
-        WatchPagerMotionRetirement(selectionBinding) { currentPresented && currentEnabled }
+        WatchPagerMotionRetirement(selectionBinding) { currentPresented && currentEnabled && !currentExternalMotion() }
     }
     LaunchedEffect(page, pager, selectionBinding) {
         val exactSelection = selectionBinding
@@ -155,14 +173,14 @@ internal fun WatchPlaybackPages(
     }
     LaunchedEffect(pager, selectionBinding) {
         val exactSelection = selectionBinding
-        snapshotFlow { synchronizedRoute to WatchPagerPosition(pager.settledPage, pager.currentPage, pager.isScrollInProgress) }
+        snapshotFlow { synchronizedRoute to WatchPagerPosition(pager.settledPage, pager.currentPage, pager.isScrollInProgress || currentExternalMotion()) }
             .distinctUntilChanged().collect { (acknowledgedRoute, position) ->
                 // Read actual state again; a queued observation cannot restore an old epoch.
                 exactSelection?.refresh()
                 motion.recheckIdle(pager.isScrollInProgress)
                 // A queued observation may predate external navigation. Recheck current intent
                 // and actual pager state before publishing a route, rather than undo that request.
-                if (!currentPresented || currentRoute !in pages || acknowledgedRoute != synchronizedRoute ||
+                if (!currentPresented || currentExternalMotion() || currentRoute !in pages || acknowledgedRoute != synchronizedRoute ||
                     synchronizedRoute != currentRoute ||
                     position.scrolling || position.current != position.settled ||
                     pager.isScrollInProgress || pager.currentPage != position.current || pager.settledPage != position.settled) {
@@ -172,11 +190,11 @@ internal fun WatchPlaybackPages(
                 if (settled != currentRoute) currentOnPage(settled)
             }
     }
-    HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().nestedScroll(motion), userScrollEnabled = enabled,
+    HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().nestedScroll(motion), userScrollEnabled = enabled && !currentExternalMotion(),
         beyondViewportPageCount = 0) { index ->
         val current = pages[index]
         val active = presented && current == page && pager.settledPage == index && pager.currentPage == index &&
-            !pager.isScrollInProgress
+            !pager.isScrollInProgress && !currentExternalMotion()
         content(current, active)
     }
 }
@@ -221,20 +239,32 @@ private class WatchPagerMotionRetirement(
  * Root places the transparent page above the same validated, lifecycle-owned background.
  */
 @Composable
-fun WatchNowPlayingPage(
+internal fun WatchNowPlayingPage(
     screenShape: ScreenShape,
     title: String,
     artist: String?,
     menuLabel: String,
     onMenu: () -> Unit,
+    volumeLabel: String,
+    onVolume: () -> Unit,
     artwork: @Composable (Dp) -> Unit,
-    transport: @Composable (Dp, Boolean) -> Unit,
+    transport: @Composable (Dp, Boolean, HeroTransport?) -> Unit,
     visible: Boolean = true,
+    isPresentedNow: () -> Boolean = { visible },
     onInputFocus: (Boolean, Boolean) -> Unit = { _, _ -> },
     onListPriority: (Boolean) -> Unit = {},
     onRotaryPlayback: (RotaryScrollEvent) -> Boolean = { false },
     scrollRequest: String? = null,
     isScrollRequestCurrent: (String) -> Boolean = { false },
+    progressFraction: Double? = null,
+    volumeControlsLabel: String = volumeLabel,
+    onVolumeControls: () -> Unit = onVolume,
+    volumeMode: Boolean = false,
+    volumeFraction: Double? = null,
+    statusText: String? = null,
+    showVolumeButton: Boolean = true,
+    volumeRail: @Composable (Modifier, Dp) -> Unit = { _, _ -> },
+    physicalCircle: BackgroundRoundClip? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val listState = rememberLazyListState()
@@ -266,10 +296,15 @@ fun WatchNowPlayingPage(
     val topInset = drawingInsets.calculateTopPadding().value
     val round = protectsPhysicalRoundBounds(screenShape, configuration.isScreenRound)
     val displayTitle = compactPlaybackTitle(title, appearance.compactPlaybackTitle)
-    val titleStyle = MaterialTheme.typography.titleLarge.copy(color = colors.text,
+    val displayedArtist = statusText ?: artist
+    val statusActive = statusText != null
+    val titleStyle = TextStyle(color = colors.text, fontSize = 15.5.sp, lineHeight = 19.5.sp,
         fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight, fontSynthesis = FontSynthesis.None)
-    val artistStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.secondary,
-        fontFamily = fonts.translationFamily, fontWeight = fonts.translationWeight, fontSynthesis = FontSynthesis.None)
+    val artistStyle = TextStyle(color = if (statusActive) colors.text else colors.secondary,
+        fontSize = if (round) 14.sp else 14.5.sp, lineHeight = 17.sp,
+        fontFamily = if (statusActive) fonts.originalFamily else fonts.translationFamily,
+        fontWeight = if (statusActive) FontWeight.SemiBold else fonts.translationWeight,
+        fontFeatureSettings = if (statusActive) "tnum" else null, fontSynthesis = FontSynthesis.None)
     val captionHorizontal = watchSpacing(4.dp)
     val captionVertical = watchSpacing(2.dp)
     val captionShape = RoundedCornerShape(watchSpacing(4.dp))
@@ -279,13 +314,13 @@ fun WatchNowPlayingPage(
         measurer.measure(AnnotatedString(displayTitle), style = titleStyle, maxLines = 1,
             overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = windowSize.width.coerceAtLeast(1)))
             .size.height.toDp().value
-    } + 2f * captionVertical.value
-    val artistHeight = artist?.let {
+    }
+    val artistHeight = displayedArtist?.let {
         with(density) {
             measurer.measure(AnnotatedString(it), style = artistStyle, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = windowSize.width.coerceAtLeast(1)))
                 .size.height.toDp().value
-        } + 2f * captionVertical.value
+        }
     }
     val scrollRotary = rememberWatchRotaryScroll(listState, visible)
     val currentPriorityCallback by rememberUpdatedState(onListPriority)
@@ -299,7 +334,10 @@ fun WatchNowPlayingPage(
             appearance.horizontalMarginDp.toFloat(), appearance.verticalMarginDp.toFloat())
         BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = margins.horizontalDp.dp,
             vertical = margins.verticalDp.dp), contentAlignment = AbsoluteAlignment.TopLeft) {
-            val geometry = nowPlayingGeometry(maxWidth.value, maxHeight.value, windowWidth, windowHeight,
+            val reference = referenceNowPlayingGeometry(maxWidth.value, maxHeight.value, windowWidth, windowHeight,
+                leftInset + margins.horizontalDp, topInset + margins.verticalDp, round, titleHeight, artistHeight,
+                spacingScale = appearance.scale)
+            val geometry = reference ?: nowPlayingGeometry(maxWidth.value, maxHeight.value, windowWidth, windowHeight,
                 leftInset + margins.horizontalDp, topInset + margins.verticalDp, round, titleHeight, artistHeight,
                 spacingScale = appearance.scale)
             // Reuse the existing fixed central reading band for scrolling metadata/actions. Insets
@@ -325,54 +363,158 @@ fun WatchNowPlayingPage(
                 snapshotFlow { geometry == null || listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0 }
                     .distinctUntilChanged().collect { currentPriorityCallback(it) }
             }
-            LazyColumn(Modifier.fillMaxSize().watchRotaryInput(visible, "playback", onInputFocus) { event ->
+            // One focus scope includes the fixed volume controls and the scrolling page.
+            val pageWidth = maxWidth
+            val pageHeight = maxHeight
+            Box(Modifier.fillMaxSize().watchRotaryInput(visible, "playback", onInputFocus) { event ->
                 if (!listHasPriority && onRotaryPlayback(event)) true else scrollRotary(event)
-            }, state = listState,
-                contentPadding = PaddingValues(top = if (geometry == null) before else 0.dp, bottom = after),
-                verticalArrangement = Arrangement.spacedBy(gap), horizontalAlignment = AbsoluteAlignment.Left) {
-                item(key = "playback:hero") {
-                    if (geometry != null) {
-                        Box(Modifier.fillMaxWidth().height(maxHeight), contentAlignment = AbsoluteAlignment.TopLeft) {
-                            WatchCircleButton(menuLabel, WatchGlyph.MENU, modifier = Modifier.absoluteOffset(
-                                geometry.menuLeft.dp, geometry.menuTop.dp), onClick = onMenu)
-                            geometry.artwork?.let { cover ->
-                                Box(Modifier.absoluteOffset((geometry.centerX - cover.size / 2f).dp, cover.top.dp)
-                                    .width(cover.size.dp).height(cover.size.dp)) { artwork(cover.size.dp) }
+            }) {
+                LazyColumn(Modifier.fillMaxSize(), state = listState,
+                    contentPadding = PaddingValues(top = if (geometry == null) before else 0.dp, bottom = after),
+                    verticalArrangement = Arrangement.spacedBy(gap), horizontalAlignment = AbsoluteAlignment.Left) {
+                    item(key = "playback:hero") {
+                        if (geometry != null) {
+                            Box(Modifier.fillMaxWidth().height(pageHeight), contentAlignment = AbsoluteAlignment.TopLeft) {
+                                WatchPlaybackProgressTrace(progressFraction, round, geometry, physicalCircle,
+                                    windowWidth, windowHeight, leftInset + margins.horizontalDp, topInset + margins.verticalDp,
+                                    volumeMode = volumeMode, volumeFraction = volumeFraction)
+                                if (reference == null) WatchCircleButton(menuLabel, WatchGlyph.QUEUE,
+                                    modifier = Modifier.absoluteOffset(geometry.menuLeft.dp, geometry.menuTop.dp), onClick = onMenu)
+                                geometry.artwork?.let { cover ->
+                                    Box(Modifier.absoluteOffset((geometry.centerX - cover.size / 2f).dp, cover.top.dp)
+                                        .width(cover.size.dp).height(cover.size.dp)) { artwork(cover.size.dp) }
+                                }
+                                BasicText(displayTitle,
+                                    Modifier.absoluteOffset((geometry.centerX - geometry.title.width / 2f).dp, geometry.title.top.dp)
+                                        .width(geometry.title.width.dp).then(if (reference == null) Modifier.clip(captionShape)
+                                            .background(colors.surface) else Modifier),
+                                    style = titleStyle.copy(textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                geometry.artist?.let { slot ->
+                                    BasicText(displayedArtist.orEmpty(),
+                                        Modifier.absoluteOffset((geometry.centerX - slot.width / 2f).dp, slot.top.dp)
+                                            .width(slot.width.dp).then(if (reference == null) Modifier.clip(captionShape)
+                                                .background(colors.surface) else Modifier)
+                                            .then(if (statusActive) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
+                                        style = artistStyle.copy(textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (reference != null) Box(Modifier.fillMaxSize()) {
+                                    transport(geometry.centerSize.dp, true, geometry.referenceTransport)
+                                } else Box(Modifier.absoluteOffset((geometry.centerX - geometry.transportWidth / 2f).dp, geometry.transportTop.dp)
+                                    .width(geometry.transportWidth.dp)) { transport(geometry.centerSize.dp, true, null) }
                             }
-                            BasicText(displayTitle,
-                                Modifier.absoluteOffset((geometry.centerX - geometry.title.width / 2f).dp, geometry.title.top.dp)
-                                    .width(geometry.title.width.dp).clip(captionShape).background(colors.surface)
+                        } else {
+                            Column(Modifier.absoluteOffset(x = contentLeft.dp).width(contentWidth.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(gap)) {
+                                val topLabel = stringResource(R.string.watch_scroll_to_top)
+                                WatchScrollingHeader(null, menuLabel, WatchGlyph.QUEUE, onMenu,
+                                    clockDescription = { "$it, $topLabel" }, onScrollToTop = { if (isPresentedNow()) listState.requestScrollToItem(0) })
+                                WatchNavigationRow(volumeControlsLabel, WatchGlyph.VOLUME, onClick = onVolumeControls)
+                                transport(maxOf(48.dp, watchSpacing(56.dp)), false, null)
+                                BasicText(displayTitle, Modifier.fillMaxWidth().clip(captionShape).background(colors.surface)
                                     .padding(horizontal = captionHorizontal, vertical = captionVertical),
-                                style = titleStyle.copy(textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            geometry.artist?.let { slot ->
-                                BasicText(artist.orEmpty(),
-                                    Modifier.absoluteOffset((geometry.centerX - slot.width / 2f).dp, slot.top.dp)
-                                        .width(slot.width.dp).clip(captionShape).background(colors.surface)
-                                        .padding(horizontal = captionHorizontal, vertical = captionVertical),
-                                    style = artistStyle.copy(textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    style = titleStyle.copy(textAlign = TextAlign.Center))
+                                if (displayedArtist != null) BasicText(displayedArtist, Modifier.fillMaxWidth().clip(captionShape).background(colors.surface)
+                                    .padding(horizontal = captionHorizontal, vertical = captionVertical)
+                                    .then(if (statusActive) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
+                                    style = artistStyle.copy(textAlign = TextAlign.Center))
                             }
-                            Box(Modifier.absoluteOffset((geometry.centerX - geometry.transportWidth / 2f).dp, geometry.transportTop.dp)
-                                .width(geometry.transportWidth.dp)) { transport(geometry.centerSize.dp, true) }
-                        }
-                    } else {
-                        Column(Modifier.absoluteOffset(x = contentLeft.dp).width(contentWidth.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(gap)) {
-                            WatchCircleButton(menuLabel, WatchGlyph.MENU, onClick = onMenu)
-                            transport(maxOf(48.dp, watchSpacing(56.dp)), false)
-                            BasicText(displayTitle, Modifier.fillMaxWidth().clip(captionShape).background(colors.surface)
-                                .padding(horizontal = captionHorizontal, vertical = captionVertical),
-                                style = titleStyle.copy(textAlign = TextAlign.Center))
-                            if (artist != null) BasicText(artist, Modifier.fillMaxWidth().clip(captionShape).background(colors.surface)
-                                .padding(horizontal = captionHorizontal, vertical = captionVertical),
-                                style = artistStyle.copy(textAlign = TextAlign.Center))
                         }
                     }
+                    item(key = "playback:details-and-actions") {
+                        Column(Modifier.absoluteOffset(x = contentLeft.dp).width(contentWidth.dp)
+                            .clip(RoundedCornerShape(watchSpacing(12.dp))).background(colors.surface)
+                            .padding(horizontal = detailsHorizontal, vertical = detailsPadding),
+                            verticalArrangement = Arrangement.spacedBy(gap), content = content)
+                    }
                 }
-                item(key = "playback:details-and-actions") {
-                    Column(Modifier.absoluteOffset(x = contentLeft.dp).width(contentWidth.dp)
-                        .clip(RoundedCornerShape(watchSpacing(12.dp))).background(colors.surface)
-                        .padding(horizontal = detailsHorizontal, vertical = detailsPadding),
-                        verticalArrangement = Arrangement.spacedBy(gap), content = content)
+                if (reference != null) {
+                    val topLabel = stringResource(R.string.watch_scroll_to_top)
+                    WatchReferenceHeader(null, round, visible, menuLabel, leftGlyph = WatchGlyph.QUEUE,
+                        onLeft = onMenu, clockDescription = { "$it, $topLabel" },
+                        onScrollToTop = { if (isPresentedNow()) listState.requestScrollToItem(0) }, centeredClock = true)
+                    if (round && showVolumeButton) {
+                        val icon = if (volumeMode) watchVolumeAccent(colors.accent, colors.text, colors.background) else colors.text
+                        WatchCircleButton(volumeLabel, WatchGlyph.VOLUME,
+                            modifier = Modifier.absoluteOffset((pageWidth.value - reference.menuLeft - 48f).dp, reference.menuTop.dp),
+                            visualSize = 32.dp, visualOffset = androidx.compose.ui.unit.DpOffset(3.5.dp, 6.5.dp),
+                            iconColor = icon, onClick = onVolume)
+                    } else if (!round) {
+                        val railRoom = reference.referenceTransport?.next?.top?.let { it - reference.menuTop - 4f } ?: 48f
+                        volumeRail(Modifier.absoluteOffset((pageWidth.value - reference.menuLeft - 48f).dp, reference.menuTop.dp),
+                            minOf(125f, railRoom).coerceAtLeast(48f).dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Snapshot decoration only: the existing 48dp progress control owns every seek intent. */
+@Composable
+private fun WatchPlaybackProgressTrace(
+    value: Double?,
+    round: Boolean,
+    geometry: NowPlayingGeometry,
+    physicalCircle: BackgroundRoundClip?,
+    windowWidth: Float,
+    windowHeight: Float,
+    leftInset: Float,
+    topInset: Float,
+    volumeMode: Boolean = false,
+    volumeFraction: Double? = null,
+) {
+    val volumeShown = round && volumeMode
+    val fraction = (if (volumeShown) volumeFraction else value)?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: return
+    if (!round && geometry.artwork == null) return
+    val colors = LocalWatchThemeColors.current
+    var originInWindow by remember { mutableStateOf<Offset?>(null) }
+    Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }
+        .onGloballyPositioned { coordinates ->
+            val origin = coordinates.positionInWindow()
+            if (origin != originInWindow) originInWindow = origin
+        }) {
+        val stroke = (if (volumeShown) 3.5.dp else 2.dp).toPx()
+        val foreground = if (volumeShown) watchVolumeAccent(colors.accent, colors.text, colors.background) else colors.text
+        val outline = Stroke(stroke, cap = StrokeCap.Round)
+        if (round) {
+            // 真实圆心使用窗口坐标；IME与应用边距仅平移原点，不生成新的小圆。
+            val origin = originInWindow
+            val center = if (physicalCircle != null) {
+                if (origin == null) return@Canvas
+                Offset(physicalCircle.centerX - origin.x, physicalCircle.centerY - origin.y)
+            } else Offset((windowWidth / 2f - leftInset).dp.toPx(), (windowHeight / 2f - topInset).dp.toPx())
+            val radius = (physicalCircle?.radius ?: (minOf(windowWidth, windowHeight) / 2f).dp.toPx()) - 4.dp.toPx()
+            if (!radius.isFinite() || radius <= stroke || !center.x.isFinite() || !center.y.isFinite()) return@Canvas
+            val topLeft = Offset(center.x - radius, center.y - radius)
+            val bounds = Size(radius * 2f, radius * 2f)
+            drawArc(colors.background, -90f, 360f, false, topLeft, bounds, style = Stroke(stroke * 2f))
+            drawArc(colors.text.copy(alpha = 0.2f), -90f, 360f, false, topLeft, bounds, style = outline)
+            if (fraction > 0.0) drawArc(foreground, -90f, (360.0 * fraction).toFloat(), false,
+                topLeft, bounds, style = outline)
+        } else {
+            val cover = geometry.artwork ?: return@Canvas
+            val edge = 4.dp.toPx()
+            val centerX = geometry.centerX.dp.toPx()
+            val half = cover.size.dp.toPx() / 2f + edge
+            val left = centerX - half
+            val right = centerX + half
+            val top = cover.top.dp.toPx() - edge
+            val bottom = top + half * 2f
+            val corner = minOf(10.dp.toPx(), half)
+            val path = Path().apply {
+                moveTo(centerX, top); lineTo(right - corner, top)
+                quadraticTo(right, top, right, top + corner); lineTo(right, bottom - corner)
+                quadraticTo(right, bottom, right - corner, bottom); lineTo(left + corner, bottom)
+                quadraticTo(left, bottom, left, bottom - corner); lineTo(left, top + corner)
+                quadraticTo(left, top, left + corner, top); lineTo(centerX, top); close()
+            }
+            drawPath(path, colors.background, style = Stroke(stroke * 2f))
+            drawPath(path, colors.text.copy(alpha = 0.2f), style = outline)
+            if (fraction > 0.0) {
+                val measure = PathMeasure().apply { setPath(path, true) }
+                val filled = Path()
+                if (measure.getSegment(0f, measure.length * fraction.toFloat(), filled, true)) {
+                    drawPath(filled, colors.text, style = outline)
                 }
             }
         }

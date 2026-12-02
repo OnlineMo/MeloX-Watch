@@ -1,6 +1,7 @@
 package io.github.onlinemo.meloxwatch.ui.lyrics.options
 
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayIssue
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayEffects
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayPreferences
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayResetConfirmation
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayState
@@ -30,7 +31,7 @@ class LyricsDisplayEditorTest {
         assertTrue(editor.begin())
         assertTrue(editor.preview(original.copy(textSizeSp = 32f, legacyKeepScreenOn = true)))
         assertTrue(editor.previewDefaults())
-        assertEquals(LyricsDisplayPreferences(revision = 7L), editor.state.value.draft)
+        assertEquals(LyricsDisplayPreferences.referenceDefaults(revision = 7L), editor.state.value.draft)
         assertTrue(editor.cancel())
         assertNull(editor.state.value.draft)
         assertNull(editor.state.value.retry)
@@ -42,11 +43,12 @@ class LyricsDisplayEditorTest {
     @Test(timeout = 30_000)
     fun savingUsesTheOriginalRevisionAndNewOwnersReadOnlyConfirmedValues() = runBlocking {
         val store = Store(LyricsDisplayPreferences(revision = 4L))
+        val original = store.actual()
         val editor = LyricsDisplayEditor(store)
         assertTrue(editor.begin())
-        val requested = store.actual().copy(textSizeSp = 31f, showTranslation = false)
+        val requested = original.copy(textSizeSp = 31f, showTranslation = false)
         assertTrue(editor.preview(requested))
-        assertEquals(20f, store.actual().textSizeSp, 0f)
+        assertEquals(original, store.actual())
         editor.save()
         assertEquals(listOf(4L), store.expectedRevisions)
         assertEquals(requested.copy(revision = 5L), store.actual())
@@ -243,6 +245,29 @@ class LyricsDisplayEditorTest {
         assertNull(editor.state.value.draft)
         assertNull(editor.state.value.retry)
         assertEquals(other, store.actual())
+        assertEquals(1, store.saves)
+    }
+
+    @Test(timeout = 30_000)
+    fun aNewRevisionWithDifferentEffectsIsAConflictInsteadOfAFalseAcknowledgment() = runBlocking {
+        val store = Store(LyricsDisplayPreferences(revision = 8L))
+        val original = store.actual()
+        val editor = LyricsDisplayEditor(store)
+        assertTrue(editor.begin())
+        val proposal = original.copy(effects = LyricsDisplayEffects.REFERENCE)
+        assertTrue(editor.preview(proposal))
+        store.attempt = { _, _ -> LyricsDisplayWriteResult.Failed(original, LyricsDisplayIssue.IO) }
+        editor.save()
+        assertEquals(proposal, editor.state.value.retry)
+        val different = proposal.copy(revision = 9L, effects = proposal.effects.copy(advanceMs = 250))
+        store.state.value = LyricsDisplayState.Ready(different, true)
+        assertTrue(editor.reviewRetry())
+        assertEquals(LyricsDisplayNotice.CONFLICT, editor.state.value.notice)
+        assertNull(editor.state.value.draft)
+        assertNull(editor.state.value.retry)
+        assertEquals(different, store.actual())
+        editor.save()
+        assertEquals(listOf(8L), store.expectedRevisions)
         assertEquals(1, store.saves)
     }
 

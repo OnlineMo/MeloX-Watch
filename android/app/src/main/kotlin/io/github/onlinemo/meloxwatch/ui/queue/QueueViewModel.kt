@@ -123,6 +123,8 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<QueueViewerState> = mutableUiState.asStateFlow()
 
     private var visible = false
+    private var readRows = true
+    private var editorRetainedOnHidden = false
     private var reloadRequired = false
     private var observationIdentity: Any? = null
     private var requestIdentity: Any? = null
@@ -133,24 +135,31 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     private var target: PageTarget? = null
 
     @MainThread
-    fun onVisible() {
-        if (visible) return
+    fun onVisible(readRows: Boolean = true) {
+        if (visible && this.readRows == readRows) return
+        if (!readRows && editorRetainedOnHidden) cancelEdit()
         visible = true
+        this.readRows = readRows
+        editorRetainedOnHidden = false
         startObserving()
     }
 
+    /** A media replacement on the same visible route retains its draft and original CAS base. */
     @MainThread
-    fun onHidden() {
+    fun onHidden(preserveEditor: Boolean = false) {
         visible = false
         cancelReads()
-        mutableUiState.value = mutableUiState.value.copy(loading = false, editor = null)
+        mutableUiState.value = mutableUiState.value.let { state ->
+            editorRetainedOnHidden = preserveEditor && state.editor != null
+            state.copy(loading = false, editor = state.editor.takeIf { preserveEditor })
+        }
     }
 
     /** The host reports laid-out keys, with the exact published page token; prefetch grants no artwork work. */
     @MainThread
     fun setVisibleItemKeys(rowsIdentity: Any?, keys: List<Any>) {
         val state = mutableUiState.value
-        if (!visible || !state.canSelect || rowsIdentity == null || state.rowsIdentity !== rowsIdentity) return
+        if (!visible || !readRows || !state.canSelect || rowsIdentity == null || state.rowsIdentity !== rowsIdentity) return
         val rowKeys = state.entries.associate { "queue:entry:${it.queueEntryId}" to it.queueEntryId }
         val ids = keys.asSequence().take(QueueLimits.PAGE_SIZE).filterIsInstance<String>().mapNotNull { rowKeys[it] }
             .distinct().take(ArtworkLimits.VISIBLE_REFRESH_ITEMS).toSet()
@@ -197,6 +206,7 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 管理选择只保留一个实例草稿；迟到的菜单/行回调不能重新进入已退出的任务。 */
     fun beginEntryManagement() {
+        if (!readRows) return
         val state = mutableUiState.value
         val base = state.snapshot ?: return
         if (!visible || !state.canSelect || state.editorConflict || state.editor?.action != QueueEditAction.MENU) return
@@ -207,6 +217,7 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun beginEntryEdit(entry: QueueEntry) {
+        if (!readRows) return
         val state = mutableUiState.value
         val base = state.snapshot ?: return
         if (!visible || !state.canSelect || state.editorConflict ||
@@ -253,7 +264,16 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
         if (value.length <= 2 && value.all { it in '0'..'9' }) editDraft { it.copy(limitText = value) }
     }
 
-    fun cancelEdit() { mutableUiState.value = mutableUiState.value.copy(editor = null) }
+    fun cancelEdit() {
+        editorRetainedOnHidden = false
+        mutableUiState.value = mutableUiState.value.copy(editor = null)
+    }
+
+    /** Route/window producers may hide the retained draft before a replacement page is bound. */
+    @MainThread
+    fun discardRetiredEditor() {
+        if (editorRetainedOnHidden) cancelEdit()
+    }
 
     fun submitEdit(onSubmit: (QueueMutationRequest) -> Unit) {
         val state = mutableUiState.value
@@ -303,6 +323,14 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
                 queues.snapshots().collect { snapshot ->
                     if (ownsObservation(identity) && !reloadRequired) {
                         val state = mutableUiState.value
+                        if (!readRows) {
+                            // The music menu needs the real mode and revision, never hidden queue rows or artwork.
+                            mutableUiState.value = state.copy(snapshot = snapshot, entries = emptyList(),
+                                loading = false, showingPreviousData = false, hasLoaded = true,
+                                rowsIdentity = null, visibleEntryIds = emptySet(), artists = emptyMap(),
+                                artistPhase = QueueArtistPhase.IDLE)
+                            return@collect
+                        }
                         val pending = target
                         if (state.hasLoaded && !state.loading && !state.showingPreviousData && pending == null &&
                             sameRows(state.snapshot, snapshot)
@@ -328,7 +356,7 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadPage(snapshot: QueueSnapshot?, requestedStart: Long) {
-        if (!visible || reloadRequired) return
+        if (!visible || !readRows || reloadRequired) return
         val start = boundedStart(requestedStart, snapshot?.entryCount ?: 0L)
         val identity = Any()
         requestIdentity = identity

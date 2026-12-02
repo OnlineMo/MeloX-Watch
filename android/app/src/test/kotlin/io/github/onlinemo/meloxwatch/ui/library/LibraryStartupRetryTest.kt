@@ -345,7 +345,10 @@ class LibraryStartupRetryTest {
                 return LibraryViewModel(application, SavedStateHandle(), library) as T
             }
         }
-        return ViewModelProvider(store, factory)[LibraryViewModel::class.java].also { models += it }
+        return ViewModelProvider(store, factory)[LibraryViewModel::class.java].also {
+            it.showLocalHome()
+            models += it
+        }
     }
 
     private fun physicalGate(): CountDownLatch = CountDownLatch(1).also { physicalReleases += it }

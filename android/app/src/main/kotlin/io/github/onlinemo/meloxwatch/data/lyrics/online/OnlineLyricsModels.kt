@@ -2,6 +2,7 @@ package io.github.onlinemo.meloxwatch.data.lyrics.online
 
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsDocument
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsLimits
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsRomanization
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsSourceFence
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsTranslation
 import io.github.onlinemo.meloxwatch.model.QueueSeekBinding
@@ -71,6 +72,8 @@ sealed interface OnlineLyricsResult {
         val accountedBytes: Long,
         val fromCache: Boolean,
         val translationIssue: OnlineLyricsIssue? = null,
+        val romanization: LyricsRomanization? = null,
+        val romanizationIssue: OnlineLyricsIssue? = null,
     ) : OnlineLyricsResult {
         init { require(accountedBytes in 1L..LyricsLimits.ACCOUNTED_BYTES) }
     }

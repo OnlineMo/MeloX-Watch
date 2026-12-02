@@ -4,7 +4,10 @@ import io.github.onlinemo.meloxwatch.data.lyrics.LyricsParseException
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsParseIssue
 import io.github.onlinemo.meloxwatch.model.onlineOpaqueHash
 import java.io.IOException
+import java.io.DataOutputStream
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
@@ -24,13 +27,44 @@ class DiskOnlineLyricsCacheTest {
 
     @Test fun exactOriginalAndTranslationBytesSurviveANewCacheOwner() = runBlocking {
         val directory = temporary.newFolder()
-        val text = OnlineLyricsText("[offset:123]\n[00:01.230]原文".toByteArray(), "[00:01.230]translation".toByteArray())
+        val text = OnlineLyricsText("[offset:123]\n[00:01.230]原文".toByteArray(), "[00:01.230]translation".toByteArray(),
+            romanization = "[00:01.230]gen bun".toByteArray())
         assertTrue(DiskOnlineLyricsCache(directory).write(key("201"), text) { true })
         val restored = checkNotNull(DiskOnlineLyricsCache(directory).read(key("201")))
         assertArrayEquals(text.primary, restored.primary)
         assertArrayEquals(text.translation, restored.translation)
+        assertArrayEquals(text.romanization, restored.romanization)
         assertEquals(1, directory.listFiles().orEmpty().size)
         assertFalse(directory.listFiles().orEmpty().single().name.contains("netease:"))
+    }
+
+    @Test fun legacyVersionOneBytesKeepTheirOriginalKeyAndCanBeReplacedWithVersionTwo() = runBlocking {
+        val directory = temporary.newFolder()
+        val primary = "p".toByteArray()
+        val translation = "[00:01]translation".toByteArray()
+        val legacyHeader = ByteBuffer.allocate(16).putInt(0x4D4C5243).putInt(1)
+            .putInt(primary.size).putInt(-1).array()
+        val digest = MessageDigest.getInstance("SHA-256").apply {
+            update(legacyHeader); update(primary)
+        }.digest()
+        val file = directory.resolve(key("201").fileName)
+        DataOutputStream(file.outputStream()).use { output ->
+            output.write(legacyHeader); output.write(digest); output.write(primary)
+        }
+        val cache = DiskOnlineLyricsCache(directory)
+        val old = checkNotNull(cache.read(key("201")))
+        assertArrayEquals(primary, old.primary)
+        assertNull(old.translation)
+        assertNull(old.romanization)
+        assertEquals(49L, file.length())
+        val romanization = "[00:01]o ri ji na ru".toByteArray()
+        assertTrue(cache.write(key("201"), OnlineLyricsText(primary, translation, romanization = romanization)) { true })
+        assertEquals(2, ByteBuffer.wrap(file.readBytes(), 4, 4).int)
+        val current = checkNotNull(DiskOnlineLyricsCache(directory).read(key("201")))
+        assertArrayEquals(primary, current.primary)
+        assertArrayEquals(translation, current.translation)
+        assertArrayEquals(romanization, current.romanization)
+        assertEquals(52L + primary.size + translation.size + romanization.size, file.length())
     }
 
     @Test fun insertionEvictsOldOwnedEntriesWithinBothDiskBytesAndEntryCount() = runBlocking {
@@ -55,7 +89,8 @@ class DiskOnlineLyricsCacheTest {
         assertTrue(cache.write(key("201"), old) { true })
         var checks = 0
         try {
-            cache.write(key("201"), OnlineLyricsText("[00:01]replacement".toByteArray(), null)) { ++checks <= 3 }
+            cache.write(key("201"), OnlineLyricsText("[00:01]replacement".toByteArray(), null,
+                romanization = "[00:01]replacement pronunciation".toByteArray())) { ++checks <= 3 }
             error("Retired cache write succeeded")
         } catch (_: CancellationException) { }
         assertArrayEquals(old.primary, cache.read(key("201"))?.primary)
@@ -65,11 +100,14 @@ class DiskOnlineLyricsCacheTest {
     @Test fun checksumFailureIsReportedAndATightReadLimitRejectsBeforeAllocatingTextArrays() = runBlocking {
         val directory = temporary.newFolder()
         val cache = DiskOnlineLyricsCache(directory)
-        assertTrue(cache.write(key("201"), OnlineLyricsText(ByteArray(300) { 65 }, ByteArray(300) { 66 })) { true })
+        assertTrue(cache.write(key("201"), OnlineLyricsText(ByteArray(300) { 65 }, ByteArray(300) { 66 },
+            romanization = ByteArray(300) { 67 })) { true })
         try { cache.read(key("201"), maxTextBytes = 599L); error("Oversized cache allocation was admitted") }
         catch (error: LyricsParseException) { assertEquals(LyricsParseIssue.MEMORY_LIMIT, error.issue) }
+        try { cache.read(key("201"), maxTextBytes = 899L); error("Third text escaped the combined read limit") }
+        catch (error: LyricsParseException) { assertEquals(LyricsParseIssue.MEMORY_LIMIT, error.issue) }
         val originalFile = directory.resolve(key("201").fileName)
-        RandomAccessFile(originalFile, "rw").use { file -> file.seek(file.length() - 1L); file.writeByte(67) }
+        RandomAccessFile(originalFile, "rw").use { file -> file.seek(file.length() - 1L); file.writeByte(68) }
         try { cache.read(key("201")); error("Corrupt original was displayed") }
         catch (_: IOException) { }
         assertTrue(originalFile.exists())

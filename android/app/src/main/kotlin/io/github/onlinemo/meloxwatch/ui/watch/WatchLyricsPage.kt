@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.asPaddingValues
@@ -55,6 +56,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsClockMapping
@@ -71,9 +73,12 @@ import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsPlayPreview
 import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsScrollObservation
 import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsTextBlock
 import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsAnchorScrollOffset
+import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsCompletedPrefixEnd
 import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsDisplayFrame
+import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsLineDistance
 import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsPlayPreview
 import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsViewportGeometry
+import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsVisualMediaPosition
 import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsWordRange
 import io.github.onlinemo.meloxwatch.ui.lyrics.rememberLyricsPageState
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchAppearance
@@ -108,6 +113,7 @@ fun WatchLyricsPage(
     onRetry: (() -> Unit)? = null,
     /** Localized fixed status text from the source owner, never raw responses or credentials. */
     statusLabel: String? = null,
+    onMenu: (() -> Unit)? = null,
 ) {
     val ready = content as? LyricsPageContent.Ready
     val document = ready?.document
@@ -131,7 +137,9 @@ fun WatchLyricsPage(
     val bounded = remember(options) { options.bounded() }
     val synchronized = document?.kind == LyricsKind.SYNCHRONIZED
     val browsing = synchronized && !pageState.followsCurrent
-    val mediaInput = if (identity != null && synchronized) mediaPositionMs else -1L
+    val mediaInput = if (identity != null && synchronized) {
+        lyricsVisualMediaPosition(mediaPositionMs, bounded.effects.advanceMs)
+    } else -1L
     val frame = if (document == null) LyricsDisplayFrame(null, null) else {
         remember(document, identity, mediaInput, clockMapping) {
             lyricsDisplayFrame(document, mediaInput, clockMapping, visible = true, bound = identity != null)
@@ -141,6 +149,7 @@ fun WatchLyricsPage(
     val backLabel = stringResource(R.string.lyrics_back)
     val settingsLabel = stringResource(R.string.lyrics_settings)
     val currentLabel = stringResource(R.string.lyrics_current_line)
+    val modeLabel = if (synchronized) stringResource(if (browsing) R.string.lyrics_browsing else R.string.lyrics_following) else null
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -189,12 +198,18 @@ fun WatchLyricsPage(
             appearance.horizontalMarginDp.toFloat(), appearance.verticalMarginDp.toFloat())
         BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = margins.horizontalDp.dp,
             vertical = margins.verticalDp.dp), contentAlignment = AbsoluteAlignment.TopLeft) {
+            val referenceHeader = onMenu != null && supportsWatchReferenceHeader(maxWidth.value, maxHeight.value, round, density.fontScale,
+                windowWidth, windowHeight)
+            // The complete reference header supplies both menu entries; exceptional/fallback states keep recovery in the list.
+            val pureViewport = referenceHeader && ready != null && ready.document.kind != LyricsKind.EMPTY &&
+                statusLabel.isNullOrBlank() && onSettings != null
+            val actualToolbarControls = if (onMenu != null) 0 else toolbarControls
             val actualLeftInset = leftInset + margins.horizontalDp
             val actualTopInset = topInset + margins.verticalDp
             val geometry = remember(maxWidth, maxHeight, windowWidth, windowHeight, actualLeftInset, actualTopInset, round,
-                bounded, toolbarControls, appearance.scale) {
+                bounded, actualToolbarControls, appearance.scale, density.fontScale) {
                 lyricsViewportGeometry(maxWidth.value, maxHeight.value, windowWidth, windowHeight, actualLeftInset, actualTopInset,
-                    round, toolbarControls, bounded, spacingScale = appearance.scale)
+                    round, actualToolbarControls, bounded, spacingScale = appearance.scale, fontScale = density.fontScale)
             }
             val bodyTop = geometry?.bodyTopDp ?: 0f
             val bodyHeight = geometry?.bodyHeightDp ?: maxHeight.value
@@ -205,13 +220,14 @@ fun WatchLyricsPage(
             val anchorPx = with(density) { before.dp.toPx() }
             val lineModifier = Modifier.absoluteOffset(x = lineLeft.dp).width(lineWidth.dp)
             val contextHorizontal = minOf(contextGap, ((lineWidth - minOf(48f, lineWidth)) / 2f).dp)
-            val contextModifier = lineModifier.clip(contextShape).background(colors.surface)
+            val contextModifier = lineModifier.clip(contextShape)
+                .then(if (onMenu == null || content is LyricsPageContent.Failed) Modifier.background(colors.surface) else Modifier)
                 .padding(horizontal = contextHorizontal, vertical = contextGap)
 
             // 每次行/布局改变最多两次静态定位；字边界不触发滚动，没有持续布局观察或排队动画。
             LaunchedEffect(pageState, visible, pageState.followsCurrent, frame.anchorIndex, geometry, bounded, fonts,
                 density, appearance.scale,
-                ready?.translation?.translationDocumentId) {
+                ready?.translation?.translationDocumentId, ready?.romanization?.romanizationDocumentId) {
                 val anchor = frame.anchorIndex ?: return@LaunchedEffect
                 if (!visible || !pageState.followsCurrent || identity == null || !synchronized) return@LaunchedEffect
                 val itemIndex = anchor + 1
@@ -240,6 +256,7 @@ fun WatchLyricsPage(
                             }
                         }
                         .semantics {
+                            if (modeLabel != null) stateDescription = modeLabel
                             if (visible && browsing) customActions = listOf(CustomAccessibilityAction(returnLabel) {
                                 pageState.returnToCurrent()
                                 true
@@ -252,10 +269,18 @@ fun WatchLyricsPage(
                     horizontalAlignment = AbsoluteAlignment.Left,
                 ) {
                     item(key = "lyrics:context") {
-                        Column(contextModifier, verticalArrangement = Arrangement.spacedBy(contextGap)) {
+                        // Keep item zero: the source owner and timed-line anchor both use the following index offset.
+                        if (pureViewport) Spacer(Modifier.height(0.dp)) else Column(contextModifier, verticalArrangement = Arrangement.spacedBy(contextGap)) {
+                            if (onMenu != null && !referenceHeader) {
+                                val topLabel = stringResource(R.string.watch_scroll_to_top)
+                                WatchScrollingHeader(null, stringResource(R.string.watch_open_menu), WatchGlyph.QUEUE,
+                                    onMenu, clockDescription = { "$it, $topLabel" }, onScrollToTop = {
+                                        pageState.beginBrowsing(); pageState.listState.requestScrollToItem(0)
+                                    })
+                            }
                             LyricsContext(content, visible, browsing, canSeek && onPreviewPlayFromLine != null,
                                 onChooseLyrics, onSettings, onRetry, statusLabel)
-                            if (onBack != null) WatchActionRow(backLabel, enabled = visible, onClick = onBack)
+                            if (onBack != null && onMenu == null) WatchActionRow(backLabel, enabled = visible, onClick = onBack)
                             if (browsing) WatchActionRow(returnLabel, enabled = visible, primary = true,
                                 onClick = pageState::returnToCurrent)
                         }
@@ -275,6 +300,10 @@ fun WatchLyricsPage(
                                 document.timeline.word(index, position)
                             } else null
                             val translation = ready.translation?.line(index, document.documentId, bounded.showTranslation)
+                            val romanization = ready.romanization?.line(index, document.documentId, bounded.effects.showRomanization)
+                            val completedPrefix = if (active && bounded.emphasizeWords && line.wordTimings.isNotEmpty()) {
+                                lyricsCompletedPrefixEnd(line, position.lyricTimeMs, word)
+                            } else null
                             val preview = if (visible && onPreviewPlayFromLine != null) {
                                 lyricsPlayPreview(identity, document, index, mediaDurationMs, clockMapping, canSeek)
                             } else null
@@ -293,17 +322,22 @@ fun WatchLyricsPage(
                                 }
                             }
                             LyricsTextBlock(line.text, translation?.text, active, lyricsWordRange(line, word), bounded,
-                                fonts, currentLabel, action, onPreview, visible, lineModifier)
+                                fonts, currentLabel, action, onPreview, visible, lineModifier,
+                                transparent = onMenu != null, showActionLabel = onMenu == null,
+                                romanization = romanization?.text, wordProgress = word?.progress,
+                                wordDurationMs = word?.let { it.timing.endsAtMs?.minus(it.timing.startsAtMs) },
+                                lineDistance = lyricsLineDistance(index, frame.anchorIndex), browsing = browsing,
+                                completedPrefixEnd = completedPrefix)
                         } else if (document.kind == LyricsKind.PLAIN_TEXT) items(
                             count = document.sourceLines.size,
                             key = { index -> "lyrics:plain:${document.sourceLines[index].sourceLineNumber}" },
                         ) { index ->
                             LyricsTextBlock(document.sourceLines[index].text, null, false, null, bounded, fonts,
-                                currentLabel, null, null, visible, lineModifier)
+                                currentLabel, null, null, visible, lineModifier, transparent = onMenu != null)
                         }
                         item(key = "lyrics:notes") {
-                            Column(contextModifier, verticalArrangement = Arrangement.spacedBy(contextGap)) {
-                                LyricsDocumentNotes(ready, bounded)
+                            if (pureViewport) Spacer(Modifier.height(0.dp)) else Column(contextModifier, verticalArrangement = Arrangement.spacedBy(contextGap)) {
+                                WatchLyricsDocumentNotes(ready, bounded)
                                 if (browsing) WatchActionRow(returnLabel, enabled = visible, primary = true,
                                     onClick = pageState::returnToCurrent)
                             }
@@ -314,7 +348,7 @@ fun WatchLyricsPage(
 
             val primary = geometry?.primaryToolbar
             val secondary = geometry?.secondaryToolbar
-            if (primary != null) {
+            if (primary != null && onMenu == null) {
                 val primaryModifier = Modifier.absoluteOffset(primary.leftDp.dp, primary.topDp.dp)
                 if (secondary != null && onBack != null) {
                     WatchCircleButton(backLabel, WatchGlyph.BACK, enabled = visible, modifier = primaryModifier, onClick = onBack)
@@ -326,11 +360,30 @@ fun WatchLyricsPage(
                     WatchCircleButton(settingsLabel, WatchGlyph.MENU, enabled = visible, modifier = primaryModifier, onClick = onSettings)
                 }
             }
-            if (secondary != null) {
+            if (secondary != null && onMenu == null) {
                 val secondaryModifier = Modifier.absoluteOffset(secondary.leftDp.dp, secondary.topDp.dp)
                 if (browsing) LyricsReturnButton(returnLabel, visible, secondaryModifier, pageState::returnToCurrent)
                 else if (onSettings != null) WatchCircleButton(settingsLabel, WatchGlyph.MENU, enabled = visible,
                     modifier = secondaryModifier, onClick = onSettings)
+            }
+            if (referenceHeader) {
+                val topLabel = stringResource(R.string.watch_scroll_to_top)
+                WatchReferenceHeader(null, round, visible, stringResource(R.string.watch_open_menu), WatchGlyph.QUEUE,
+                    onMenu, clockDescription = { "$it, $topLabel" }, onScrollToTop = {
+                        pageState.beginBrowsing(); pageState.listState.requestScrollToItem(0)
+                    }, rightLabel = if (onSettings != null) settingsLabel else if (browsing) returnLabel else null,
+                    rightGlyph = if (onSettings != null) WatchGlyph.MENU else WatchGlyph.LYRICS,
+                    onRight = onSettings ?: (pageState::returnToCurrent).takeIf { browsing })
+                if (browsing && onSettings != null) {
+                    // The 48dp target stays inside the complete round/square header viewport and leaves the menu available.
+                    LyricsReturnButton(returnLabel, visible,
+                        Modifier.absoluteOffset(x = ((maxWidth.value - 48f) / 2f).dp, y = (maxHeight.value - 56f).dp)) {
+                        val latest = currentContent as? LyricsPageContent.Ready
+                        if (currentVisible && currentIdentity == identity && latest?.document?.documentId == documentId) {
+                            pageState.returnToCurrent()
+                        }
+                    }
+                }
             }
         }
     }
@@ -382,7 +435,7 @@ private fun LyricsContext(
 }
 
 @Composable
-private fun LyricsDocumentNotes(content: LyricsPageContent.Ready, options: LyricsDisplayOptions) {
+internal fun WatchLyricsDocumentNotes(content: LyricsPageContent.Ready, options: LyricsDisplayOptions) {
     val document = content.document
     if (document.diagnostics.hasWarnings) WatchText(stringResource(R.string.lyrics_ignored_markers), Modifier.fillMaxWidth())
     if (document.kind == LyricsKind.SYNCHRONIZED && options.showTranslation) {

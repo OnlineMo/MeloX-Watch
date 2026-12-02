@@ -18,12 +18,16 @@ import io.github.onlinemo.meloxwatch.data.lyrics.store.ForwardingDisplayDataStor
 import io.github.onlinemo.meloxwatch.data.lyrics.store.HeldDisplayMutationDataStore
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayAlignment
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayCodec
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayEffects
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayFileFixture
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayIssue
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayLimits
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayPreferences
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayResetConfirmation
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayStore
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayWriteResult
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsFocusCoordinateMode
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsWordAnimationQuality
 import io.github.onlinemo.meloxwatch.ui.ProbeLyricsDisplayViewModel
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -78,7 +82,12 @@ internal class LyricsDisplayDraftRestoreTest : LyricsDisplayFileFixture() {
         assertTrue(first.editor.begin())
         val proposal = original.copy(textSizeSp = 31.75f, blockSpacingDp = 23.5f,
             alignment = LyricsDisplayAlignment.START, anchorFraction = 0.73f,
-            horizontalMarginDp = 23.75f, showTranslation = false, emphasizeWords = true)
+            horizontalMarginDp = 23.75f, showTranslation = false, emphasizeWords = true,
+            effects = LyricsDisplayEffects.REFERENCE.copy(romanizationScale = 0.85f, romanizationOpacity = 1f,
+                wordAnimationQuality = LyricsWordAnimationQuality.POWER_SAVING, glowIntensity = 1.5f,
+                baseBlurIntensity = 1.5f, distanceBlurIntensity = 1.5f, nonFocusedDim = 0.25f,
+                advanceMs = -500, currentLineScale = 1.15f, longToneThresholdMs = 1500, longToneExpansion = 0.15f),
+            focusCoordinateMode = LyricsFocusCoordinateMode.WINDOW, windowFocusFraction = 0.5f)
         assertTrue(first.editor.preview(proposal))
         val restoredState = checkpoint(firstHost)
         firstSession.close()
@@ -119,7 +128,7 @@ internal class LyricsDisplayDraftRestoreTest : LyricsDisplayFileFixture() {
         val first = model(firstHost, calls)
         assertTrue(first.editor.begin())
         assertTrue(first.editor.previewDefaults())
-        val defaults = LyricsDisplayPreferences(revision = original.revision)
+        val defaults = LyricsDisplayPreferences.referenceDefaults(revision = original.revision)
         val secondHost = host(checkpoint(firstHost))
         val second = model(secondHost, calls)
         assertEquals(defaults, second.editor.state.value.retry)
@@ -348,14 +357,14 @@ internal class LyricsDisplayDraftRestoreTest : LyricsDisplayFileFixture() {
         assertTrue(encoder.begin())
         assertTrue(encoder.preview(original.copy(textSizeSp = 28f)))
         val fields = checkNotNull(validHandle.get<List<*>>(LyricsDisplaySavedDrafts.KEY_PROPOSAL))
-        assertEquals(10, fields.size)
+        assertEquals(26, fields.size)
         assertTrue(fields.all { it is Int || it is Long || it is Float || it is Boolean })
         val faults = ArrayList<Any?>().apply {
             add(null)
             add("not a proposal")
             add(fields.dropLast(1))
             add(fields + 1)
-            for ((index, value) in listOf(0 to 2, 1 to -1L, 2 to 28, 2 to Float.NaN,
+            for ((index, value) in listOf(0 to 3, 1 to -1L, 2 to 28, 2 to Float.NaN,
                 2 to 33f, 3 to Float.POSITIVE_INFINITY, 3 to 3f, 4 to 2,
                 5 to 0.24f, 6 to 25f, 7 to "false", 8 to 1, 9 to null)) {
                 add(fields.toMutableList().apply { this[index] = value })
@@ -391,7 +400,7 @@ internal class LyricsDisplayDraftRestoreTest : LyricsDisplayFileFixture() {
         val restored = checkpoint(firstHost)
         firstSession.close()
         writeDisplayFixture(file, LyricsDisplayCodec.encode(proposal).toMutablePreferences().apply {
-            this[intPreferencesKey("schema_version")] = 2
+            this[intPreferencesKey("schema_version")] = LyricsDisplayLimits.SCHEMA_VERSION + 1
         })
         val before = file.readBytes()
         val session = openDisplay(file)
@@ -408,6 +417,70 @@ internal class LyricsDisplayDraftRestoreTest : LyricsDisplayFileFixture() {
         assertEquals(0, calls.resets)
         assertEquals(0, calls.readRetries)
         assertArrayEquals(before, file.readBytes())
+    }
+
+    @Test(timeout = 30_000L)
+    fun aLegacyProposalNeedsExplicitReviewAndABadNewKeyCannotResurrectIt() = runBlocking {
+        val file = preferencesFile()
+        val original = LyricsDisplayPreferences(revision = 11L, legacyKeepScreenOn = true)
+        writeDisplayFixture(file, LyricsDisplayCodec.encode(original))
+        val session = openDisplay(file)
+        session.ready()
+        val calls = Calls(session.store)
+        val proposal = original.copy(textSizeSp = 29f, showTranslation = false, emphasizeWords = true)
+        val legacy = arrayListOf<Any>(1, proposal.revision, proposal.textSizeSp, proposal.blockSpacingDp,
+            1, proposal.anchorFraction, proposal.horizontalMarginDp, proposal.showTranslation,
+            proposal.emphasizeWords, proposal.legacyKeepScreenOn)
+        val handle = SavedStateHandle(mapOf(LyricsDisplaySavedDrafts.LEGACY_KEY_PROPOSAL to legacy,
+            "other_owner" to 17L))
+        val editor = LyricsDisplayEditor(calls, handle)
+        val before = file.readBytes()
+        assertEquals(proposal, editor.state.value.retry)
+        assertNull(editor.state.value.draft)
+        assertFalse(editor.state.value.working)
+        editor.save()
+        assertTrue(calls.revisions.isEmpty())
+        assertTrue(handle.contains(LyricsDisplaySavedDrafts.LEGACY_KEY_PROPOSAL))
+        assertFalse(handle.contains(LyricsDisplaySavedDrafts.KEY_PROPOSAL))
+        assertTrue(editor.reviewRetry())
+        assertEquals(proposal, editor.state.value.draft)
+        assertFalse(handle.contains(LyricsDisplaySavedDrafts.LEGACY_KEY_PROPOSAL))
+        val current = checkNotNull(handle.get<List<*>>(LyricsDisplaySavedDrafts.KEY_PROPOSAL))
+        assertEquals(26, current.size)
+        assertArrayEquals(before, file.readBytes())
+        assertTrue(editor.cancel())
+        assertFalse(handle.contains(LyricsDisplaySavedDrafts.KEY_PROPOSAL))
+        assertFalse(handle.contains(LyricsDisplaySavedDrafts.LEGACY_KEY_PROPOSAL))
+        assertNull(LyricsDisplayEditor(calls, handle).state.value.retry)
+
+        val faults = ArrayList<Any?>().apply {
+            add(null)
+            add("not a proposal")
+            add(current.dropLast(1))
+            for ((index, value) in listOf(0 to 3, 10 to 2, 11 to Float.NaN, 12 to "true",
+                13 to 0.44f, 14 to Float.POSITIVE_INFINITY, 15 to 3, 16 to null, 17 to 1.51f,
+                18 to -0.01f, 19 to 1.51f, 20 to 1.01f, 21 to 1, 22 to 801,
+                23 to 0.99f, 24 to 299, 25 to 0.16f)) {
+                add(current.toMutableList().apply { this[index] = value })
+            }
+        }
+        for (fault in faults) {
+            val damaged = SavedStateHandle(mapOf(LyricsDisplaySavedDrafts.KEY_PROPOSAL to fault,
+                LyricsDisplaySavedDrafts.LEGACY_KEY_PROPOSAL to legacy, "other_owner" to 17L))
+            val rejected = LyricsDisplayEditor(calls, damaged)
+            assertEquals(LyricsDisplayIssue.INVALID_FIELDS, rejected.state.value.issue)
+            assertEquals(LyricsDisplayNotice.READ_REQUIRED, rejected.state.value.notice)
+            assertNull(rejected.state.value.draft)
+            assertNull(rejected.state.value.retry)
+            assertFalse(damaged.contains(LyricsDisplaySavedDrafts.KEY_PROPOSAL))
+            assertFalse(damaged.contains(LyricsDisplaySavedDrafts.LEGACY_KEY_PROPOSAL))
+            assertEquals(17L, damaged.get<Long>("other_owner"))
+            rejected.save()
+            assertArrayEquals(before, file.readBytes())
+        }
+        assertTrue(calls.revisions.isEmpty())
+        assertEquals(0, calls.resets)
+        assertEquals(0, calls.readRetries)
     }
 
     private fun host(state: Bundle? = null): ActivityController<LyricsDisplayDraftRestoreActivity> =

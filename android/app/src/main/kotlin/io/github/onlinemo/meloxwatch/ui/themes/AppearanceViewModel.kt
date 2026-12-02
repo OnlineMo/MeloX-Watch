@@ -821,10 +821,15 @@ class AppearanceViewModel(
     private fun persistDraft() {
         val current = mutableState.value
         val revision = current.appearanceBaseRevision
-        savedState[KEY_APPEARANCE] = if (current.editorVisible && preserveAppearanceDraft && revision != null) arrayListOf(
-            revision.toString(), current.draftAppearance.scalePercent.toString(), current.draftAppearance.horizontalMarginDp.toString(),
-            current.draftAppearance.verticalMarginDp.toString(), current.draftAppearance.compactPlaybackTitle.toString(),
-            current.draftAppearance.lyricsKeepBright.toString(), current.draftAppearance.language.name) else null
+        savedState[KEY_APPEARANCE] = if (current.editorVisible && preserveAppearanceDraft && revision != null) {
+            val options = current.draftAppearance
+            val legacy = arrayListOf(revision.toString(), options.scalePercent.toString(), options.horizontalMarginDp.toString(),
+                options.verticalMarginDp.toString(), options.compactPlaybackTitle.toString(), options.lyricsKeepBright.toString(), options.language.name)
+            if (options.hasLegacyPlaybackDisplay) legacy else arrayListOf(if (options.showVolumeButton) "2" else "3").apply {
+                addAll(legacy); add(options.shrinkPaused.toString()); add(options.showArtist.toString())
+                if (!options.showVolumeButton) add(options.showVolumeButton.toString())
+            }
+        } else null
         val backgroundRevision = current.backgroundBaseRevision
         val options = current.draftBackground
         val unconfirmedImage = current.imagePreview?.image == options.customImage && current.imagePreview != null
@@ -832,43 +837,58 @@ class AppearanceViewModel(
             current.background.settings == null && it == restoredBackgroundDraft?.takeIf { restored ->
                 !restored.needsImageSelection
             }?.options?.customImage) }
-        savedState[KEY_BACKGROUND] = if (current.editorVisible && preserveBackgroundDraft && backgroundRevision != null) arrayListOf(
+        savedState[KEY_BACKGROUND] = if (current.editorVisible && preserveBackgroundDraft && backgroundRevision != null) {
+            val legacy = arrayListOf(
             backgroundRevision.toString(), options.mode.name, options.blurLevel.toString(), options.darkMaskPercent.toString(),
             options.crop.zoom.toString(), options.crop.horizontal.toString(), options.crop.vertical.toString(),
             (current.needsImageSelection || unconfirmedImage ||
                 options.mode == ThemeBackgroundMode.CUSTOM_IMAGE && savedImage == null).toString(),
             savedImage?.id.orEmpty(), savedImage?.sha256.orEmpty(), savedImage?.byteCount?.toString().orEmpty(),
             savedImage?.mediaType.orEmpty(), savedImage?.width?.toString().orEmpty(), savedImage?.height?.toString().orEmpty(),
-            savedImage?.orientation?.toString().orEmpty()) else null
+            savedImage?.orientation?.toString().orEmpty())
+            if (options.saturationPercent == 100) legacy else arrayListOf("2").apply {
+                addAll(legacy); add(options.saturationPercent.toString())
+            }
+        } else null
         savedState[KEY_THEME_SELECTION] = current.editorVisible && (current.needsThemeSelection || current.themePreview != null)
         // Jobs, picker tickets and confirmation intent are deliberately not serialized.
     }
 
     private fun restoredAppearance(): Pair<Long, AppearanceOptions>? {
         return try {
-            val values = restoredValues(KEY_APPEARANCE, 7) ?: return null
+            val stored = restoredValues(KEY_APPEARANCE, 7, 10, 11) ?: return null
+            val extended = stored.size != 7
+            val version = if (stored.size == 11) "3" else "2"
+            if (extended && stored[0] != version) return null
+            val values = if (extended) stored.subList(1, 8) else stored
             val revision = values[0].toLong().takeIf { it >= 0L } ?: return null
             revision to AppearanceOptions(values[1].toInt(), values[2].toInt(), values[3].toInt(),
-                values[4].toBooleanStrict(), values[5].toBooleanStrict(), AppLanguage.valueOf(values[6]))
+                values[4].toBooleanStrict(), values[5].toBooleanStrict(), AppLanguage.valueOf(values[6]),
+                if (extended) stored[8].toBooleanStrict() else false, if (extended) stored[9].toBooleanStrict() else true,
+                if (stored.size == 11) stored[10].toBooleanStrict() else true)
         } catch (_: IllegalArgumentException) { null }
     }
 
     private fun restoredBackground(): RestoredBackground? {
         return try {
-            val values = restoredValues(KEY_BACKGROUND, 15) ?: return null
+            val stored = restoredValues(KEY_BACKGROUND, 15, 17) ?: return null
+            val extended = stored.size == 17
+            if (extended && stored[0] != "2") return null
+            val values = if (extended) stored.subList(1, 16) else stored
+            val saturation = if (extended) stored[16].toInt() else 100
             val revision = values[0].toLong().takeIf { it >= 0L } ?: return null
             val image = if (values.subList(8, 15).all(String::isEmpty)) null else BackgroundImageRef(
                 values[8], values[9], values[10].toLong(), values[11], values[12].toInt(), values[13].toInt(), values[14].toInt())
             val options = PlaybackBackgroundOptions(ThemeBackgroundMode.valueOf(values[1]), values[2].toInt(),
-                values[3].toInt(), BackgroundCrop(values[4].toFloat(), values[5].toFloat(), values[6].toFloat()), image)
+                values[3].toInt(), BackgroundCrop(values[4].toFloat(), values[5].toFloat(), values[6].toFloat()), image, saturation)
             RestoredBackground(revision, options, values[7].toBooleanStrict() ||
                 options.mode == ThemeBackgroundMode.CUSTOM_IMAGE && image == null)
         } catch (_: IllegalArgumentException) { null }
     }
 
-    private fun restoredValues(key: String, size: Int): List<String>? {
+    private fun restoredValues(key: String, vararg sizes: Int): List<String>? {
         val stored = savedState.get<Any>(key) as? List<*> ?: return null
-        if (stored.size != size || stored.any { it !is String || it.length > 64 }) return null
+        if (stored.size !in sizes || stored.any { it !is String || it.length > 64 }) return null
         return stored.map { it as String }
     }
 

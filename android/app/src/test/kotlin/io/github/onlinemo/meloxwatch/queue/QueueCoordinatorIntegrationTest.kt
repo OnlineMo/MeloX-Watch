@@ -49,6 +49,8 @@ import io.github.onlinemo.meloxwatch.model.QueueEntry
 import io.github.onlinemo.meloxwatch.model.QueueMode
 import io.github.onlinemo.meloxwatch.model.QueueMutation
 import io.github.onlinemo.meloxwatch.model.QueueMutationRequest
+import io.github.onlinemo.meloxwatch.model.QueueNavigationReceipt
+import io.github.onlinemo.meloxwatch.model.QueueNavigationRequest
 import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
 import io.github.onlinemo.meloxwatch.model.QueueSeekRequest
 import io.github.onlinemo.meloxwatch.model.QueueSnapshot
@@ -58,6 +60,7 @@ import io.github.onlinemo.meloxwatch.model.UserPreferencesDraft
 import io.github.onlinemo.meloxwatch.playback.LibraryQueueAction
 import io.github.onlinemo.meloxwatch.playback.LibraryQueueCommand
 import io.github.onlinemo.meloxwatch.playback.LibraryQueueProducer
+import io.github.onlinemo.meloxwatch.playback.libraryReplacementStart
 import io.github.onlinemo.meloxwatch.playback.PlaybackBackendOperations
 import io.github.onlinemo.meloxwatch.playback.QueuePlaybackCoordinator
 import io.github.onlinemo.meloxwatch.playback.QueuePlaybackException
@@ -162,6 +165,80 @@ class QueueCoordinatorIntegrationTest {
             }
         }
         for (player in backends) assertEquals("No released Player API may be read", 0, player.lateCalls)
+    }
+
+    @Test
+    fun radioPoolPublishesEveryPageWithItsRandomStartAndReplaysWithoutReopeningTheView() = onMain {
+        seed()
+        val library = libraryWithTracks(205)
+        val visible = library.openView()
+        val before = store.snapshot()!!
+        val command = LibraryQueueCommand(visible.viewId, "radio-full-pool", before.generationId, before.queueRevision,
+            null, visible.revision, visible.totalCount, null, before.currentEntryId,
+            QueueMode(true, QueueRepeatMode.LIST), LibraryQueueAction.REPLACE_SHUFFLE_POOL)
+        // seed的预检保留在原追踪中；单次Radio预算只比较本次冻结队列的新增读取。
+        val readsBefore = reads.size
+        val first = commitLibraryQueue(library, command)
+        assertEquals(205L, first.snapshot.entryCount)
+        assertEquals(libraryReplacementStart(command), first.snapshot.currentOriginalOrder)
+        assertEquals(QueueMode(true, QueueRepeatMode.LIST), first.snapshot.mode)
+        val complete = ArrayList<QueueEntry>()
+        var start = 0L
+        while (start < first.snapshot.entryCount) {
+            val page = store.page(first.snapshot.generationId, start)
+            assertTrue(page.size in 1..100)
+            complete.addAll(page)
+            start += page.size
+        }
+        assertEquals((0L until 205L).toSet(), complete.map { it.originalOrder }.toSet())
+        assertEquals((0L until 205L).toList(), complete.map { it.playbackOrder })
+        assertEquals(205, complete.map { it.queueEntryId }.toSet().size)
+        assertTrue("Radio预检读取超过三项窗口", reads.size - readsBefore <= 3)
+        library.closeView(visible.viewId)
+        val counts = library.counts()
+        val prepared = operations.prepares
+        val previousReads = reads.toList()
+        val replay = commitLibraryQueue(library, command)
+        assertTrue(replay.wasReplay)
+        assertEquals(first.appliedGenerationId, replay.appliedGenerationId)
+        assertEquals(counts, library.counts())
+        assertEquals(prepared, operations.prepares)
+        assertEquals(previousReads, reads)
+        assertEquals(complete, store.page(first.snapshot.generationId, 0L) +
+            store.page(first.snapshot.generationId, 100L) + store.page(first.snapshot.generationId, 200L))
+    }
+
+    @Test
+    fun cancellingRadioDuringPreflightPreservesTheOriginalQueueOrderModeAndBackend() = onMain {
+        seed()
+        coordinator.mutate(edit("prior-shuffle", store.snapshot()!!, QueueMutation.SetMode(QueueMode(true, QueueRepeatMode.SINGLE, 2))))
+        coordinator.sessionPlayer.play()
+        val before = store.snapshot()!!
+        val original = store.page(before.generationId, 0L)
+        val library = libraryWithTracks()
+        val visible = library.openView()
+        val command = LibraryQueueCommand(visible.viewId, "radio-cancel-preflight", before.generationId, before.queueRevision,
+            null, visible.revision, visible.totalCount, null, before.currentEntryId,
+            QueueMode(true, QueueRepeatMode.LIST), LibraryQueueAction.REPLACE_SHUFFLE_POOL)
+        val entered = CompletableDeferred<Unit>()
+        val gate = testGate()
+        resolveHook = { entry -> entered.complete(Unit); gate.await(); entry }
+        val pending = asyncCommand { commitLibraryQueue(library, command) }
+        entered.await()
+        coordinator.sessionPlayer.pause()
+        pending.join()
+        assertTrue(pending.isCancelled)
+        val after = store.snapshot()!!
+        assertEquals(before.generationId, after.generationId)
+        assertEquals(before.queueRevision, after.queueRevision)
+        assertEquals(before.currentEntryId, after.currentEntryId)
+        assertEquals(before.entryCount, after.entryCount)
+        assertEquals(original, store.page(before.generationId, 0L))
+        assertEquals(before.mode, after.mode)
+        assertEquals(before.currentEntryId, backend.currentMediaItem?.mediaId)
+        assertFalse(backend.playWhenReady)
+        library.closeView(visible.viewId)
+        assertTrue(database.libraryDao().views().isEmpty())
     }
 
     @Test
@@ -741,6 +818,60 @@ class QueueCoordinatorIntegrationTest {
     }
 
     @Test
+    fun completedNavigationReadNeedsNeitherDurationNorSeekAndDoesNotConsumeAPreview() = onMain {
+        seed()
+        val request = io.github.onlinemo.meloxwatch.model.QueueNavigationRequest("navigation-completion-read", coordinator.navigationBinding()!!, 1)
+        val after = coordinator.navigate(request).after
+        val preview = coordinator.seekBinding()!!
+        val seekOwner = coordinator.seekState.value
+        val saved = store.snapshot()!!
+        val originalReads = reads.toList()
+        val prepares = operations.prepares
+        val seeks = backend.seekCalls
+        assertEquals(after, coordinator.completedNavigationBinding(after))
+        assertEquals(seekOwner, coordinator.seekState.value)
+        assertEquals(preview.previewId, coordinator.seekState.value.previewId)
+        backend.fake.durationMs = C.TIME_UNSET
+        backend.seekCommandAvailable = false
+        backend.fake.refresh()
+        assertEquals(after, coordinator.completedNavigationBinding(after))
+        assertNull(coordinator.completedNavigationBinding(after.copy(playbackCycle = after.playbackCycle + 1L)))
+        assertEquals(saved, store.snapshot())
+        assertEquals(originalReads, reads)
+        assertEquals(prepares, operations.prepares)
+        assertEquals(seeks, backend.seekCalls)
+        backend.fake.durationMs = 10_000L
+        backend.seekCommandAvailable = true
+        backend.fake.refresh()
+        backend.seekTo(0, 0L)
+        assertEquals(after, coordinator.navigationBinding())
+        assertNotEquals(after.queueEntryId, backend.currentMediaItem?.mediaId)
+        assertNull(coordinator.completedNavigationBinding(after))
+    }
+
+    @Test
+    fun aPostAckBackendFaultRejectsCompletionReadWithoutRevokingTheRecoveryBinding() = onMain {
+        seed()
+        val request = io.github.onlinemo.meloxwatch.model.QueueNavigationRequest("navigation-post-ack-fault", coordinator.navigationBinding()!!, 1)
+        val after = coordinator.navigate(request).after
+        val owner = coordinator.navigationSessionState()
+        assertEquals(after, coordinator.completedNavigationBinding(after))
+        backend.fake.fail(PlaybackException("Controlled post-ACK output failure", null,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED))
+        assertEquals(QueuePlaybackIssue.OUTPUT_ERROR, coordinator.state.value.failure?.issue)
+        assertEquals(owner, coordinator.navigationSessionState())
+        assertEquals(after, coordinator.navigationBinding())
+        assertEquals(after.queueEntryId, backend.currentMediaItem?.mediaId)
+        assertNull(coordinator.completedNavigationBinding(after))
+        val durable = store.snapshot()!!
+        assertEquals(after.generationId, durable.generationId)
+        assertEquals(after.queueRevision, durable.queueRevision)
+        assertEquals(after.queueEntryId, durable.currentEntryId)
+        assertEquals(after.playbackOrder, durable.currentPlaybackOrder)
+        assertEquals(after.entryCount, durable.entryCount)
+    }
+
+    @Test
     fun unknownDurationUnavailableSeekAndRealBackendErrorsPublishNoOwner() = onMain {
         seed()
         val owner = coordinator.seekState.value.ownerId
@@ -1228,6 +1359,271 @@ class QueueCoordinatorIntegrationTest {
         assertFalse(backend.playWhenReady)
     }
 
+    @Test
+    fun navigationReceiptWaitsForPrepareSeekAndTheDurableSelection() = onMain {
+        seedWithCompletedCycle()
+        val before = store.snapshot()!!
+        val binding = coordinator.navigationBinding()!!
+        val request = QueueNavigationRequest("navigation-acknowledged", binding, 1)
+        val originalRounds = rounds.toList()
+        val prepareGate = testGate()
+        operations.prepareGate = prepareGate
+        operations.prepareEntered = CompletableDeferred()
+        val seekGate = testGate()
+        operations.seekGate = seekGate
+        operations.seekEntered = CompletableDeferred()
+        var delivered: QueueNavigationReceipt? = null
+        val command = asyncCommand { coordinator.navigate(request).also { delivered = it } }
+
+        operations.prepareEntered.await()
+        val selected = store.snapshot()!!
+        assertEquals("entry-2", selected.currentEntryId)
+        assertEquals(QueueCheckpoint("entry-2", 0L, 0), selected.checkpoint)
+        assertTrue(selected.checkpointRevision > before.checkpointRevision)
+        assertFalse(command.isCompleted)
+        assertNull(delivered)
+        assertTrue(coordinator.state.value.preparing)
+        assertFalse(backend.playWhenReady)
+        prepareGate.complete(Unit)
+        operations.seekEntered.await()
+        assertEquals(Player.STATE_BUFFERING, backend.playbackState)
+        assertFalse(command.isCompleted)
+        assertNull(delivered)
+        seekGate.complete(Unit)
+
+        val receipt = command.await()
+        val saved = store.snapshot()!!
+        assertSame(receipt, delivered)
+        assertEquals(request, receipt.request)
+        assertTrue(receipt.changed)
+        assertEquals(binding.copy(queueEntryId = "entry-2", playbackOrder = 2L,
+            playbackCycle = binding.playbackCycle + 1L), receipt.after)
+        assertEquals(receipt.after, coordinator.navigationBinding())
+        assertEquals(before.generationId, saved.generationId)
+        assertEquals(before.queueRevision, saved.queueRevision)
+        assertEquals(before.entryCount, saved.entryCount)
+        assertEquals(selected.checkpoint, saved.checkpoint)
+        assertEquals("entry-2", backend.currentMediaItem?.mediaId)
+        assertEquals(0L, backend.currentPosition)
+        assertEquals(Player.STATE_READY, backend.playbackState)
+        assertEquals(originalRounds + "entry-2", rounds)
+        assertFalse(coordinator.state.value.preparing)
+        assertFalse(backend.playWhenReady)
+        assertNull(coordinator.state.value.failure)
+    }
+
+    @Test
+    fun navigationBoundaryAndSingleItemRepeatReturnUnchangedWithoutBackendOrQueueWork() = onMain {
+        seed(count = 2, current = 1L)
+        val before = store.snapshot()!!
+        val binding = coordinator.navigationBinding()!!
+        val request = QueueNavigationRequest("navigation-boundary", binding, 1)
+        val pauses = backend.pauseCalls
+        val seeks = backend.seekCalls
+        val prepares = operations.prepares
+        val originalRounds = rounds.toList()
+        val originalReads = reads.toList()
+        val intents = userIntentChanges
+        val receipt = coordinator.navigate(request)
+        assertEquals(QueueNavigationReceipt(request, binding, false), receipt)
+        assertEquals(before, store.snapshot())
+        assertEquals(binding, coordinator.navigationBinding())
+        assertEquals(pauses, backend.pauseCalls)
+        assertEquals(seeks, backend.seekCalls)
+        assertEquals(prepares, operations.prepares)
+        assertEquals(originalRounds, rounds)
+        assertEquals(originalReads, reads)
+        assertEquals(intents, userIntentChanges)
+        assertEquals(1234L, backend.currentPosition)
+
+        coordinator.mutate(edit("navigation-one-item", store.snapshot()!!, QueueMutation.Remove("entry-0")))
+        coordinator.mutate(edit("navigation-one-item-repeat", store.snapshot()!!,
+            QueueMutation.SetMode(QueueMode(false, QueueRepeatMode.LIST))))
+        val single = store.snapshot()!!
+        assertEquals(1L, single.entryCount)
+        val singleBinding = coordinator.navigationBinding()!!
+        val singlePauses = backend.pauseCalls
+        val singleSeeks = backend.seekCalls
+        val singlePrepares = operations.prepares
+        val singleRounds = rounds.toList()
+        val singleReads = reads.toList()
+        val singleIntents = userIntentChanges
+        for (direction in listOf(-1, 1)) {
+            val singleRequest = QueueNavigationRequest("navigation-single-$direction", singleBinding, direction)
+            assertEquals(QueueNavigationReceipt(singleRequest, singleBinding, false), coordinator.navigate(singleRequest))
+        }
+        assertEquals(single, store.snapshot())
+        assertEquals(singleBinding, coordinator.navigationBinding())
+        assertEquals(singlePauses, backend.pauseCalls)
+        assertEquals(singleSeeks, backend.seekCalls)
+        assertEquals(singlePrepares, operations.prepares)
+        assertEquals(singleRounds, rounds)
+        assertEquals(singleReads, reads)
+        assertEquals(singleIntents, userIntentChanges)
+        assertEquals(1234L, backend.currentPosition)
+    }
+
+    @Test
+    fun navigationRejectsStaleQueueBackendAndDurableSelectionWithoutASuccessReceipt() = onMain {
+        seed()
+        val queueBinding = coordinator.navigationBinding()!!
+        coordinator.mutate(edit("navigation-new-generation", store.snapshot()!!, QueueMutation.Move("entry-0", 4L)))
+        val current = store.snapshot()!!
+        val originalReads = reads.toList()
+        val prepares = operations.prepares
+        val seeks = backend.seekCalls
+        val pauses = backend.pauseCalls
+        val originalRounds = rounds.toList()
+        val intents = userIntentChanges
+        expectFailure(QueuePlaybackIssue.CONFLICT) {
+            coordinator.navigate(QueueNavigationRequest("navigation-stale-queue", queueBinding, 1))
+        }
+        assertEquals(current, store.snapshot())
+        assertEquals(originalReads, reads)
+        assertEquals(prepares, operations.prepares)
+        assertEquals(seeks, backend.seekCalls)
+        assertEquals(pauses, backend.pauseCalls)
+        assertEquals(originalRounds, rounds)
+        assertEquals(intents, userIntentChanges)
+
+        val backendBinding = coordinator.navigationBinding()!!
+        val session = coordinator.sessionPlayer
+        val old = backend
+        val checkpoint = coordinator.freezeForBackendSwitch()
+        coordinator.unbindBackendForSwitch(checkpoint)
+        old.release()
+        val replacement = createBackend()
+        backend = replacement.first
+        operations = replacement.second
+        coordinator.restoreAfterBackendSwitch(backend, operations, checkpoint)
+        val restored = store.snapshot()!!
+        val restoredBinding = coordinator.navigationBinding()!!
+        assertSame(session, coordinator.sessionPlayer)
+        assertEquals(backendBinding.sessionId, restoredBinding.sessionId)
+        assertNotEquals(backendBinding.backendGeneration, restoredBinding.backendGeneration)
+        val restoredReads = reads.toList()
+        val restoredPrepares = operations.prepares
+        val restoredSeeks = backend.seekCalls
+        val restoredPauses = backend.pauseCalls
+        val restoredRounds = rounds.toList()
+        val restoredIntents = userIntentChanges
+        expectFailure(QueuePlaybackIssue.CONFLICT) {
+            coordinator.navigate(QueueNavigationRequest("navigation-stale-backend", backendBinding, 1))
+        }
+        assertEquals(restored, store.snapshot())
+        assertEquals(restoredBinding, coordinator.navigationBinding())
+        assertEquals(restoredReads, reads)
+        assertEquals(restoredPrepares, operations.prepares)
+        assertEquals(restoredSeeks, backend.seekCalls)
+        assertEquals(restoredPauses, backend.pauseCalls)
+        assertEquals(restoredRounds, rounds)
+        assertEquals(restoredIntents, userIntentChanges)
+        assertEquals(0, old.lateCalls)
+        assertFalse(backend.playWhenReady)
+
+        val seekGate = testGate()
+        operations.seekGate = seekGate
+        operations.seekEntered = CompletableDeferred()
+        var delivered: QueueNavigationReceipt? = null
+        val command = asyncCommand {
+            coordinator.navigate(QueueNavigationRequest("navigation-stale-durable", restoredBinding, 1))
+                .also { delivered = it }
+        }
+        operations.seekEntered.await()
+        val selected = store.snapshot()!!
+        assertNotEquals("entry-4", selected.currentEntryId)
+        assertFalse(command.isCompleted)
+        val external = store.saveCheckpoint(selected.generationId, selected.checkpointRevision,
+            QueueCheckpoint("entry-4", 8765L, 0))
+        seekGate.complete(Unit)
+        expectFailure(QueuePlaybackIssue.CONFLICT) { command.await() }
+        assertNull(delivered)
+        assertEquals(external, store.snapshot())
+        assertNotEquals(external.currentEntryId, backend.currentMediaItem?.mediaId)
+        assertFalse(backend.playWhenReady)
+    }
+
+    @Test
+    fun navigationPrepareFailureKeepsTheDurableSelectionWithoutASuccessReceipt() = onMain {
+        seed()
+        val before = store.snapshot()!!
+        val request = QueueNavigationRequest("navigation-prepare-failure", coordinator.navigationBinding()!!, 1)
+        operations.prepareFailure = PlaybackException("Controlled navigation prepare failure", null,
+            PlaybackException.ERROR_CODE_DECODING_FAILED)
+        var delivered: QueueNavigationReceipt? = null
+        expectFailure(QueuePlaybackIssue.SOURCE_DAMAGED) { delivered = coordinator.navigate(request) }
+        val saved = store.snapshot()!!
+        assertNull(delivered)
+        assertEquals(before.generationId, saved.generationId)
+        assertEquals(before.queueRevision, saved.queueRevision)
+        assertEquals(before.entryCount, saved.entryCount)
+        assertEquals(QueueCheckpoint("entry-2", 0L, 0), saved.checkpoint)
+        assertTrue(saved.checkpointRevision > before.checkpointRevision)
+        assertEquals(QueuePlaybackIssue.SOURCE_DAMAGED, coordinator.state.value.failure?.issue)
+        assertFalse(coordinator.state.value.preparing)
+        assertFalse(backend.playWhenReady)
+        assertEquals(0, backend.mediaItemCount)
+    }
+
+    @Test
+    fun navigationOutputFailureAfterSeekAcknowledgementCannotDeliverASuccessReceipt() = onMain {
+        seed()
+        val request = QueueNavigationRequest("navigation-output-failure", coordinator.navigationBinding()!!, 1)
+        val seekGate = testGate()
+        operations.seekGate = seekGate
+        operations.seekEntered = CompletableDeferred()
+        var delivered: QueueNavigationReceipt? = null
+        val command = asyncCommand { coordinator.navigate(request).also { delivered = it } }
+        operations.seekEntered.await()
+        assertEquals(QueueCheckpoint("entry-2", 0L, 0), store.snapshot()!!.checkpoint)
+        assertFalse(command.isCompleted)
+        backend.fake.fail(PlaybackException("Controlled navigation output failure", null,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED))
+        seekGate.complete(Unit)
+        expectFailure(QueuePlaybackIssue.OUTPUT_ERROR) { command.await() }
+        assertNull(delivered)
+        assertEquals(QueueCheckpoint("entry-2", 0L, 0), store.snapshot()!!.checkpoint)
+        assertEquals(QueuePlaybackIssue.OUTPUT_ERROR, coordinator.state.value.failure?.issue)
+        assertFalse(coordinator.state.value.preparing)
+        assertFalse(backend.playWhenReady)
+        assertEquals(0, backend.mediaItemCount)
+    }
+
+    @Test
+    fun cancellingNavigationAfterSelectionCommitDoesNotRollbackOrDeliverALateReceipt() = onMain {
+        seed()
+        coordinator.sessionPlayer.play()
+        val before = store.snapshot()!!
+        val request = QueueNavigationRequest("navigation-cancelled", coordinator.navigationBinding()!!, 1)
+        val prepareGate = testGate()
+        operations.prepareGate = prepareGate
+        operations.prepareEntered = CompletableDeferred()
+        var delivered: QueueNavigationReceipt? = null
+        val command = asyncCommand { coordinator.navigate(request).also { delivered = it } }
+        operations.prepareEntered.await()
+        val committed = store.snapshot()!!
+        assertEquals(QueueCheckpoint("entry-2", 0L, 0), committed.checkpoint)
+        assertTrue(committed.checkpointRevision > before.checkpointRevision)
+        assertFalse(command.isCompleted)
+        assertNull(delivered)
+        coordinator.sessionPlayer.pause()
+        command.join()
+        prepareGate.complete(Unit)
+        awaitIdleCommand()
+        val saved = store.snapshot()!!
+        assertTrue(command.isCancelled)
+        assertNull(delivered)
+        assertEquals(before.generationId, saved.generationId)
+        assertEquals(before.queueRevision, saved.queueRevision)
+        assertEquals(before.entryCount, saved.entryCount)
+        assertEquals(committed.checkpoint, saved.checkpoint)
+        assertTrue(saved.checkpointRevision >= committed.checkpointRevision)
+        assertEquals("entry-2", backend.currentMediaItem?.mediaId)
+        assertEquals(0L, backend.currentPosition)
+        assertFalse(coordinator.state.value.preparing)
+        assertFalse(backend.playWhenReady)
+    }
+
     private suspend fun seed(count: Int = 5, current: Long = 1L) {
         coordinator.initialize()
         val view = FrozenQueueView("initial", 1L, count.toLong())
@@ -1275,7 +1671,7 @@ class QueueCoordinatorIntegrationTest {
         coordinator.flush()
     }
 
-    private suspend fun libraryWithTracks(): CountingLibrary {
+    private suspend fun libraryWithTracks(count: Int = 4): CountingLibrary {
         val library = RoomLocalLibraryRepository(database, { 1000L }, { 1_790_000_000_000L })
         library.initialize()
         val source = library.registerSource(LocalSourceSpec("producer", LocalSourceKind.TREE,
@@ -1285,10 +1681,11 @@ class QueueCoordinatorIntegrationTest {
         val token = library.beginScan(source.spec.sourceId, source.authEpoch, library.rules().revision, ScanMode.FULL)
         val root = ObservedCandidate(source.spec.sourceId, "root", source.spec.uri, null, "Root",
             "vnd.android.document/directory", LocalNodeKind.DIRECTORY)
-        val audio = List(4) { ordinal -> ObservedCandidate(source.spec.sourceId, "audio-$ordinal",
+        val audio = List(count) { ordinal -> ObservedCandidate(source.spec.sourceId, "audio-$ordinal",
             "content://producer-fixture/document/audio-$ordinal", "root", "Visible $ordinal.mp3", "audio/mpeg",
             LocalNodeKind.AUDIO, sizeBytes = 128L, providerContentToken = "native:audio-$ordinal:1") }
-        library.commitSeen(token, listOf(root) + audio)
+        library.commitSeen(token, listOf(root))
+        audio.chunked(100).forEach { library.commitSeen(token, it) }
         while (true) {
             val directory = library.nextDirectory(token) ?: break
             library.completeDirectory(token, directory.objectId, true)

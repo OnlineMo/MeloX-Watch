@@ -177,4 +177,11 @@
     <string name="dsp_name_invalid">名称需为 1 至 64 个字符，不能包含控制字符。</string>
     <string name="dsp_name_conflict">预设名称已存在，请使用其它名称。</string>
     <string name="dsp_preset_limit">32 个自定义预设已满，移除一个后可继续添加。</string>
+    <string name="watch_listen_now">现在收听</string>
+    <string name="watch_discovery_for_you">为你打造</string>
+    <string name="watch_discovery_favorites">你的喜爱</string>
+    <string name="watch_discovery_recent">最近播放</string>
+    <string name="watch_search_online">在线歌曲</string>
+    <string name="watch_search_local">本机歌曲</string>
+    <string name="watch_search_placeholder">艺人、歌曲、专辑</string>
 </resources>

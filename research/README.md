@@ -4,10 +4,10 @@
 
 | 本地目录 | 上游地址 | 固定提交 | 提交时间 |
 | --- | --- | --- | --- |
-| `MeloX-Android/` | `https://github.com/lladlam/MeloX-Android` | `83632b17e1ee857bc428134528e0fd86c5fd4d01` | 2026-11-09 22:10:40 +08:00 |
+| `MeloX-Android/` | `https://github.com/MeloX-Third/MeloX-Android` | `83632b17e1ee857bc428134528e0fd86c5fd4d01` | 2026-11-09 22:10:40 +08:00 |
 | `MeloX/` | `https://github.com/youshen2/MeloX` | `09713edb847a0f0a3515a34f779cc630d4fe5985` | 2026-10-30 21:32:16 +08:00 |
 
-均为 `main` 分支在本次抓取时的提交。源码存在不等于接口当前可用；README 的能力描述不等于在 Watch X2 上通过测试。
+表中提交保留初始抓取基线，当前按 `.ci/upstream-lock.json` 固定并保持干净 detached 快照。2026-12-02，Android 来源地址更新为 `MeloX-Third/MeloX-Android`；新地址保留上述提交，其 Git tree 与冻结快照一致，地址迁移不升级现用源码版本。源码存在不等于接口当前可用；README 的能力描述不等于在 Watch X2 上通过测试。
 
 复查入口为 [研究来源与决策记录](../docs/08-研究来源与决策记录.md)。未来开发时应在独立工程中记录逐文件的复用来源、提交与修改说明，不在这里直接开始产品开发，也不复用上游签名材料。
 

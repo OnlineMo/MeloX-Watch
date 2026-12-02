@@ -10,11 +10,16 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -111,12 +116,15 @@ class RoomPlaylistExchangeCancellationTest : RoomPlaylistExchangeFixture() {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test fun theCleanupProviderReadAlsoHasADeadlineAndCanBeRetriedAfterItsPhysicalWorkerReturns() = runBlocking {
         withTimeout(15_000L) {
             exchange = exchangeController(cleanupTimeoutMs = 100L)
             val original = createOrdinary()
             val view = playlists.openView(original.playlistId)
             val document = output("blocking-cleanup-export")
+            val cleanupClock = TestCoroutineScheduler()
+            val cleanupDispatcher = UnconfinedTestDispatcher(cleanupClock)
             val entered = CompletableDeferred<Unit>()
             val release = CountDownLatch(1)
             provider.beforeOpen = {
@@ -126,12 +134,23 @@ class RoomPlaylistExchangeCancellationTest : RoomPlaylistExchangeFixture() {
                 }
             }
             val caller = async(Dispatchers.Default) {
-                runCatching { exchange.export("blocking-cleanup-export", view, document,
-                    PlaylistTransferFormat.JSON, PlaylistTransferEncoding.UTF8) }
+                withContext(cleanupDispatcher) {
+                    runCatching { exchange.export("blocking-cleanup-export", view, document,
+                        PlaylistTransferFormat.JSON, PlaylistTransferEncoding.UTF8) }
+                }
             }
             try {
                 entered.await()
-                val failure = withTimeout(2_000L) { caller.await() }.exceptionOrNull() as PlaylistException
+                // The IO gate may report entry before the cleanup installs its 100ms timer.
+                // Drive that timer while the unchanged real deadline bounds the whole wait.
+                val failure = withTimeout(2_000L) {
+                    while (!caller.isCompleted) {
+                        cleanupClock.advanceTimeBy(100L)
+                        cleanupClock.runCurrent()
+                        yield()
+                    }
+                    caller.await()
+                }.exceptionOrNull() as PlaylistException
                 assertEquals(PlaylistIssue.SOURCE_UNAVAILABLE, failure.issue)
                 assertTrue(documentFile.length() > 0L)
                 assertEquals(1, privateFileCount())
@@ -141,7 +160,10 @@ class RoomPlaylistExchangeCancellationTest : RoomPlaylistExchangeFixture() {
             } finally { release.countDown() }
             withTimeout(2_000L) { providerIo.awaitIdle() }
             provider.beforeOpen = null
-            exchange.closePreview("retry-blocking-cleanup")
+            // Normal cleanup checks actual bytes and leases; it does not measure host scheduling in 100ms.
+            withTimeout(2_000L) {
+                withContext(cleanupDispatcher) { exchange.closePreview("retry-blocking-cleanup") }
+            }
             assertEquals(0L, documentFile.length())
             assertEquals(6, provider.openModes.size)
             assertNull(database.playlistExchangeDao().exportReceipt("blocking-cleanup-export"))

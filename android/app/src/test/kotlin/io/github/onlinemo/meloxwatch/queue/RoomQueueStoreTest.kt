@@ -687,10 +687,11 @@ class RoomQueueStoreTest {
     fun aFutureSchemaIsRejectedWithoutDestructiveFallback() = runBlocking {
         val request = request("schema", 3L)
         store.replace(request, source(request.view))
+        val futureVersion = database.withTestWriterSql { scalarLong("PRAGMA user_version").toInt() + 1 }
         database.close()
         withContext(Dispatchers.IO) {
             SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { independent ->
-                independent.version = 10
+                independent.version = futureVersion
             }
         }
         database = open(file)
@@ -698,7 +699,7 @@ class RoomQueueStoreTest {
         expectIssue(QueueStoreIssue.RECOVERY_REQUIRED) { store.initialize() }
         withContext(Dispatchers.IO) {
             SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { independent ->
-                assertEquals(10, independent.version)
+                assertEquals(futureVersion, independent.version)
                 independent.rawQuery("SELECT COUNT(*) FROM queue_entries", null).use { cursor ->
                     assertTrue(cursor.moveToFirst())
                     assertEquals(3L, cursor.getLong(0))
@@ -831,7 +832,7 @@ class RoomQueueStoreTest {
                     assertTrue(cursor.moveToFirst())
                     assertEquals("ok", cursor.getString(0))
                 }
-                assertEquals(9, independent.version)
+                assertEquals(11, independent.version)
                 independent.rawQuery("SELECT COUNT(*) FROM queue_entries", null).use { cursor ->
                     assertTrue(cursor.moveToFirst())
                     assertEquals(expectedEntries, cursor.getLong(0))

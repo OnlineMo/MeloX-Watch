@@ -3,6 +3,10 @@ package io.github.onlinemo.meloxwatch.ui.watch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -29,8 +33,10 @@ fun WatchLyricsDisplaySettings(
     onReviewRetry: () -> Unit,
     onRetryRead: () -> Unit,
     onCancel: () -> Unit,
+    onFonts: () -> Unit,
     preview: @Composable (LyricsDisplayPreferences) -> Unit,
     modifier: Modifier = Modifier,
+    hostOwnsHeader: Boolean = false,
 ) {
     if (!visible) return
     val saved = when (settings) {
@@ -39,8 +45,9 @@ fun WatchLyricsDisplaySettings(
         LyricsDisplayState.Loading -> null
     }
     val shown = state.draft ?: saved
+    var showPreview by rememberSaveable { mutableStateOf(false) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        WatchSettingTitle(stringResource(R.string.lyrics_display_title))
+        if (!hostOwnsHeader) WatchSettingTitle(stringResource(R.string.lyrics_display_title))
         if (state.working) WatchText(stringResource(R.string.lyrics_settings_working))
         state.notice?.let { notice ->
             WatchText(stringResource(when (notice) {
@@ -53,10 +60,13 @@ fun WatchLyricsDisplaySettings(
         val issue = state.issue ?: (settings as? LyricsDisplayState.Unavailable)?.issue
         if (issue != null) WatchText(stringResource(displayIssueMessage(issue)), error = true)
         if (shown != null) {
-            WatchText(stringResource(
+            WatchLyricsEffectsSettings(shown,
+                enabled = !state.working && state.retry == null && settings is LyricsDisplayState.Ready,
+                onPreview = onPreview, onCommit = onSave)
+            WatchActionRow(stringResource(
                 if (state.draft == null) R.string.lyrics_saved_preview else R.string.lyrics_unsaved_preview,
-            ))
-            preview(shown)
+            ), enabled = !state.working) { showPreview = !showPreview }
+            if (showPreview) preview(shown)
         }
         val draft = state.draft
         if (draft == null) {
@@ -129,21 +139,20 @@ fun WatchLyricsDisplaySettings(
                     onPreview(draft.copy(horizontalMarginDp = (draft.horizontalMarginDp + 2f)
                         .coerceAtMost(LyricsDisplayLimits.MAX_MARGIN_DP)))
                 })
-            WatchSwitchRow(stringResource(R.string.lyrics_show_translation), draft.showTranslation, enabled,
-                onChange = { onPreview(draft.copy(showTranslation = it)) })
-            WatchSwitchRow(stringResource(R.string.lyrics_emphasize_words), draft.emphasizeWords, enabled,
-                onChange = { onPreview(draft.copy(emphasizeWords = it)) })
             WatchText(stringResource(R.string.lyrics_real_word_timing))
             WatchActionRow(stringResource(R.string.lyrics_settings_defaults_preview), enabled, onClick = onDefaults)
             WatchActionRow(stringResource(R.string.lyrics_settings_save), enabled, primary = true, onClick = onSave)
         }
+        WatchNavigationRow(stringResource(R.string.lyrics_fonts_title), WatchGlyph.LYRICS,
+            enabled = !state.working, onClick = onFonts)
         val exitLabel = if (draft == null && state.retry == null) {
             R.string.lyrics_back
         } else {
             R.string.lyrics_settings_cancel
         }
-        WatchActionRow(stringResource(exitLabel),
-            enabled = !state.working, onClick = onCancel)
+        if (!hostOwnsHeader || draft != null || state.retry != null) {
+            WatchActionRow(stringResource(exitLabel), enabled = !state.working, onClick = onCancel)
+        }
     }
 }
 

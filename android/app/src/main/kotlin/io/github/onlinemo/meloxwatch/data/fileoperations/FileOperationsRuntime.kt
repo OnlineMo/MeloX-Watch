@@ -1,6 +1,8 @@
 package io.github.onlinemo.meloxwatch.data.fileoperations
 
 import android.content.Context
+import android.os.CancellationSignal
+import android.os.SystemClock
 import io.github.onlinemo.meloxwatch.data.cue.CueScanStore
 import io.github.onlinemo.meloxwatch.data.library.LibraryException
 import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
@@ -8,6 +10,7 @@ import io.github.onlinemo.meloxwatch.data.library.LibraryMutationStore
 import io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor
 import io.github.onlinemo.meloxwatch.data.library.RoomLocalLibraryRepository
 import io.github.onlinemo.meloxwatch.data.local.LocalProviderIo
+import io.github.onlinemo.meloxwatch.data.local.SourceReadException
 import io.github.onlinemo.meloxwatch.data.queue.RoomQueueStore
 import io.github.onlinemo.meloxwatch.data.storage.FileStoragePhysical
 import io.github.onlinemo.meloxwatch.data.storage.StorageCategory
@@ -20,18 +23,25 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.attribute.BasicFileAttributes
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 
 sealed interface FileOperationsState {
     data object Loading : FileOperationsState
@@ -54,12 +64,16 @@ class FileOperationsRuntime(
     private data class Components(val journal: FileOperationJournal, val guard: FileOperationMutationGuard,
         val library: RoomFileOperationLibrary, val repository: FileOperationsRepository, val selections: FileSelectionDraftOwner)
     private val opening = Mutex()
+    private val openingAdmission = Any()
+    private var activeOpening: CompletableDeferred<Result<Components>>? = null
     @Volatile private var components: Components? = null
     private val mutableState = MutableStateFlow<FileOperationsState>(FileOperationsState.Loading)
     val state = mutableState.asStateFlow()
     private val mutableProgress = MutableStateFlow<FileOperationProgress?>(null)
     val progress = mutableProgress.asStateFlow()
     private var progressObserver: Job? = null
+    val systemDeletion = FileSystemDeletionOwner()
+    private var systemDeletionCoordination: Job? = null
     @Volatile private var closed = false
     val mutations: LibraryMutationStore = FileOperationGuardedMutationStore(library) { initialized().guard }
     val cueMutations: CueScanStore get() = mutations as CueScanStore
@@ -78,7 +92,18 @@ class FileOperationsRuntime(
     suspend fun confirm(confirmation: FileOperationConfirmation) = initialized().repository.confirm(confirmation)
     suspend fun retry(confirmation: FileOperationConfirmation) = initialized().repository.retry(confirmation)
     suspend fun sourceDeletionPreview(operationId: String) = initialized().repository.sourceDeletionPreview(operationId)
-    suspend fun recover(operationId: String) = initialized().repository.recover(operationId)
+    suspend fun recover(operationId: String): FileOperationProgress {
+        val ready = initialized()
+        val repository = ready.repository
+        val receipt = (systemDeletion.pendingReceipt() ?: systemDeletion.pendingObservation())?.takeIf { it.operationId == operationId }
+        if (receipt != null) {
+            coordinateSystemDeletionReceipt(receipt).join()
+            (mutableState.value as? FileOperationsState.Unavailable)?.let { throw FileOperationException(it.issue) }
+            if (receipt.state in setOf(FileSystemDeletionState.CALLER_LOST, FileSystemDeletionState.LAUNCHED,
+                    FileSystemDeletionState.REMOVAL_OBSERVED)) return repository.readProgress(operationId)
+        }
+        return repository.recover(operationId).also { synchronizeSystemDeletion(ready.journal) }
+    }
     suspend fun recoveryBinding(operationId: String, unitKey: String, action: FileRecoveryAction) = initialized().repository.recoveryBinding(operationId, unitKey, action)
     suspend fun restoreOriginal(confirmation: FileRecoveryConfirmation) = initialized().repository.restoreOriginal(confirmation)
     suspend fun discardStaging(confirmation: FileRecoveryConfirmation) = initialized().repository.discardStaging(confirmation)
@@ -89,6 +114,57 @@ class FileOperationsRuntime(
     suspend fun items(operationId: String, afterOrdinal: Long? = null, limit: Int = FileOperationLimits.PAGE_SIZE) = initialized().repository.items(operationId, afterOrdinal, limit)
     suspend fun pending(afterOperationId: String? = null, limit: Int = FileOperationLimits.PAGE_SIZE) = initialized().repository.pending(afterOperationId, limit)
     suspend fun ignoredTracks(afterTrackId: String? = null, limit: Int = FileOperationLimits.PAGE_SIZE) = initialized().library.ignoredTracks(afterTrackId, limit)
+    fun systemDeletionReturned(savedTicket: String?, resultCode: Int): Job? {
+        val detached = systemDeletion.returned(savedTicket, resultCode) ?: return null
+        return coordinateSystemDeletionReceipt(detached)
+    }
+    fun restoreSystemDeletionTicket(savedTicket: String?) {
+        systemDeletion.restoreSavedTicket(savedTicket)
+        if (!systemDeletion.hasLaunchedConfirmation) systemDeletion.pendingReceipt()?.let(::coordinateSystemDeletionReceipt)
+    }
+    private fun coordinateSystemDeletionReceipt(receipt: FileSystemDeletionTicket): Job {
+        systemDeletionCoordination?.takeIf { it.isActive }?.let { return it }
+        val coordination = progressScope.launch(start = CoroutineStart.LAZY) {
+            var processed: FileSystemDeletionTicket? = null
+            var completed = false
+            try {
+                systemDeletion.awaitOperationSettled(receipt)
+                val ready = initialized()
+                ready.repository.coordinateSystemDeletionResult(receipt)
+                systemDeletion.acknowledgeReceipt(receipt)
+                processed = receipt
+                val returnedWhileObserving = systemDeletion.pendingReceipt()
+                if (returnedWhileObserving != null && returnedWhileObserving != receipt &&
+                    returnedWhileObserving.state != FileSystemDeletionState.CALLER_LOST) {
+                    // 一张未知票据至多接纳一次真实返回；观察期间到达的回执紧接着协调，不建循环。
+                    systemDeletion.awaitOperationSettled(returnedWhileObserving)
+                    ready.repository.coordinateSystemDeletionResult(returnedWhileObserving)
+                    systemDeletion.acknowledgeReceipt(returnedWhileObserving)
+                    processed = returnedWhileObserving
+                }
+                synchronizeSystemDeletion(ready.journal)
+                completed = true
+            }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                mutableState.value = FileOperationsState.Unavailable(
+                    (failure as? FileOperationException)?.issue ?: FileOperationIssue.RECOVERY_REQUIRED, priorJournalAbsent = false)
+                host.updateRecoveryBlock(true)
+            }
+            finally {
+                if (systemDeletionCoordination === currentCoroutineContext()[Job]) systemDeletionCoordination = null
+                val next = systemDeletion.pendingReceipt()
+                if (completed && next != null && next != processed &&
+                    next.state in setOf(FileSystemDeletionState.ACCEPTED, FileSystemDeletionState.REJECTED)) {
+                    // 最后一次 journal await 期间抵达的单次真实回执仍需协调；失败不会自动重试。
+                    coordinateSystemDeletionReceipt(next)
+                }
+            }
+        }
+        systemDeletionCoordination = coordination
+        coordination.start()
+        return coordination
+    }
     suspend fun restoreIgnoredTrack(key: TrackKey) {
         val ready = initialized()
         ready.guard.originalMutation {
@@ -173,30 +249,57 @@ class FileOperationsRuntime(
         initialized().library.retainedRead(trackKey, locationId, revision)
 
     suspend fun assertPlaybackReadable() {
-        try { initialize() }
+        try {
+            initialized(awaitOpening = true)
+            refreshState()
+        }
         catch (failure: FileOperationException) {
             val known = mutableState.value
             if (known is FileOperationsState.Unavailable && known.priorJournalAbsent) return
             throw LibraryException(LibraryIssue.RECOVERY_REQUIRED, failure)
         }
-        if ((mutableState.value as? FileOperationsState.Ready)?.recoveryRequired == true) throw LibraryException(LibraryIssue.RECOVERY_REQUIRED)
         withContext(Dispatchers.Main.immediate) {
             if (host.isReadBlocked()) throw LibraryException(LibraryIssue.RECOVERY_REQUIRED)
         }
     }
 
-    private suspend fun initialized(initializeLibrary: Boolean = true): Components {
+    /** 未知系统删除只隔离原位置/URI；真实资源释放、旧暂存和其它未协调工作仍阻断全局。 */
+    suspend fun assertPlaybackTargetReadable(locationId: String?, uri: String) {
+        assertPlaybackReadable()
+        val ready = components ?: throw FileOperationException(FileOperationIssue.RECOVERY_REQUIRED)
+        if (io.read { ready.journal.hasPendingPlaybackTarget(locationId, uri) }) {
+            throw FileOperationException(FileOperationIssue.RECOVERY_REQUIRED)
+        }
+    }
+
+    private suspend fun initialized(initializeLibrary: Boolean = true, awaitOpening: Boolean = false): Components {
         if (closed) throw FileOperationException(FileOperationIssue.STORAGE_UNAVAILABLE)
         components?.let { return it }
-        if (!opening.tryLock()) throw FileOperationException(FileOperationIssue.BUSY)
+        val proposed = CompletableDeferred<Result<Components>>()
+        val receipt = synchronized(openingAdmission) {
+            if (opening.tryLock()) proposed.also { activeOpening = it } else activeOpening
+        }
+        if (receipt !== proposed) {
+            if (!awaitOpening || receipt == null) throw FileOperationException(FileOperationIssue.BUSY)
+            // Only playback reads join an existing opening. LP-11's backup-actions -> file guard
+            // entry and ordinary mutations retain immediate rejection to preserve their lock order.
+            val joined = withTimeoutOrNull(JOURNAL_ADMISSION_WAIT_MS) { receipt.await() }
+                ?: throw FileOperationException(FileOperationIssue.BUSY)
+            val ready = joined.getOrThrow()
+            if (closed) throw FileOperationException(FileOperationIssue.STORAGE_UNAVAILABLE)
+            return ready
+        }
+        var openingOutcome: Result<Components>? = null
         var priorAbsent = false
+        val admissionContext = currentCoroutineContext()
         try {
-            components?.let { return it }
+            if (closed) throw FileOperationException(FileOperationIssue.STORAGE_UNAVAILABLE)
+            components?.let { return it.also { ready -> openingOutcome = Result.success(ready) } }
             return withContext(NonCancellable) {
                 // Pending LP-11 recovery must close/checkpoint playback before its exclusive ticket.
                 // These hooks open the existing file journal/guard without an early main writer.
                 if (initializeLibrary) library.initialize()
-                val journal = io.read(abandoned = FileOperationJournal::close) {
+                val journal = journalRead(admissionContext = admissionContext, abandoned = FileOperationJournal::close) {
                     val file = File(context.noBackupFilesDir, SqliteFileOperationJournal.FILE_NAME)
                     priorAbsent = try {
                         Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
@@ -211,39 +314,102 @@ class FileOperationsRuntime(
                     val bridge = RoomFileOperationLibrary(library, cancelScan)
                     val queueReferences = RoomFileOperationQueueReferences(library, bridge, queues, validateRead, journal, io)
                     val repository = FileOperationsRepository(bridge, journal, io, guard,
-                        RoutingFileOperationAdapter(SafOriginalFileAdapter(context), AppCopyDeletionAdapter(context)),
-                        ServiceClosingFileOperationGate(host), queueReferences, requireFileMutationReady, ::refreshState)
+                        RoutingFileOperationAdapter(SafOriginalFileAdapter(context), AppCopyDeletionAdapter(context), MediaStoreOriginalDeletionAdapter(context)),
+                        ServiceClosingFileOperationGate(host), queueReferences, requireFileMutationReady, ::refreshState, systemDeletion)
+                    synchronizeSystemDeletion(journal)
                     Components(journal, guard, bridge, repository, FileSelectionDraftOwner(library, journal, io)).also {
                         components = it
                         progressObserver = progressScope.launch { repository.progress.collect { value -> mutableProgress.value = value } }
                     }
                 } catch (failure: Throwable) {
-                    io.read { journal.close() }
+                    try { journalRead { journal.close() } }
+                    catch (closing: Throwable) { if (closing !== failure) failure.addSuppressed(closing) }
                     throw failure
                 }
-            }
-        } catch (failure: CancellationException) { throw failure }
+            }.also { openingOutcome = Result.success(it) }
+        } catch (failure: CancellationException) { openingOutcome = Result.failure(failure); throw failure }
         catch (failure: Exception) {
-            val issue = (failure as? FileOperationException)?.issue ?: FileOperationIssue.RECOVERY_REQUIRED
+            val issue = (failure as? FileOperationException)?.issue ?: if (failure is SourceReadException && io.isAdmissionBusy(failure))
+                FileOperationIssue.BUSY else FileOperationIssue.RECOVERY_REQUIRED
+            val rejected = FileOperationException(issue, failure)
+            openingOutcome = Result.failure(rejected)
             mutableState.value = FileOperationsState.Unavailable(issue, priorAbsent)
-            host.updateRecoveryBlock(!priorAbsent || PlaybackEngineReleaseGuard.process.hasUnconfirmedRelease())
-            throw FileOperationException(issue, failure)
-        } finally { opening.unlock() }
+            try { withContext(NonCancellable) {
+                host.updateRecoveryBlock(!priorAbsent || PlaybackEngineReleaseGuard.process.hasUnconfirmedRelease())
+            } } catch (reporting: Throwable) { if (reporting !== rejected) rejected.addSuppressed(reporting) }
+            throw rejected
+        } catch (failure: Throwable) { openingOutcome = Result.failure(failure); throw failure }
+        finally {
+            // Retire the active field before resuming bound waiters; later retries own a new receipt.
+            synchronized(openingAdmission) {
+                if (activeOpening === proposed) activeOpening = null
+                opening.unlock()
+            }
+            proposed.complete(checkNotNull(openingOutcome))
+        }
     }
 
-    private suspend fun refreshState() = withContext(NonCancellable) {
-        val ready = components ?: return@withContext
-        io.awaitIdle()
-        try {
-            val blocked = io.read { ready.journal.hasUncoordinatedWork() } || PlaybackEngineReleaseGuard.process.hasUnconfirmedRelease() ||
-                withContext(Dispatchers.Main.immediate) { host.hasUnconfirmedClosure() }
-            mutableState.value = FileOperationsState.Ready(blocked)
-            host.updateRecoveryBlock(blocked)
-        } catch (failure: Exception) {
-            val issue = (failure as? FileOperationException)?.issue ?: FileOperationIssue.RECOVERY_REQUIRED
-            mutableState.value = FileOperationsState.Unavailable(issue, priorJournalAbsent = false)
-            host.updateRecoveryBlock(true)
-            throw FileOperationException(issue, failure)
+    private suspend fun refreshState() {
+        val admissionContext = currentCoroutineContext()
+        withContext(NonCancellable) {
+            val ready = components ?: return@withContext
+            try {
+                val snapshot = journalRead(admissionContext = admissionContext) {
+                    JournalReadiness(ready.journal.pendingSystemDeletion(), ready.journal.hasUncoordinatedWork(),
+                        ready.journal.hasUncoordinatedPlaybackWork())
+                }
+                withContext(Dispatchers.Main.immediate) { systemDeletion.restoreJournalTicket(snapshot.ticket) }
+                val blocked = snapshot.playbackBlocked || PlaybackEngineReleaseGuard.process.hasUnconfirmedRelease() ||
+                    withContext(Dispatchers.Main.immediate) { host.hasUnconfirmedClosure() }
+                mutableState.value = FileOperationsState.Ready(snapshot.pending || blocked)
+                host.updateRecoveryBlock(blocked)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                val issue = (failure as? FileOperationException)?.issue ?: if (failure is SourceReadException && io.isAdmissionBusy(failure))
+                    FileOperationIssue.BUSY else FileOperationIssue.RECOVERY_REQUIRED
+                mutableState.value = FileOperationsState.Unavailable(issue, priorJournalAbsent = false)
+                host.updateRecoveryBlock(true)
+                throw FileOperationException(issue, failure)
+            }
         }
+    }
+
+    private suspend fun synchronizeSystemDeletion(journal: FileOperationJournal) {
+        val ticket = journalRead { journal.pendingSystemDeletion() }
+        withContext(Dispatchers.Main.immediate) { systemDeletion.restoreJournalTicket(ticket) }
+    }
+
+    private data class JournalReadiness(val ticket: FileSystemDeletionTicket?, val pending: Boolean, val playbackBlocked: Boolean)
+
+    /** Only a rejected physical admission can wait; an admitted action and its failure run once. */
+    private suspend fun <T> journalRead(
+        admissionContext: CoroutineContext? = null,
+        abandoned: (T) -> Unit = {},
+        action: (CancellationSignal) -> T,
+    ): T {
+        val waitingContext = admissionContext ?: currentCoroutineContext()
+        val deadline = SystemClock.elapsedRealtime() + JOURNAL_ADMISSION_WAIT_MS
+        var conflicts = 0
+        while (true) {
+            waitingContext.ensureActive()
+            try {
+                return io.read(abandoned = abandoned, admitted = { waitingContext.ensureActive() }, action = action)
+            }
+            catch (failure: SourceReadException) {
+                if (!io.isAdmissionBusy(failure)) throw failure
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                if (++conflicts >= JOURNAL_ADMISSION_CONFLICTS || remaining <= 0L) throw failure
+                // The deadline covers passive admission only, never journal execution or close.
+                val retired = withContext(waitingContext) {
+                    withTimeoutOrNull(remaining) { io.awaitIdle(); yield(); true }
+                }
+                if (retired != true) throw failure
+            }
+        }
+    }
+
+    private companion object {
+        const val JOURNAL_ADMISSION_WAIT_MS = 8_000L
+        const val JOURNAL_ADMISSION_CONFLICTS = 8
     }
 }
