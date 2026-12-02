@@ -2373,6 +2373,44 @@ private fun NowPlayingContent(
     val labels = playbackMetadataLabels(state, entry)
     val appearance = LocalWatchAppearance.current
     val heroTitle = compactPlaybackTitle(labels.title, appearance.compactPlaybackTitle)
+    // A required output decision must be reachable before the full-height cover surface.
+    val confirmation = state.outputSafety?.confirmationId
+    val needsAttention = confirmation != null || playback.hasError || state.queueIssue != null ||
+        state.isReading || state.playbackCommandPending
+    if (needsAttention) {
+        val attentionStage = when {
+            confirmation != null -> 0L
+            state.isReading || state.playbackCommandPending -> 1L
+            else -> 2L
+        }
+        ProbePageContent(screenShape, "playback-attention" to attentionStage, visible,
+            ownerKey = ProbePage.PLAYBACK, physicalCircle = physicalCircle, compactRows = true,
+            headerTitle = stringResource(R.string.watch_music_title), showHeaderTitle = false,
+            headerLeftLabel = stringResource(R.string.watch_open_menu), headerLeftGlyph = WatchGlyph.MENU,
+            onHeaderLeft = onMenu, headerMayUse = visibleNow) {
+            confirmation?.let { token ->
+                item(key = "playback:confirm-output") {
+                    ProbeButton(stringResource(R.string.playback_output_confirm_play),
+                        enabled = visible && !state.playbackCommandPending && playback.isConnected) {
+                        if (visibleNow()) viewModel.confirmOutputAndPlay(token)
+                    }
+                    BodyText(stringResource(R.string.playback_output_confirmation))
+                }
+            }
+            item(key = "playback:attention-status") {
+                PlaybackStatus(state, viewModel, visibleNow, showConfirmation = false)
+                OperationStatus(state,
+                    onCancel = { if (visibleNow()) viewModel.cancelFileRead() },
+                    onRetryQueue = { if (visibleNow()) viewModel.retryQueueRestore() })
+            }
+            if (confirmation == null && !state.isReading && !state.playbackCommandPending) {
+                item(key = "playback:attention-transport") {
+                    WatchTransport(state, viewModel, 48.dp, horizontal = true, visibleNow = visibleNow)
+                }
+            }
+        }
+        return
+    }
     val coverScale = if (appearance.shrinkPaused && playback.hasMedia && !playback.isPlaying) 0.94f else 1f
     // Hidden pages keep neutral display values without retaining a flow collector or reading its state.
     val volume = if (visible) viewModel.mediaVolume.state.collectAsStateWithLifecycle().value else ServiceMediaVolumeUiState()
@@ -2468,7 +2506,8 @@ private fun NowPlayingContent(
 }
 
 @Composable
-private fun PlaybackStatus(state: ProbeUiState, viewModel: ProbeViewModel, visibleNow: () -> Boolean = { true }) {
+private fun PlaybackStatus(state: ProbeUiState, viewModel: ProbeViewModel, visibleNow: () -> Boolean = { true },
+    showConfirmation: Boolean = true) {
     val playback = state.playback
     BodyText(stringResource(playbackText(playback)))
     if (!playback.isConnected) ProbeButton(stringResource(R.string.probe_reconnect), enabled = !state.isReading) {
@@ -2487,7 +2526,7 @@ private fun PlaybackStatus(state: ProbeUiState, viewModel: ProbeViewModel, visib
         if (playback.hasMedia && !safety.actualOutputKnown && safety.confirmationId == null) {
             BodyText(stringResource(if (safety.expectedOutputKnown) R.string.playback_output_expected else R.string.playback_output_unverified))
         }
-        safety.confirmationId?.let { token ->
+        if (showConfirmation) safety.confirmationId?.let { token ->
             BodyText(stringResource(R.string.playback_output_confirmation))
             ProbeButton(stringResource(R.string.playback_output_confirm_play), enabled = !state.playbackCommandPending && playback.isConnected) {
                 if (visibleNow()) viewModel.confirmOutputAndPlay(token)
