@@ -1,6 +1,7 @@
 package io.github.onlinemo.meloxwatch.ui.watch
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -21,9 +22,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -35,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.sp
+import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
 import io.github.onlinemo.meloxwatch.data.themes.themeContrast
@@ -58,7 +63,8 @@ internal fun WatchScrollingHeader(title: String?, leftLabel: String, leftGlyph: 
     onLeft: () -> Unit, clockDescription: (String) -> String, onScrollToTop: () -> Unit) {
     WatchNavigationRow(leftLabel, leftGlyph, onClick = onLeft)
     val clock = watchReferenceClock()
-    WatchActionRow(clockDescription(clock), onClick = onScrollToTop)
+    val powerStatus = watchPowerSaveStatusText(LocalWatchPowerSnapshot.current)
+    WatchActionRow(stringResource(R.string.watch_power_clock_status, clockDescription(clock), powerStatus), onClick = onScrollToTop)
     if (title != null) WatchSectionTitle(title)
 }
 
@@ -97,6 +103,8 @@ internal fun WatchReferenceHeader(
     val fonts = LocalWatchThemeFonts.current
     val titleColor = if (themeContrast(colors.accent.toArgb(), colors.background.toArgb()) >= 4.5) colors.accent else colors.text
     val clock = watchReferenceClock()
+    val powerSnapshot = LocalWatchPowerSnapshot.current
+    val clockStatus = stringResource(R.string.watch_power_clock_status, clockDescription(clock), watchPowerSaveStatusText(powerSnapshot))
     val clockInteraction = remember { MutableInteractionSource() }
     val clockFocused by clockInteraction.collectIsFocusedAsState()
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -123,12 +131,19 @@ internal fun WatchReferenceHeader(
         Box(Modifier.absoluteOffset(clockLeft, clockTop).size(clockWidth, 48.dp)
             .clip(CircleShape)
             .then(if (clockFocused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier)
-            .semantics { contentDescription = clockDescription(clock) }
+            .semantics { contentDescription = clockStatus }
             .clickable(interactionSource = clockInteraction, indication = null, role = Role.Button,
                 onClick = onScrollToTop), contentAlignment = Alignment.TopCenter) {
             BasicText(clock, Modifier.absoluteOffset(y = if (round) 10.dp else 14.dp), style = TextStyle(
                 color = colors.text, fontFamily = fonts.originalFamily, fontWeight = FontWeight.SemiBold,
                 fontSynthesis = FontSynthesis.None, fontSize = if (round) 15.sp else 16.sp, lineHeight = 18.sp))
+        }
+        if (powerSnapshot.powerSaveMode == true) {
+            val yellow = Color(0xffffd60a)
+            val dotColor = if (themeContrast(yellow.toArgb(), colors.background.toArgb()) >= 3.0) yellow else colors.text
+            // 装饰位于既有时钟旁；时钟和左右按钮的完整触区及窗口几何不变。
+            Box(Modifier.absoluteOffset((clockLeft - 8.dp).coerceAtLeast(0.dp), clockTop + if (round) 17.dp else 21.dp)
+                .size(6.dp).clip(CircleShape).background(dotColor).clearAndSetSemantics { })
         }
         if (title != null && (round || !centeredClock)) {
             val titleWidth = minOf(if (round) 96.dp else 124.dp, screenWidth)

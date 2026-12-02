@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_saturation">饱和度</string>
+    <string name="appearance_saturation_unavailable">选择封面模糊、流体配色或自定义图后可调整饱和度。</string>
+    <string name="appearance_cover_information">封面与信息</string>
+    <string name="appearance_shrink_paused">暂停时缩小封面</string>
+    <string name="appearance_show_artist">显示歌手</string>
+    <string name="appearance_cover_information_help">保存后，本地与在线曲目共用显示偏好。完整媒体信息仍在详情中保留。</string>
+</resources>

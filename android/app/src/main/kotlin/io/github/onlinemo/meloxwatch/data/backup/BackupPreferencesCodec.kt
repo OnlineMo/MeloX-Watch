@@ -54,6 +54,7 @@ internal object BackupPreferencesCodec {
         "onboardingCompletedVersion", "onboardingDismissedVersion", "onboardingStep", "showTips", "privacyNoticeVersion", "privacyNoticeChoice") +
         LibraryListContext.entries.flatMap { listOf("sort" + it.name + "Field", "sort" + it.name + "Descending") }
     private val appearanceFields = setOf("scalePercent", "horizontalMarginDp", "verticalMarginDp", "compactPlaybackTitle", "lyricsKeepBright", "language")
+    private val appearanceV2Fields = appearanceFields + setOf("appearanceVersion", "shrinkPaused", "showArtist")
     private val displayFields = setOf("textSizeSp", "blockSpacingDp", "alignment", "anchorFraction", "horizontalMarginDp",
         "showTranslation", "emphasizeWords", "legacyKeepScreenOn")
     private const val DISPLAY_VERSION = 2L
@@ -66,6 +67,7 @@ internal object BackupPreferencesCodec {
     }.toSet()
     private val backgroundFields = setOf("mode", "blurLevel", "darkMaskPercent", "zoom", "horizontal", "vertical",
         "imageId", "imageSha256", "imageBytes", "imageMediaType", "imageWidth", "imageHeight", "imageOrientation")
+    private val backgroundV2Fields = backgroundFields + setOf("backgroundVersion", "saturationPercent")
     private val themeFields = listOf("selected", "previous").flatMap { prefix ->
         listOf("Type", "Builtin", "InstallationId", "ThemeId", "ManifestSha256", "PackageResourceId").map { prefix + it }
     }.toSet()
@@ -76,8 +78,8 @@ internal object BackupPreferencesCodec {
     fun validate(record: BackupRecord) {
         if (record.kind != BackupRecordKind.PREFERENCE || record.key !in KEYS) reject()
         val expected = when (record.key) {
-            "player" -> playerFields; "appearance" -> appearanceFields; "lyrics-display" -> displayEnvelopeFields(record)
-            "lyrics-fonts" -> fontFields; "background" -> backgroundFields; "theme" -> themeFields; "dsp" -> dspFields
+            "player" -> playerFields; "appearance" -> appearanceEnvelopeFields(record); "lyrics-display" -> displayEnvelopeFields(record)
+            "lyrics-fonts" -> fontFields; "background" -> backgroundEnvelopeFields(record); "theme" -> themeFields; "dsp" -> dspFields
             else -> reject()
         }
         if (record.values.keys != expected || record.values.any { (key, value) -> value is BackupCell.Text &&
@@ -138,13 +140,37 @@ internal object BackupPreferencesCodec {
             privacyNoticeChoice = enum<PrivacyNoticeChoice>(record.text("privacyNoticeChoice"))),
     )
 
-    fun appearance(value: AppearanceOptions): BackupRecord = preference("appearance", mapOf(
-        "scalePercent" to BackupCell.Integer(value.scalePercent.toLong()), "horizontalMarginDp" to BackupCell.Integer(value.horizontalMarginDp.toLong()),
-        "verticalMarginDp" to BackupCell.Integer(value.verticalMarginDp.toLong()), "compactPlaybackTitle" to BackupCell.Flag(value.compactPlaybackTitle),
-        "lyricsKeepBright" to BackupCell.Flag(value.lyricsKeepBright), "language" to BackupCell.Text(value.language.name),
-    ))
-    fun appearance(record: BackupRecord): AppearanceOptions = AppearanceOptions(record.int("scalePercent"), record.int("horizontalMarginDp"),
-        record.int("verticalMarginDp"), record.flag("compactPlaybackTitle"), record.flag("lyricsKeepBright"), enum<AppLanguage>(record.text("language")))
+    fun appearance(value: AppearanceOptions): BackupRecord {
+        val legacy = mapOf(
+            "scalePercent" to BackupCell.Integer(value.scalePercent.toLong()), "horizontalMarginDp" to BackupCell.Integer(value.horizontalMarginDp.toLong()),
+            "verticalMarginDp" to BackupCell.Integer(value.verticalMarginDp.toLong()), "compactPlaybackTitle" to BackupCell.Flag(value.compactPlaybackTitle),
+            "lyricsKeepBright" to BackupCell.Flag(value.lyricsKeepBright), "language" to BackupCell.Text(value.language.name),
+        )
+        return preference("appearance", if (value.hasLegacyPlaybackDisplay) legacy else legacy + mapOf(
+            "appearanceVersion" to BackupCell.Integer(2L), "shrinkPaused" to BackupCell.Flag(value.shrinkPaused),
+            "showArtist" to BackupCell.Flag(value.showArtist),
+        ))
+    }
+
+    private fun appearanceEnvelopeFields(record: BackupRecord): Set<String> {
+        val version = record.values["appearanceVersion"] ?: return appearanceFields
+        if (version !is BackupCell.Integer) reject()
+        if (version.value != 2L) throw BackupException(BackupIssue.UNSUPPORTED_VERSION)
+        return appearanceV2Fields
+    }
+
+    fun appearance(record: BackupRecord): AppearanceOptions {
+        val fields = appearanceEnvelopeFields(record)
+        if (record.values.keys != fields) reject()
+        val extended = fields == appearanceV2Fields
+        val value = AppearanceOptions(record.int("scalePercent"), record.int("horizontalMarginDp"),
+            record.int("verticalMarginDp"), record.flag("compactPlaybackTitle"), record.flag("lyricsKeepBright"),
+            enum<AppLanguage>(record.text("language")), if (extended) record.flag("shrinkPaused") else false,
+            if (extended) record.flag("showArtist") else true)
+        // 中性扩展必须继续使用原 envelope，保证旧 journal/current 的精确内容不变。
+        if (extended && value.hasLegacyPlaybackDisplay) reject()
+        return value
+    }
 
     fun display(value: LyricsDisplayPreferences): BackupRecord {
         val legacy = mapOf(
@@ -233,7 +259,8 @@ internal object BackupPreferencesCodec {
         return LyricsFontSettings(original = selection("original"), translation = selection("translation"))
     }
 
-    fun background(value: PlaybackBackgroundOptions): BackupRecord = preference("background", mapOf(
+    fun background(value: PlaybackBackgroundOptions): BackupRecord {
+        val legacy = mapOf(
         "mode" to BackupCell.Text(value.mode.name), "blurLevel" to BackupCell.Integer(value.blurLevel.toLong()),
         "darkMaskPercent" to BackupCell.Integer(value.darkMaskPercent.toLong()), "zoom" to BackupCell.Decimal(value.crop.zoom.toDouble()),
         "horizontal" to BackupCell.Decimal(value.crop.horizontal.toDouble()), "vertical" to BackupCell.Decimal(value.crop.vertical.toDouble()),
@@ -241,15 +268,32 @@ internal object BackupPreferencesCodec {
         "imageBytes" to backupNumber(value.customImage?.byteCount), "imageMediaType" to backupText(value.customImage?.mediaType),
         "imageWidth" to backupNumber(value.customImage?.width?.toLong()), "imageHeight" to backupNumber(value.customImage?.height?.toLong()),
         "imageOrientation" to backupNumber(value.customImage?.orientation?.toLong()),
-    ))
+        )
+        return preference("background", if (value.saturationPercent == 100) legacy else legacy + mapOf(
+            "backgroundVersion" to BackupCell.Integer(2L), "saturationPercent" to BackupCell.Integer(value.saturationPercent.toLong()),
+        ))
+    }
+
+    private fun backgroundEnvelopeFields(record: BackupRecord): Set<String> {
+        val version = record.values["backgroundVersion"] ?: return backgroundFields
+        if (version !is BackupCell.Integer) reject()
+        if (version.value != 2L) throw BackupException(BackupIssue.UNSUPPORTED_VERSION)
+        return backgroundV2Fields
+    }
+
     fun background(record: BackupRecord): PlaybackBackgroundOptions {
+        val expected = backgroundEnvelopeFields(record)
+        if (record.values.keys != expected) reject()
+        val extended = expected == backgroundV2Fields
+        val saturation = if (extended) record.int("saturationPercent") else 100
+        if (extended && saturation == 100) reject()
         val fields = listOf("imageId", "imageSha256", "imageBytes", "imageMediaType", "imageWidth", "imageHeight", "imageOrientation")
         val count = fields.count { record.values[it] != BackupCell.Null }
         if (count != 0 && count != fields.size) reject()
         val image = if (count == 0) null else BackgroundImageRef(record.text("imageId"), record.text("imageSha256"), record.long("imageBytes"),
             record.text("imageMediaType"), record.int("imageWidth"), record.int("imageHeight"), record.int("imageOrientation"))
         return PlaybackBackgroundOptions(enum<ThemeBackgroundMode>(record.text("mode")), record.int("blurLevel"), record.int("darkMaskPercent"),
-            BackgroundCrop(record.finiteFloat("zoom"), record.finiteFloat("horizontal"), record.finiteFloat("vertical")), image)
+            BackgroundCrop(record.finiteFloat("zoom"), record.finiteFloat("horizontal"), record.finiteFloat("vertical")), image, saturation)
     }
 
     fun theme(selected: ThemeChoice, previous: ThemeChoice, packages: Map<String, String> = emptyMap()): BackupRecord = preference("theme", mutableMapOf<String, BackupCell>().apply {

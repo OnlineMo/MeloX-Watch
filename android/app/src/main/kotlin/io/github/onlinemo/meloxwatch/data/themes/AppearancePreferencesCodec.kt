@@ -20,13 +20,15 @@ internal object AppearancePreferencesCodec {
     private val compactTitle = booleanPreferencesKey("compact_playback_title")
     private val keepBright = booleanPreferencesKey("lyrics_keep_bright")
     private val language = stringPreferencesKey("language")
+    private val shrinkPaused = booleanPreferencesKey("shrink_paused")
+    private val showArtist = booleanPreferencesKey("show_artist")
 
     fun decode(stored: Preferences): AppearanceSnapshot {
         val values = try { boundedValues(stored.asMap()) }
         catch (error: InputRejected) { return AppearanceSnapshot(null, error.issue) }
         if (values.isEmpty()) return AppearanceSnapshot(AppearanceSettings())
         val version = values[schema.name] as? Int
-        if (version != 1) return if (version != null && version > 1) AppearanceSnapshot(null, AppearanceIssue.NEWER_SCHEMA)
+        if (version != 1 && version != 2) return if (version != null && version > 2) AppearanceSnapshot(null, AppearanceIssue.NEWER_SCHEMA)
             else AppearanceSnapshot(null, AppearanceIssue.INVALID_SETTINGS, recoveryToken(values))
         val savedRevision = values[revision.name] as? Long
         if (savedRevision == null || savedRevision < 0L) return AppearanceSnapshot(null, AppearanceIssue.INVALID_SETTINGS, recoveryToken(values))
@@ -36,9 +38,12 @@ internal object AppearancePreferencesCodec {
         val compact = values[compactTitle.name] as? Boolean
         val bright = values[keepBright.name] as? Boolean
         val selectedLanguage = AppLanguage.entries.firstOrNull { it.name == values[language.name] }
+        // schema 1 与真实空存储冻结旧默认；读取不隐式迁移或重写前像。
+        val shrink = if (version == 1) false else values[shrinkPaused.name] as? Boolean
+        val artist = if (version == 1) true else values[showArtist.name] as? Boolean
         val valid = scalePercent != null && scalePercent in 85..120 && scalePercent % 5 == 0 &&
             horizontalDp != null && horizontalDp in 0..24 && verticalDp != null && verticalDp in 0..24 &&
-            compact != null && bright != null && selectedLanguage != null
+            compact != null && bright != null && selectedLanguage != null && shrink != null && artist != null
         // 无效字段回安全显示值；保留可信修订号，明确保存才能修复此偏好文件。
         val options = AppearanceOptions(
             scalePercent = scalePercent?.takeIf { it in 85..120 && it % 5 == 0 } ?: 100,
@@ -47,13 +52,15 @@ internal object AppearancePreferencesCodec {
             compactPlaybackTitle = compact ?: false,
             lyricsKeepBright = bright ?: false,
             language = selectedLanguage ?: AppLanguage.SYSTEM,
+            shrinkPaused = shrink ?: false,
+            showArtist = artist ?: true,
         )
         return AppearanceSnapshot(AppearanceSettings(savedRevision, options),
             if (valid) null else AppearanceIssue.INVALID_SETTINGS)
     }
 
     fun encode(settings: AppearanceSettings): Preferences = mutablePreferencesOf(
-        schema to 1,
+        schema to if (settings.options.hasLegacyPlaybackDisplay) 1 else 2,
         revision to settings.revision,
         scale to settings.options.scalePercent,
         horizontal to settings.options.horizontalMarginDp,
@@ -61,7 +68,12 @@ internal object AppearancePreferencesCodec {
         compactTitle to settings.options.compactPlaybackTitle,
         keepBright to settings.options.lyricsKeepBright,
         language to settings.options.language.name,
-    )
+    ).apply {
+        if (!settings.options.hasLegacyPlaybackDisplay) {
+            this[shrinkPaused] = settings.options.shrinkPaused
+            this[showArtist] = settings.options.showArtist
+        }
+    }
 
     private fun boundedValues(stored: Map<Preferences.Key<*>, Any>): Map<String, Any> {
         if (stored.size > AppearanceCodecLimits.KEYS) throw InputRejected(AppearanceIssue.SETTINGS_TOO_LARGE)

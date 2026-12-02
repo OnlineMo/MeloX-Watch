@@ -15,7 +15,7 @@ internal fun ProbePage.isPreferencesEditorPage(): Boolean = this in setOf(ProbeP
 internal fun ProbePage.isSettingsRoute(): Boolean = this in setOf(ProbePage.SETTINGS,
     ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS_APPEARANCE, ProbePage.SETTINGS_LYRICS,
     ProbePage.SETTINGS_LIBRARY, ProbePage.SETTINGS_WATCH, ProbePage.SETTINGS_DATA,
-    ProbePage.SETTINGS_AUDIO, ProbePage.SETTINGS_PLAYBACK, ProbePage.SETTINGS_CONTROLS)
+    ProbePage.SETTINGS_AUDIO, ProbePage.SETTINGS_PLAYBACK, ProbePage.SETTINGS_CONTROLS, ProbePage.SETTINGS_BATTERY)
 
 /** Fixed return records preserve entry relationships without a player, runtime binding or growing stack. */
 internal data class ProbeNavigationBookmarks(
@@ -106,7 +106,7 @@ internal data class ProbeNavigationBookmarks(
         private val LYRICS_FONTS_PARENTS = setOf(ProbePage.LYRICS_OPTIONS, ProbePage.LYRICS_SETTINGS)
         private val DETAILS_PARENTS = setOf(ProbePage.PLAYBACK, ProbePage.PLAYBACK_ACTIONS, ProbePage.HOME)
         private val SETTINGS_GROUPS = setOf(ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS_APPEARANCE,
-            ProbePage.SETTINGS_LYRICS, ProbePage.SETTINGS_LIBRARY, ProbePage.SETTINGS_WATCH, ProbePage.SETTINGS_DATA)
+            ProbePage.SETTINGS_LYRICS, ProbePage.SETTINGS_LIBRARY, ProbePage.SETTINGS_WATCH, ProbePage.SETTINGS_DATA, ProbePage.SETTINGS_BATTERY)
         private val LIBRARY_PARENTS = setOf(ProbePage.HOME, ProbePage.PLAYBACK, ProbePage.PLAYBACK_ACTIONS,
             ProbePage.SETTINGS_LIBRARY, ProbePage.BACKUP)
         private val ONLINE_PARENTS = setOf(ProbePage.HOME, ProbePage.LIBRARY)

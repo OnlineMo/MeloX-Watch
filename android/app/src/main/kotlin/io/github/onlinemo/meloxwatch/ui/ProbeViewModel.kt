@@ -129,6 +129,7 @@ enum class ProbePage {
     SETTINGS_AUDIO,
     SETTINGS_PLAYBACK,
     SETTINGS_CONTROLS,
+    SETTINGS_BATTERY,
     DSP,
     QUEUE,
     LIBRARY,

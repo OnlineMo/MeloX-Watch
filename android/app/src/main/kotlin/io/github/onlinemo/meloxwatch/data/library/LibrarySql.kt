@@ -273,11 +273,12 @@ internal object LibrarySql {
             }
             "selected_track_keys(providerId, trackId) AS MATERIALIZED (VALUES $values)"
         }
+        // 成对 IN 一次建立键集合，避免逐行相关扫描；trackId 准入仍保留全部有效版本。
         val selectedTracks = when {
             selectedKeys != null -> if (selectedKeys.isEmpty()) "0" else """
                 t.trackId IN (SELECT trackId FROM selected_track_keys)
-                AND EXISTS (SELECT 1 FROM selected_track_keys wanted
-                    WHERE t.providerId = wanted.providerId AND t.trackId = wanted.trackId)
+                AND (t.providerId, t.trackId) IN (
+                    SELECT providerId, trackId FROM selected_track_keys)
             """.trimIndent()
             trackCursor != null -> "t.trackId IN (SELECT trackId FROM track_cursor_window)"
             else -> null

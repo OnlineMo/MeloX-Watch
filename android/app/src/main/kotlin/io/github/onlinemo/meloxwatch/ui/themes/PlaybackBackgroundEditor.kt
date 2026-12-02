@@ -111,6 +111,12 @@ class PlaybackBackgroundEditor(
 
     fun changeMask(percent: Int): Boolean = if (percent in 0..100) change { it.copy(darkMaskPercent = percent) } else invalidEdit()
 
+    fun changeSaturation(percent: Int): Boolean {
+        if (percent !in 50..150) return invalidEdit()
+        synchronized(lock) { if (!mutableState.value.draft.supportsSaturation) return invalidEdit() }
+        return change { it.copy(saturationPercent = percent) }
+    }
+
     fun changeCrop(crop: BackgroundCrop): Boolean = change { it.copy(crop = crop) }
 
     /** Reset keeps the accepted managed source available for a later custom-mode selection. */
