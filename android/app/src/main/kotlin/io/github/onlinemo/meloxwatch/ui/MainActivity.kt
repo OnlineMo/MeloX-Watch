@@ -56,6 +56,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,6 +70,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -276,6 +280,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineScope
 
 private const val SYSTEM_DELETION_RESULT_STATE = "melox-system-original-deletion-result-v1"
 
@@ -319,6 +324,7 @@ class MainActivity : ComponentActivity() {
     private val initialEdgeUiEpoch = Any()
     internal val edgeBackInProgress: Boolean get() = edgeBackAdmission?.isInProgress == true
     internal val edgeBackAvailable: Boolean get() = edgeBackAdmission?.available == true
+    internal val edgeBackOffsetPx: Float get() = edgeBackAdmission?.offsetPx ?: 0f
     internal val edgeBackUiEpoch: Any get() = edgeBackAdmission?.uiEpoch ?: initialEdgeUiEpoch
     private var uiPresentationBinding: ProbeUiPresentation.Binding? = null
     private var transferPresentationBinding: AutoCloseable? = null
@@ -644,8 +650,25 @@ class MainActivity : ComponentActivity() {
     internal fun isEdgeBackUiEpochCurrent(epoch: Any): Boolean =
         uiPresentationBinding?.isCurrent == true && edgeBackUiEpoch === epoch
 
-    internal fun beginEdgeBack(selection: ProbePageRuntime.SelectionBinding, imeVisible: Boolean): Any? =
-        if (imeVisible) null else edgeBackAdmission?.begin(selection)
+    internal fun currentEdgeBackDrawingScope(): ProbeEdgeBackScope? = edgeBackAdmission?.currentDrawingScope()
+    internal fun onEdgeBackDrawingLost(surface: ProbeEdgeBackSurfaceLease) { edgeBackAdmission?.onDrawingLost(surface) }
+    internal fun beginEdgeBack(selection: ProbePageRuntime.SelectionBinding, imeVisible: Boolean,
+        geometry: WatchEdgeBackGeometry?, drawing: ProbeEdgeBackDrawing, eligible: () -> Boolean): Any? {
+        if (imeVisible || geometry == null) return null
+        val admission = edgeBackAdmission ?: return null
+        val surface = drawing.claim(selection, geometry, eligible) ?: return null
+        try {
+            return admission.begin(selection, geometry, surface).also { if (it == null) surface.releaseUnadmitted() }
+        } catch (failure: Throwable) {
+            surface.releaseUnadmitted()
+            throw failure
+        }
+    }
+    internal fun moveEdgeBack(token: Any, distancePx: Double) { edgeBackAdmission?.drag(token, distancePx) }
+    internal fun settleEdgeBack(token: Any, navigate: Boolean, scope: CoroutineScope, eligible: () -> Boolean): Boolean =
+        edgeBackAdmission?.settle(token, navigate, scope, eligible) == true
+    internal fun onEdgeBackGeometryChanged(geometry: WatchEdgeBackGeometry?) { edgeBackAdmission?.onGeometryChanged(geometry) }
+    internal fun recheckEdgeBack() { edgeBackAdmission?.recheck() }
     internal fun isCurrentEdgeBack(token: Any): Boolean = edgeBackAdmission?.isCurrent(token) == true
     internal fun cancelEdgeBack(token: Any) { edgeBackAdmission?.cancel(token) }
     internal fun completeEdgeBack(token: Any) { edgeBackAdmission?.complete(token) }
@@ -1188,9 +1211,22 @@ private fun ProbeApp(
     BackHandler(enabled = state.page != ProbePage.PLAYBACK, onBack = back)
     var exactSelection by remember(pageRuntime) { mutableStateOf<ProbePageRuntime.SelectionBinding?>(null) }
     var playbackBackgroundPage by remember(pageRuntime) { mutableStateOf<ProbePageRuntime.PageBinding?>(null) }
+    val edgeDensity = LocalDensity.current
+    val edgeIme = WindowInsets.ime
+    val edgeRound = screenShape == ScreenShape.ROUND || LocalConfiguration.current.isScreenRound
+    var edgeGeometry by remember(activityBinding) { mutableStateOf<WatchEdgeBackGeometry?>(null) }
+    val edgeSource by pageRuntime.sourceEpoch.collectAsStateWithLifecycle()
+    val edgeWindow by pageRuntime.windowEpoch.collectAsStateWithLifecycle()
+    val edgeEpoch = remember(state.page, activityBinding, exactSelection, edgeSource, edgeWindow) { Any() }
+    val edgeDrawing = key(edgeEpoch, edgeGeometry) {
+        val layer = rememberGraphicsLayer()
+        remember(layer) { ProbeEdgeBackDrawing(layer, activity::currentEdgeBackDrawingScope) }
+    }
+    DisposableEffect(edgeDrawing) { onDispose { edgeDrawing.close() } }
     val renderPage: @Composable (ProbePage, Boolean, ProbePageRuntime.SelectionBinding?) -> Unit = { page, active, selection ->
         val exactPage = rememberProbePresentedPage(pageRuntime, page.presentationKind(), selection, active && presented)
         val visiblePage = exactPage?.visibleNow == true
+        SideEffect { if (page == state.page) edgeDrawing.notePresented(exactPage) }
         DisposableEffect(exactPage, visiblePage, page) {
             if (visiblePage && page in setOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS)) {
                 playbackBackgroundPage = exactPage
@@ -1849,25 +1885,37 @@ private fun ProbeApp(
                 textIssue = dspText.issue, onRetireText = retireDspText, content = renderContent)
         }
     }
-    val edgeDensity = LocalDensity.current
-    val edgeIme = WindowInsets.ime
-    val edgeRound = screenShape == ScreenShape.ROUND || LocalConfiguration.current.isScreenRound
-    var edgeGeometry by remember(activityBinding) { mutableStateOf<WatchEdgeBackGeometry?>(null) }
-    val edgeSource by pageRuntime.sourceEpoch.collectAsStateWithLifecycle()
-    val edgeWindow by pageRuntime.windowEpoch.collectAsStateWithLifecycle()
-    val edgeEpoch = remember(state.page, activityBinding, exactSelection, edgeSource, edgeWindow) { Any() }
+    val edgeSettlementScope = rememberCoroutineScope()
+    SideEffect { activity.recheckEdgeBack() }
     val edgeCallbacks = WatchEdgeBackCallbacks(
-        begin = { exactSelection?.let { activity.beginEdgeBack(it, edgeIme.getBottom(edgeDensity) > 0) } },
-        isCurrent = activity::isCurrentEdgeBack, cancel = activity::cancelEdgeBack, complete = activity::completeEdgeBack)
-    Box(Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
+        begin = { exactSelection?.let {
+            activity.beginEdgeBack(it, edgeIme.getBottom(edgeDensity) > 0, edgeGeometry, edgeDrawing) {
+                edgeIme.getBottom(edgeDensity) == 0
+            }
+        } },
+        isCurrent = activity::isCurrentEdgeBack, cancel = activity::cancelEdgeBack, complete = activity::completeEdgeBack,
+        drag = activity::moveEdgeBack, settle = { token, navigate, eligible ->
+            activity.settleEdgeBack(token, navigate, edgeSettlementScope) {
+                eligible() && edgeIme.getBottom(edgeDensity) == 0
+            }
+        })
+    val edgeBackdrop = LocalWatchThemeColors.current.background
+    Box(Modifier.fillMaxSize().background(edgeBackdrop).clipToBounds().onGloballyPositioned { coordinates ->
         val size = coordinates.size
         val origin = coordinates.positionInWindow()
         val circle = if (edgeRound) fullWindowCircle?.let {
             WatchEdgeBackCircle((it.centerX - origin.x).toDouble(), (it.centerY - origin.y).toDouble(), it.radius.toDouble())
         } else null
-        edgeGeometry = if (size.width <= 0 || size.height <= 0 || edgeRound && circle == null) null else WatchEdgeBackGeometry(
+        val nextGeometry = if (size.width <= 0 || size.height <= 0 || edgeRound && circle == null) null else WatchEdgeBackGeometry(
             size.width.toDouble(), size.height.toDouble(), minOf(24.0 * edgeDensity.density, size.width * 0.18), circle)
+        activity.onEdgeBackGeometryChanged(nextGeometry)
+        edgeGeometry = nextGeometry
     }.watchEdgeBackInput(activity.edgeBackAvailable && edgeIme.getBottom(edgeDensity) == 0, edgeEpoch, edgeGeometry, edgeCallbacks)) {
+    // Native commands retain only the current surface; hidden content keeps its existing retirement.
+    Box(Modifier.fillMaxSize().drawWithContent {
+        edgeDrawing.draw(this, exactSelection, edgeGeometry, activity.edgeBackInProgress,
+            activity.edgeBackOffsetPx, activity::onEdgeBackDrawingLost)
+    }.background(edgeBackdrop)) {
     if (state.page in setOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS)) {
         PlaybackBackgroundSurface(playbackBackgroundViewModel, appearance.theme, appearance.background.effective,
             appearance.customImageKey(useDraft = false), playlistEntry.playingTrack,
@@ -1890,6 +1938,7 @@ private fun ProbeApp(
         val singleSelection = rememberProbeSingleSelection(pageRuntime, state.page, presented, isMoving = { activity.edgeBackInProgress })
         SideEffect { exactSelection = singleSelection }
         renderPage(state.page, presented && !activity.edgeBackInProgress, singleSelection)
+    }
     }
     }
 }

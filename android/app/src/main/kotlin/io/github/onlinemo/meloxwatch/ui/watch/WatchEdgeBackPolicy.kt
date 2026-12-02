@@ -43,6 +43,10 @@ internal data class WatchEdgeBackGeometry(
 
 internal enum class WatchEdgeBackAction { WAIT, CLAIM, DRAG, COMPLETE, CANCEL }
 
+/** A clickable may consume the initial DOWN candidate; consumed movement still belongs to its owner. */
+internal fun watchEdgeBackFinalAvailable(consumed: Boolean, firstDown: Boolean, pressed: Boolean,
+    previousPressed: Boolean): Boolean = !consumed || firstDown && pressed && !previousPressed
+
 /** 一份首触点只参与一次仲裁；取消和完成均终结资格，up 的位置跳变不能补领完成。 */
 internal class WatchEdgeBackPointerPolicy(
     private val geometry: WatchEdgeBackGeometry,
@@ -55,6 +59,9 @@ internal class WatchEdgeBackPointerPolicy(
     private var claimed = false
     private var finished = false
     private var lastPressedDistance = 0.0
+    var normalRelease: Boolean = false
+        private set
+    val distancePx: Double get() = if (valid) lastPressedDistance.coerceIn(0.0, geometry.widthPx) else 0.0
 
     fun update(
         x: Double,
@@ -70,7 +77,11 @@ internal class WatchEdgeBackPointerPolicy(
         if (claimed) {
             if (!pressed) {
                 finished = true
-                return if (lastPressedDistance >= geometry.completionDistancePx &&
+                normalRelease = true
+                val heldDistance = lastPressedDistance
+                // A release may retreat, but its position jump cannot extend the held visual drag.
+                lastPressedDistance = minOf(heldDistance, horizontal.coerceAtLeast(0.0))
+                return if (heldDistance >= geometry.completionDistancePx &&
                     horizontal >= geometry.completionDistancePx) WatchEdgeBackAction.COMPLETE else WatchEdgeBackAction.CANCEL
             }
             lastPressedDistance = horizontal.coerceAtLeast(0.0)
