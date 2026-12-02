@@ -1,5 +1,6 @@
 package io.github.onlinemo.meloxwatch.ui
 
+import android.content.ComponentName
 import android.os.Looper
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
@@ -7,6 +8,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.onlinemo.meloxwatch.MeloXApplication
+import io.github.onlinemo.meloxwatch.playback.ProbePlaybackService
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,6 +33,69 @@ class ProbeNavigationViewModelTest {
     fun clearPageOwner(): Unit {
         store.clear()
         Shadows.shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test(timeout = 15_000L)
+    fun pageMotionRetainsRealFocusAndOnlyItsExactTokenCanRestoreInputAdmission(): Unit {
+        val app = RuntimeEnvironment.getApplication() as MeloXApplication
+        // Window/input ownership does not require a service; bind refusal avoids an unspecified callback.
+        Shadows.shadowOf(app).declareComponentUnbindable(ComponentName(app, ProbePlaybackService::class.java))
+        val model = createModel(SavedStateHandle())
+        val presentation = model.bindUiPresentation(update = {}, retire = {})
+        try {
+            model.onForeground()
+            model.setWindowFocused(true)
+            model.setWindowPresented(true)
+            model.showPage(ProbePage.HOME)
+            model.setPlaybackInputFocused(ProbePage.HOME, focused = true, rotaryFocused = true)
+            assertTrue(model.canUsePage(ProbePage.HOME))
+            val originalEpoch = model.uiState.value.inputFocusEpoch
+            val first = Any()
+            assertTrue(model.beginPageMotion(first, presentation))
+            assertTrue(model.pageMotionBlocked)
+            assertFalse(model.canUsePage(ProbePage.HOME))
+            assertFalse(model.beginPageMotion(Any(), presentation))
+            assertFalse(model.endPageMotion(Any()))
+            assertTrue(model.endPageMotion(first))
+            assertTrue(model.canUsePage(ProbePage.HOME))
+            assertFalse(originalEpoch == model.uiState.value.inputFocusEpoch)
+            val second = Any()
+            assertTrue(model.beginPageMotion(second, presentation))
+            model.setWindowFocused(false)
+            assertFalse(model.endPageMotion(first))
+            assertTrue(model.endPageMotion(second))
+            assertFalse(model.canUsePage(ProbePage.HOME))
+            model.setWindowFocused(true)
+            assertTrue(model.canUsePage(ProbePage.HOME))
+        } finally {
+            try { model.onBackground() }
+            finally { presentation.close() }
+        }
+    }
+
+    @Test(timeout = 15_000L)
+    fun unifiedSearchDetailAndListenHistoryRetainTheirExactParentsAfterRebuild(): Unit {
+        for (source in listOf(ProbePage.SEARCH, ProbePage.LISTEN_NOW)) {
+            var saved = SavedStateHandle()
+            var model = createModel(saved)
+            model.openMenu()
+            model.showPage(source)
+            model.showPage(ProbePage.LIBRARY)
+            assertEquals(source == ProbePage.SEARCH, model.libraryReturnsToSearch())
+            saved = snapshot(saved)
+            recreateOwner()
+            model = createModel(saved)
+            assertEquals(source == ProbePage.SEARCH, model.libraryReturnsToSearch())
+            model.returnFromPage()
+            assertEquals(source, model.uiState.value.page)
+            model.returnFromPage()
+            assertEquals(ProbePage.HOME, model.uiState.value.page)
+            model.returnFromPage()
+            assertEquals(ProbePage.PLAYBACK, model.uiState.value.page)
+            assertFalse(model.uiState.value.playback.isPlaying)
+            assertFalse(model.uiState.value.playbackCommandPending)
+            recreateOwner()
+        }
     }
 
     @Test(timeout = 15_000L)

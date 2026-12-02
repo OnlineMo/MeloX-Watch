@@ -106,6 +106,7 @@ internal fun WatchPlaybackPages(
     bindPresentation: ((() -> ProbePageSelectionSnapshot) -> ProbePageRuntime.SelectionBinding?)? = null,
     onPresentationBound: (ProbePageRuntime.SelectionBinding) -> Unit = {},
     onPresentationRetired: (ProbePageRuntime.SelectionBinding) -> Unit = {},
+    isExternalMotion: () -> Boolean = { false },
     content: @Composable (ProbePage, Boolean) -> Unit,
 ) {
     val pages = remember { listOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS) }
@@ -113,6 +114,7 @@ internal fun WatchPlaybackPages(
     val currentRoute by rememberUpdatedState(page)
     val currentPresented by rememberUpdatedState(presented)
     val currentEnabled by rememberUpdatedState(enabled)
+    val currentExternalMotion by rememberUpdatedState(isExternalMotion)
     val currentBindPresentation by rememberUpdatedState(bindPresentation)
     val currentOnBound by rememberUpdatedState(onPresentationBound)
     val currentOnRetired by rememberUpdatedState(onPresentationRetired)
@@ -131,7 +133,7 @@ internal fun WatchPlaybackPages(
                 route = pages.getOrNull(currentIndex) ?: ProbePage.HOME,
                 current = currentIndex in pages.indices && currentPresented,
                 settled = pager.settledPage == currentIndex,
-                scrolling = pager.isScrollInProgress,
+                scrolling = pager.isScrollInProgress || currentExternalMotion(),
             )
         }
         val retiredCallback = currentOnRetired
@@ -147,7 +149,7 @@ internal fun WatchPlaybackPages(
         }
     }
     val motion = remember(pager, selectionBinding) {
-        WatchPagerMotionRetirement(selectionBinding) { currentPresented && currentEnabled }
+        WatchPagerMotionRetirement(selectionBinding) { currentPresented && currentEnabled && !currentExternalMotion() }
     }
     LaunchedEffect(page, pager, selectionBinding) {
         val exactSelection = selectionBinding
@@ -171,14 +173,14 @@ internal fun WatchPlaybackPages(
     }
     LaunchedEffect(pager, selectionBinding) {
         val exactSelection = selectionBinding
-        snapshotFlow { synchronizedRoute to WatchPagerPosition(pager.settledPage, pager.currentPage, pager.isScrollInProgress) }
+        snapshotFlow { synchronizedRoute to WatchPagerPosition(pager.settledPage, pager.currentPage, pager.isScrollInProgress || currentExternalMotion()) }
             .distinctUntilChanged().collect { (acknowledgedRoute, position) ->
                 // Read actual state again; a queued observation cannot restore an old epoch.
                 exactSelection?.refresh()
                 motion.recheckIdle(pager.isScrollInProgress)
                 // A queued observation may predate external navigation. Recheck current intent
                 // and actual pager state before publishing a route, rather than undo that request.
-                if (!currentPresented || currentRoute !in pages || acknowledgedRoute != synchronizedRoute ||
+                if (!currentPresented || currentExternalMotion() || currentRoute !in pages || acknowledgedRoute != synchronizedRoute ||
                     synchronizedRoute != currentRoute ||
                     position.scrolling || position.current != position.settled ||
                     pager.isScrollInProgress || pager.currentPage != position.current || pager.settledPage != position.settled) {
@@ -188,11 +190,11 @@ internal fun WatchPlaybackPages(
                 if (settled != currentRoute) currentOnPage(settled)
             }
     }
-    HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().nestedScroll(motion), userScrollEnabled = enabled,
+    HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().nestedScroll(motion), userScrollEnabled = enabled && !currentExternalMotion(),
         beyondViewportPageCount = 0) { index ->
         val current = pages[index]
         val active = presented && current == page && pager.settledPage == index && pager.currentPage == index &&
-            !pager.isScrollInProgress
+            !pager.isScrollInProgress && !currentExternalMotion()
         content(current, active)
     }
 }

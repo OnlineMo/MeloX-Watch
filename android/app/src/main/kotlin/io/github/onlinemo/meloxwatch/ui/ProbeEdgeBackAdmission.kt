@@ -1,0 +1,221 @@
+package io.github.onlinemo.meloxwatch.ui
+
+import androidx.annotation.MainThread
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.mutableFloatStateOf
+import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackGeometry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.mutableStateOf
+
+/** These identities contain no navigation history, media handle or device address. */
+internal class ProbeEdgeBackScope(val route: ProbePage, val activity: Any, val source: Any, val window: Any) {
+    fun matches(other: ProbeEdgeBackScope): Boolean = route == other.route && activity === other.activity &&
+        source === other.source && window === other.window
+}
+
+/** One current surface visit owns retirement and restoration, including a same-frame cancellation. */
+@MainThread
+internal class ProbeEdgeBackAdmission(
+    private val readScope: () -> ProbeEdgeBackScope?,
+    private val blocked: () -> Boolean,
+    private val hideUi: (Any) -> Unit,
+    private val restoreUi: () -> Unit,
+    private val dispatchBack: () -> Unit,
+    private val releaseInput: (Any) -> Unit = {},
+) : AutoCloseable {
+    private class Visit(val scope: ProbeEdgeBackScope, val selection: ProbePageRuntime.SelectionBinding,
+        val geometry: WatchEdgeBackGeometry?, val surface: ProbeEdgeBackSurfaceLease?) {
+        var dispatching = false
+        var settling = false
+        var settlement: Job? = null
+        var releaseEligible: (() -> Boolean)? = null
+    }
+    private val current = mutableStateOf<Visit?>(null)
+    private val displacement = mutableFloatStateOf(0f)
+    private val epoch = mutableStateOf<Any>(Any())
+    private var closed = false
+    val isInProgress: Boolean get() = current.value != null
+    val uiEpoch: Any get() = epoch.value
+    val available: Boolean get() = !closed && readScope() != null
+    /** A replaced source/window cannot draw a cached displacement before its recheck runs. */
+    val offsetPx: Float get() {
+        val visit = current.value ?: return 0f
+        return if (isCurrent(visit)) displacement.floatValue else 0f
+    }
+
+    fun currentDrawingScope(): ProbeEdgeBackScope? = if (closed) null else readScope()
+
+    fun onDrawingLost(surface: ProbeEdgeBackSurfaceLease) {
+        val visit = current.value ?: return
+        if (!visit.dispatching && visit.surface === surface) cancel(visit)
+    }
+
+    fun begin(selection: ProbePageRuntime.SelectionBinding, geometry: WatchEdgeBackGeometry? = null,
+        surface: ProbeEdgeBackSurfaceLease? = null): Any? {
+        if (closed || current.value != null || blocked()) return null
+        if (geometry != null && (!geometry.isValid || !geometry.widthPx.toFloat().isFinite())) return null
+        val scope = readScope() ?: return null
+        if (!selection.selectedNow(scope.route)) return null
+        if (surface != null && !surface.matches(scope, selection, geometry)) return null
+        val visit = Visit(scope, selection, geometry, surface)
+        displacement.floatValue = 0f
+        current.value = visit
+        epoch.value = Any()
+        try {
+            try { hideUi(visit) } finally {
+                if (current.value === visit) {
+                    try { selection.invalidate() } finally { selection.refresh() }
+                }
+            }
+            if (current.value !== visit) return null
+            if (isCurrent(visit)) return visit
+            cancel(visit)
+            return null
+        } catch (failure: Throwable) {
+            try { cancel(visit) } catch (closing: Throwable) { failure.addSuppressed(closing) }
+            throw failure
+        }
+    }
+
+    fun isCurrent(token: Any): Boolean {
+        val visit = current.value ?: return false
+        val actual = readScope() ?: return false
+        return !closed && token === visit && visit.selection.isCurrent && visit.scope.matches(actual) &&
+            visit.surface?.valid != false && visit.releaseEligible?.invoke() != false
+    }
+
+    fun drag(token: Any, distancePx: Double): Boolean {
+        val visit = current.value ?: return false
+        if (visit !== token || visit.settling || visit.dispatching) return false
+        if (!writeOffset(visit, distancePx.toFloat())) {
+            cancel(token)
+            return false
+        }
+        return true
+    }
+
+    /** Only a normal pointer release transfers its exact visit to this short visual settlement. */
+    fun settle(token: Any, navigate: Boolean, scope: CoroutineScope,
+        eligible: () -> Boolean = { true },
+        animation: suspend (Float, Float, (Float) -> Unit) -> Unit = ::animateEdgeBackOffset): Boolean {
+        val visit = current.value ?: return false
+        val width = visit.geometry?.widthPx?.toFloat() ?: return false
+        if (visit !== token || visit.settling || visit.dispatching || !isCurrent(token) || !scope.isActive || !eligible()) return false
+        val from = displacement.floatValue
+        val target = if (navigate) width else 0f
+        visit.settling = true
+        visit.releaseEligible = { eligible() && scope.isActive }
+        if (from == target) {
+            // An already reached endpoint has no visual work to retain.
+            if (navigate) complete(visit) else cancel(visit)
+            return true
+        }
+        // UNDISPATCHED enters finally even if the composition scope was just cancelled.
+        // The job cell is installed only if this same visit still owns a suspended animation.
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var releasedNormally = false
+            try {
+                currentCoroutineContext().ensureActive()
+                animation(from, target) { value ->
+                    if (!writeOffset(visit, value)) throw CancellationException("Edge back visit changed")
+                }
+                currentCoroutineContext().ensureActive()
+                if (current.value === visit && isCurrent(visit)) {
+                    releasedNormally = true
+                    visit.settling = false
+                    visit.settlement = null
+                    if (navigate) complete(visit) else cancel(visit)
+                }
+            } finally {
+                if (!releasedNormally) cancel(visit)
+            }
+        }
+        if (current.value === visit && visit.settling) visit.settlement = job
+        return true
+    }
+
+    fun onGeometryChanged(geometry: WatchEdgeBackGeometry?) {
+        val visit = current.value ?: return
+        if (!visit.dispatching && visit.geometry != null && visit.geometry != geometry) cancel(visit)
+    }
+
+    private fun writeOffset(visit: Visit, value: Float): Boolean {
+        val width = visit.geometry?.widthPx?.toFloat() ?: return false
+        if (!value.isFinite() || current.value !== visit || visit.dispatching || !isCurrent(visit)) return false
+        displacement.floatValue = value.coerceIn(0f, width)
+        return true
+    }
+
+    fun cancel(token: Any) {
+        val visit = current.value ?: return
+        if (visit !== token) return
+        current.value = null
+        displacement.floatValue = 0f
+        visit.settling = false
+        visit.releaseEligible = null
+        visit.settlement?.cancel()
+        visit.settlement = null
+        epoch.value = Any()
+        try { visit.surface?.close() } finally {
+            try { visit.selection.refresh() }
+            finally {
+                try { releaseInput(token) } finally { if (!closed) restoreUi() }
+            }
+        }
+    }
+
+    fun complete(token: Any) {
+        val visit = current.value ?: return
+        if (visit !== token) return
+        try {
+            if (isCurrent(token)) {
+                // Producer callbacks during dispatch must not restore UI before the dispatcher returns.
+                visit.dispatching = true
+                dispatchBack()
+            }
+        } finally {
+            visit.dispatching = false
+            cancel(token)
+        }
+    }
+
+    fun recheck() {
+        val visit = current.value ?: return
+        if (!visit.dispatching && !isCurrent(visit)) cancel(visit)
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        val visit = current.value
+        current.value = null
+        displacement.floatValue = 0f
+        visit?.settling = false
+        visit?.releaseEligible = null
+        visit?.settlement?.cancel()
+        visit?.settlement = null
+        if (visit != null) {
+            epoch.value = Any()
+            try { visit.surface?.close() } finally {
+                try { visit.selection.refresh() } finally { releaseInput(visit) }
+            }
+        }
+    }
+}
+
+/** Public Compose animation uses the owning composition's frame clock and system motion scale. */
+private suspend fun animateEdgeBackOffset(from: Float, to: Float, frame: (Float) -> Unit) {
+    animate(initialValue = from, targetValue = to,
+        animationSpec = tween(durationMillis = 300, easing = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f))) { value, _ ->
+        frame(value)
+    }
+}

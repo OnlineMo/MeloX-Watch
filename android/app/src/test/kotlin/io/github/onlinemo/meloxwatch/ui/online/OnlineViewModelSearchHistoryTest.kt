@@ -50,6 +50,61 @@ class OnlineViewModelSearchHistoryTest {
     }
     @After fun close() = runBlocking { if (::fixture.isInitialized) fixture.close() }
 
+    @Test(timeout = 30_000L) fun newDiscoveryVisitClearsAnOldQueryAndFocusReentryDoesNotReplaySharedSearch() = runBlocking {
+        val model = fixture.visibleModel()
+        model.showSearch()
+        awaitOnlineState(model) { !it.busy && it.screen == OnlineScreen.SEARCH }
+        model.editSearch("Earlier search")
+        model.search()
+        awaitOnlineState(model) { !it.busy && it.snapshot != null }
+        model.setVisible(false)
+        assertTrue(model.prepareSharedSearch())
+        model.setVisible(true)
+        awaitOnlineState(model) { !it.busy && it.screen == OnlineScreen.SEARCH }
+        assertEquals(listOf("Earlier search"), fixture.calls.toList())
+        assertTrue(model.state.value.rows.isEmpty())
+        model.searchShared("Unified search")
+        val found = awaitOnlineState(model) { !it.busy && it.snapshot != null }
+        assertEquals(listOf("Earlier search", "Unified search"), fixture.calls.toList())
+        model.setVisible(false)
+        model.setVisible(true)
+        awaitOnlineState(model) { !it.busy }
+        assertEquals(found.snapshot, model.state.value.snapshot)
+        assertEquals(2, fixture.calls.size)
+        model.setVisible(false)
+        assertTrue(model.prepareListenNow())
+        model.setVisible(true)
+        awaitOnlineState(model) { !it.busy && it.screen == OnlineScreen.HOME }
+        assertEquals(2, fixture.calls.size)
+        assertFalse(model.isSharedSearchPage)
+    }
+
+    @Test(timeout = 30_000L) fun aSupersedingSharedSubmitWaitsForOldPhysicalReplyAndHiddenCompletionCannotRequestAgain() = runBlocking {
+        val model = fixture.visibleModel()
+        model.setVisible(false)
+        assertTrue(model.prepareSharedSearch())
+        model.setVisible(true)
+        awaitOnlineState(model) { !it.busy }
+        val reply = fixture.blockNextReply()
+        model.searchShared("First shared")
+        awaitOnlineCondition { reply.entered.isCompleted }
+        model.searchShared("Second shared")
+        assertEquals(listOf("First shared"), fixture.calls.toList())
+        reply.release.complete(Unit)
+        awaitOnlineState(model) { !it.busy && it.snapshot != null && it.searchDraft == "Second shared" }
+        assertEquals(listOf("First shared", "Second shared"), fixture.calls.toList())
+        val hiddenReply = fixture.blockNextReply()
+        model.searchShared("Retired shared")
+        awaitOnlineCondition { hiddenReply.entered.isCompleted }
+        model.setVisible(false)
+        hiddenReply.release.complete(Unit)
+        awaitOnlineCondition { hiddenReply.exited.isCompleted }
+        model.setVisible(true)
+        awaitOnlineState(model) { !it.busy }
+        assertNull(model.state.value.snapshot)
+        assertEquals(listOf("First shared", "Second shared", "Retired shared"), fixture.calls.toList())
+    }
+
     @Test(timeout = 30_000L) fun selectionAndInputClearNeverRequestHttpAndOnlyAnExplicitSearchRecordsHistory() = runBlocking {
         fixture.history.record(fixture.sessions.snapshot.value, "Existing fixture")
         val model = fixture.visibleModel()

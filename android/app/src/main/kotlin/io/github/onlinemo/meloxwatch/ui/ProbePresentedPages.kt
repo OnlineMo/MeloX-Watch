@@ -2,6 +2,9 @@ package io.github.onlinemo.meloxwatch.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,19 +41,25 @@ internal fun rememberProbeSingleSelection(
     runtime: ProbePageRuntime,
     route: ProbePage,
     presented: Boolean,
+    isMoving: () -> Boolean = { false },
 ): ProbePageRuntime.SelectionBinding? {
     val actualRoute by rememberUpdatedState(route)
     val actualPresented by rememberUpdatedState(presented)
+    val actualMoving by rememberUpdatedState(isMoving)
     var bound by remember(runtime) { mutableStateOf<ProbePageRuntime.SelectionBinding?>(null) }
     DisposableEffect(runtime, route, presented) {
         val exact = if (presented) runtime.bindSelection {
-            ProbePageSelectionSnapshot(actualRoute, actualPresented, settled = true, scrolling = false)
+            ProbePageSelectionSnapshot(actualRoute, actualPresented, settled = true, scrolling = actualMoving())
         } else null
         bound = exact
         onDispose {
             exact?.close()
             if (bound === exact) bound = null
         }
+    }
+    LaunchedEffect(runtime, bound) {
+        val exact = bound
+        snapshotFlow { actualMoving() }.distinctUntilChanged().collect { exact?.refresh() }
     }
     return bound?.takeIf { it.isCurrent }
 }

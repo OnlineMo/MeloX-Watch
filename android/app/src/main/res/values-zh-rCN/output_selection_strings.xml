@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="output_selection_title">音频输出</string>
+    <string name="output_selection_default">跟随系统</string>
+    <string name="output_selection_speaker">扬声器</string>
+    <string name="output_selection_headphones">耳机</string>
+    <string name="output_selection_bluetooth">蓝牙音频</string>
+    <string name="output_selection_usb">USB 音频</string>
+    <string name="output_selection_device">音频设备</string>
+    <string name="output_selection_actual">实际输出：%1$s</string>
+    <string name="output_selection_actual_unknown">实际输出在播放时核验。</string>
+    <string name="output_selection_scope">选择只设置输出偏好，并保持暂停。Android 可能改用其他可用输出；播放时请核对实际输出。</string>
+    <string name="output_selection_submitted">已提交输出偏好，请单独恢复播放。</string>
+    <string name="output_selection_unsupported">此 Android 版本的当前内核不能选择输出，可使用 Media3 内核或系统输出控制。</string>
+    <string name="output_selection_unavailable">暂时无法读取输出列表，请在播放连接就绪后重试。</string>
+    <string name="output_selection_busy">另一项播放操作正在结清。</string>
+    <string name="output_selection_stale">输出或播放会话已变化，请刷新列表后重新选择。</string>
+    <string name="output_selection_rejected">输出偏好被拒绝，播放保持暂停。</string>
+    <string name="output_selection_refresh">刷新输出</string>
+</resources>

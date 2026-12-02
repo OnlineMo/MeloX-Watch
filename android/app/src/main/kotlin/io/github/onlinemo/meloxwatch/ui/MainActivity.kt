@@ -20,6 +20,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -54,6 +56,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,7 +70,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -116,6 +124,8 @@ import io.github.onlinemo.meloxwatch.ui.library.SourcesViewModel
 import io.github.onlinemo.meloxwatch.ui.library.rememberSourcesEntryLaunchers
 import io.github.onlinemo.meloxwatch.ui.library.TrackArtwork
 import io.github.onlinemo.meloxwatch.ui.library.libraryContent
+import io.github.onlinemo.meloxwatch.ui.library.librarySearchResults
+import io.github.onlinemo.meloxwatch.ui.library.listenNowRecentContent
 import io.github.onlinemo.meloxwatch.ui.library.libraryPageTitle
 import io.github.onlinemo.meloxwatch.ui.library.listeningIssueText
 import io.github.onlinemo.meloxwatch.ui.library.sourcesSettingsContent
@@ -179,6 +189,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchPageTitle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchCircleButton
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.outputSelectionContent
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPalette
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNowPlayingPage
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackVolumeRail
@@ -221,6 +232,10 @@ import io.github.onlinemo.meloxwatch.ui.watch.HeroTransport
 import io.github.onlinemo.meloxwatch.ui.watch.WatchScrollingHeader
 import io.github.onlinemo.meloxwatch.ui.watch.supportsWatchReferenceHeader
 import io.github.onlinemo.meloxwatch.ui.watch.rememberRotaryAxisSteps
+import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackCallbacks
+import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackCircle
+import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackGeometry
+import io.github.onlinemo.meloxwatch.ui.watch.watchEdgeBackInput
 import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchRotaryScroll
 import io.github.onlinemo.meloxwatch.ui.watch.watchRotaryInput
 import java.net.URI
@@ -230,6 +245,9 @@ import io.github.onlinemo.meloxwatch.ui.transfer.watchTransferContent
 import io.github.onlinemo.meloxwatch.data.online.OnlineNetworkMonitor
 import io.github.onlinemo.meloxwatch.playback.OnlineQueueAction
 import io.github.onlinemo.meloxwatch.ui.online.OnlineViewModel
+import io.github.onlinemo.meloxwatch.ui.radio.localRadioContent
+import io.github.onlinemo.meloxwatch.ui.online.OnlineScreen
+import io.github.onlinemo.meloxwatch.ui.online.WatchSearchField
 import io.github.onlinemo.meloxwatch.ui.meting.MetingSettingsViewModel
 import io.github.onlinemo.meloxwatch.ui.watch.WatchMetingSettings
 import io.github.onlinemo.meloxwatch.ui.watch.WatchLocalMetadataLookup
@@ -263,6 +281,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineScope
 
 private const val SYSTEM_DELETION_RESULT_STATE = "melox-system-original-deletion-result-v1"
 
@@ -291,6 +310,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var appearanceViewModel: AppearanceViewModel
     private lateinit var transferViewModel: WatchTransferViewModel
     private lateinit var onlineViewModel: OnlineViewModel
+    private lateinit var radioViewModel: io.github.onlinemo.meloxwatch.ui.radio.LocalRadioViewModel
     private lateinit var metingSettingsViewModel: MetingSettingsViewModel
     private lateinit var metadataLookupViewModel: LocalMetadataLookupViewModel
     private lateinit var dspViewModel: DspViewModel
@@ -302,6 +322,12 @@ class MainActivity : ComponentActivity() {
     private lateinit var lyricsDisplayViewModel: ProbeLyricsDisplayViewModel
     private var watchWindowRuntime: WatchWindowRuntime? = null
     private var pageRuntime: ProbePageRuntime? = null
+    private var edgeBackAdmission: ProbeEdgeBackAdmission? = null
+    private val initialEdgeUiEpoch = Any()
+    internal val edgeBackInProgress: Boolean get() = edgeBackAdmission?.isInProgress == true
+    internal val edgeBackAvailable: Boolean get() = edgeBackAdmission?.available == true
+    internal val edgeBackOffsetPx: Float get() = edgeBackAdmission?.offsetPx ?: 0f
+    internal val edgeBackUiEpoch: Any get() = edgeBackAdmission?.uiEpoch ?: initialEdgeUiEpoch
     private var uiPresentationBinding: ProbeUiPresentation.Binding? = null
     private var transferPresentationBinding: AutoCloseable? = null
     private var transferForeground = false
@@ -347,6 +373,16 @@ class MainActivity : ComponentActivity() {
                     networkFactory = { OnlineNetworkMonitor(app) })
             }
         })[OnlineViewModel::class.java]
+        val radioPlayback = probeViewModel
+        radioViewModel = ViewModelProvider(this, viewModelFactory {
+            initializer {
+                io.github.onlinemo.meloxwatch.ui.radio.LocalRadioViewModel(app.library, app.queues,
+                    awaitStorage = { app.requireBackupStorageReady(); app.library.initialize() },
+                    closeView = app::closePlaylistView, mayAct = radioPlayback::canStartRadio,
+                    submit = radioPlayback::submitRadioQueue, cancelSubmitted = radioPlayback::pause,
+                    onAccepted = { radioPlayback.showPage(ProbePage.PLAYBACK) })
+            }
+        })[io.github.onlinemo.meloxwatch.ui.radio.LocalRadioViewModel::class.java]
         metingSettingsViewModel = ViewModelProvider(this, viewModelFactory {
             initializer { createMetingSettingsModel(app, playbackModel) }
         })[MetingSettingsViewModel::class.java]
@@ -410,6 +446,7 @@ class MainActivity : ComponentActivity() {
                 probeViewModel.setWindowPresented(visibility.visible)
             }
             exactCallbacks?.onWindowVisibilityChanged()
+            edgeBackAdmission?.recheck()
             transferViewModel.visibilityChanged()
             updateFeatureVisibility()
         }
@@ -431,11 +468,13 @@ class MainActivity : ComponentActivity() {
             update = { state ->
                 try { callbacks.onUiStateChanged(state) }
                 finally {
+                    edgeBackAdmission?.recheck()
                     transferViewModel.visibilityChanged()
                     updateFeatureVisibility()
                 }
             },
             retire = {
+                radioViewModel.setVisible(false)
                 metadataLookupViewModel.setVisible(false)
                 try { callbacks.close() }
                 finally {
@@ -464,7 +503,7 @@ class MainActivity : ComponentActivity() {
                 catch (failure: Exception) { systemDeletionResultTicket = null; throw failure }
             })
         transferPresentationBinding = transferViewModel.bindPresentation {
-            transferForeground && exactActivity.isCurrent && exactWindow.visibility.value.visible &&
+            transferForeground && exactActivity.isCurrent && exactWindow.visibility.value.visible && !edgeBackInProgress &&
                 probeViewModel.uiState.value.page == ProbePage.TRANSFER
         }
         // The initial bind callback ran before this cell existed; record its real retained route now.
@@ -476,6 +515,16 @@ class MainActivity : ComponentActivity() {
         probeViewModel.setWindowFocused(exactWindow.visibility.value.focused)
         probeViewModel.setWindowPresented(exactWindow.visibility.value.visible)
         if (savedInstanceState == null) acceptLaunchIntent(intent)
+        edgeBackAdmission = ProbeEdgeBackAdmission(
+            readScope = {
+                val actual = probeViewModel.uiState.value
+                if (featureForeground && exactActivity.isCurrent && exactWindow.visibility.value.visible &&
+                    actual.page !in setOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS)) {
+                    ProbeEdgeBackScope(actual.page, exactActivity, exactRuntime.sourceEpoch.value, exactRuntime.windowEpoch.value)
+                } else null
+            }, blocked = ::edgeBackUiBlocked, hideUi = ::hideEdgeBackUi, restoreUi = ::restoreEdgeBackUi,
+            dispatchBack = { onBackPressedDispatcher.onBackPressed() },
+            releaseInput = { token -> probeViewModel.endPageMotion(token) })
         setContent {
             DebugRoundMaskFrame(debugRoundMask.value) {
                 val appearanceState by appearanceViewModel.state.collectAsStateWithLifecycle()
@@ -485,7 +534,7 @@ class MainActivity : ComponentActivity() {
                     ProbeTheme {
                         ProbeApp(probeViewModel, preferencesViewModel, queueViewModel,
                             libraryViewModel, sourcesViewModel, fileOperationsViewModel, listeningViewModel, playlistsViewModel,
-                            playlistEntryViewModel, appearanceViewModel, transferViewModel, onlineViewModel, metingSettingsViewModel, metadataLookupViewModel, dspViewModel, aboutViewModel, backupViewModel, playbackBackgroundViewModel,
+                            playlistEntryViewModel, appearanceViewModel, transferViewModel, onlineViewModel, radioViewModel, metingSettingsViewModel, metadataLookupViewModel, dspViewModel, aboutViewModel, backupViewModel, playbackBackgroundViewModel,
                             lyricsEntryViewModel, displayEditor, lyricsDisplayViewModel, fontPickerViewModel, lyricsPickerViewModel,
                             appearancePickerViewModel, exactRuntime, exactWindow, exactActivity, this)
                     }
@@ -551,10 +600,12 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        edgeBackAdmission?.close()
         lyricsUiPlaybackBinding?.close()
         lyricsUiPlaybackBinding = null
         if (uiPresentationBinding?.isCurrent == true && ::aboutViewModel.isInitialized) aboutViewModel.setVisible(false)
         if (uiPresentationBinding?.isCurrent == true && ::onlineViewModel.isInitialized) onlineViewModel.setVisible(false)
+        if (uiPresentationBinding?.isCurrent == true && ::radioViewModel.isInitialized) radioViewModel.setVisible(false)
         if (uiPresentationBinding?.isCurrent == true && ::metingSettingsViewModel.isInitialized) metingSettingsViewModel.setVisible(false)
         if (uiPresentationBinding?.isCurrent == true && ::metadataLookupViewModel.isInitialized) metadataLookupViewModel.setVisible(false)
         if (uiPresentationBinding?.isCurrent == true && ::dspViewModel.isInitialized) dspViewModel.setVisible(false)
@@ -581,13 +632,15 @@ class MainActivity : ComponentActivity() {
 
     private fun updateFeatureVisibility() {
         if (!::onlineViewModel.isInitialized || uiPresentationBinding?.isCurrent != true) return
-        val visible = featureForeground && watchWindowRuntime?.visibility?.value?.visible == true
+        val visible = featureForeground && watchWindowRuntime?.visibility?.value?.visible == true && !edgeBackInProgress
         val page = probeViewModel.uiState.value.page
         if (::queueViewModel.isInitialized && (!visible || page != ProbePage.QUEUE)) queueViewModel.discardRetiredEditor()
         sourcesViewModel.notePageSelected(page == ProbePage.LIBRARY && libraryViewModel.uiState.value.screen == LibraryScreen.SOURCES ||
             page == ProbePage.SETTINGS_LIBRARY,
             libraryViewModel.navigation.value)
-        onlineViewModel.setVisible(visible && page == ProbePage.ONLINE)
+        if (page == ProbePage.SEARCH && !onlineViewModel.isSharedSearchPage) onlineViewModel.prepareSharedSearch()
+        onlineViewModel.setVisible(visible && page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH))
+        radioViewModel.setVisible(visible && page == ProbePage.RADIO)
         if (::metingSettingsViewModel.isInitialized) metingSettingsViewModel.setVisible(visible && page == ProbePage.METING)
         if (::metadataLookupViewModel.isInitialized && (!visible || page !in setOf(ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP))) {
             metadataLookupViewModel.setVisible(false)
@@ -607,6 +660,125 @@ class MainActivity : ComponentActivity() {
                 backupViewModel.setVisible(false)
             }
         }
+    }
+
+    internal fun isEdgeBackUiEpochCurrent(epoch: Any): Boolean =
+        uiPresentationBinding?.isCurrent == true && edgeBackUiEpoch === epoch
+
+    internal fun currentEdgeBackDrawingScope(): ProbeEdgeBackScope? = edgeBackAdmission?.currentDrawingScope()
+    internal fun onEdgeBackDrawingLost(surface: ProbeEdgeBackSurfaceLease) { edgeBackAdmission?.onDrawingLost(surface) }
+    internal fun beginEdgeBack(selection: ProbePageRuntime.SelectionBinding, imeVisible: Boolean,
+        geometry: WatchEdgeBackGeometry?, drawing: ProbeEdgeBackDrawing, eligible: () -> Boolean): Any? {
+        if (imeVisible || geometry == null) return null
+        val admission = edgeBackAdmission ?: return null
+        val surface = drawing.claim(selection, geometry, eligible) ?: return null
+        try {
+            return admission.begin(selection, geometry, surface).also { if (it == null) surface.releaseUnadmitted() }
+        } catch (failure: Throwable) {
+            surface.releaseUnadmitted()
+            throw failure
+        }
+    }
+    internal fun moveEdgeBack(token: Any, distancePx: Double) { edgeBackAdmission?.drag(token, distancePx) }
+    internal fun settleEdgeBack(token: Any, navigate: Boolean, scope: CoroutineScope, eligible: () -> Boolean): Boolean =
+        edgeBackAdmission?.settle(token, navigate, scope, eligible) == true
+    internal fun onEdgeBackGeometryChanged(geometry: WatchEdgeBackGeometry?) { edgeBackAdmission?.onGeometryChanged(geometry) }
+    internal fun recheckEdgeBack() { edgeBackAdmission?.recheck() }
+    internal fun isCurrentEdgeBack(token: Any): Boolean = edgeBackAdmission?.isCurrent(token) == true
+    internal fun cancelEdgeBack(token: Any) { edgeBackAdmission?.cancel(token) }
+    internal fun completeEdgeBack(token: Any) { edgeBackAdmission?.complete(token) }
+
+    /** Claim reads live command/draft owners; visibility retirement must not become an input commit. */
+    private fun edgeBackUiBlocked(): Boolean {
+        val actual = probeViewModel.uiState.value
+        val input = probeViewModel.playbackInput
+        if (probeViewModel.pageMotionBlocked || input.busy || probeViewModel.mediaVolume.busy || probeViewModel.mediaOutput.busy ||
+            actual.isReading || actual.playbackCommandPending || probeViewModel.playbackCommandBusy || actual.sleepTimerCommandPending || radioViewModel.state.value.working ||
+            input.rotaryPending.value || input.mainState.value.phase != PlaybackProgressInputPhase.IDLE ||
+            input.independentState.value.phase != PlaybackProgressInputPhase.IDLE || preferencesViewModel.uiState.value.isSaving ||
+            lyricsEntryViewModel.uiState.value.saving || lyricsDisplayViewModel.editor.state.value.working ||
+            appearanceViewModel.state.value.busy || dspViewModel.state.value.working || metingSettingsViewModel.state.value.working ||
+            aboutViewModel.state.value.working ||
+            backupViewModel.state.value.working || playlistsViewModel.uiState.value.saving || playlistEntryViewModel.uiState.value.saving ||
+            fileOperationsViewModel.state.value.working || libraryViewModel.uiState.value.sortSaving || sourcesViewModel.uiState.value.working) return true
+        val files = fileOperationsViewModel.state.value
+        val local = libraryViewModel.uiState.value
+        val source = sourcesViewModel.uiState.value
+        val lists = playlistsViewModel.uiState.value
+        return when (actual.page) {
+            ProbePage.RADIO -> radioViewModel.state.value.confirmation != null || radioViewModel.state.value.cleanupPending
+            ProbePage.ONLINE, ProbePage.LISTEN_NOW -> onlineViewModel.state.value.screen != OnlineScreen.HOME
+            ProbePage.SEARCH -> onlineViewModel.state.value.screen !in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG) ||
+                local.playDraft != null || local.playPreparing
+            ProbePage.LIBRARY -> local.sortEdit != null || local.playDraft != null || local.playPreparing ||
+                files.draft != null || files.editor != null || files.preview != null || files.recovery != null ||
+                local.screen == LibraryScreen.SOURCES && (source.selected != null || source.importPreview != null ||
+                    source.removePreview != null || source.relinkPreview != null || source.relinkUndoPreview != null ||
+                    source.filterDraft != null || source.awaitingPicker || source.drainingPicker)
+            ProbePage.PLAYLISTS -> lists.screen !in setOf(PlaylistScreen.CATALOG, PlaylistScreen.DETAILS) ||
+                lists.nameDraft != null || lists.playDraft != null || lists.playPending ||
+                playlistEntryViewModel.uiState.value.screen != PlaylistPickerScreen.NONE
+            ProbePage.SETTINGS_LIBRARY -> source.filterDraft != null || source.awaitingPicker || source.drainingPicker
+            ProbePage.HELP -> aboutViewModel.state.value.pickerRequest != null || aboutViewModel.state.value.waitingForPicker
+            ProbePage.METING -> metingSettingsViewModel.state.value.draft != null || metingSettingsViewModel.state.value.deleteConfirmation ||
+                metingSettingsViewModel.state.value.report != null
+            ProbePage.DSP -> dspViewModel.state.value.previewEnabled
+            ProbePage.BACKUP -> backupViewModel.state.value.page != BackupUiPage.HOME || backupViewModel.state.value.targetPickerPending ||
+                backupViewModel.state.value.pickerPending
+            ProbePage.LYRICS_FONTS, ProbePage.LYRICS_ASSOCIATION, ProbePage.LYRICS_OFFSET,
+                ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP -> true
+            else -> false
+        }
+    }
+
+    /** A finite call sequence uses the existing owners, with no additional observer registrations. */
+    private fun edgeUiTransitions(vararg calls: () -> Unit) {
+        var failure: Throwable? = null
+        calls.forEach { call -> try { call() } catch (error: Throwable) {
+            if (failure == null) failure = error else if (failure !== error) failure?.addSuppressed(error)
+        } }
+        failure?.let { throw it }
+    }
+
+    private fun hideEdgeBackUi(token: Any) {
+        val presentation = uiPresentationBinding ?: error("Page motion has no current presentation")
+        check(probeViewModel.beginPageMotion(token, presentation)) { "Page motion admission is unavailable" }
+        val route = probeViewModel.uiState.value.page
+        val localScreen = libraryViewModel.uiState.value.screen
+        edgeUiTransitions(
+            ::updateFeatureVisibility,
+            { if (route in setOf(ProbePage.LIBRARY, ProbePage.SEARCH)) libraryViewModel.onHidden() },
+            { if (route == ProbePage.LIBRARY && localScreen == LibraryScreen.SOURCES || route == ProbePage.SETTINGS_LIBRARY) sourcesViewModel.onHidden() },
+            { if (route == ProbePage.LIBRARY && localScreen in setOf(LibraryScreen.HISTORY, LibraryScreen.STATISTICS) ||
+                route == ProbePage.LISTEN_NOW && onlineViewModel.state.value.screen == OnlineScreen.HOME) listeningViewModel.onHidden() },
+            { if (route == ProbePage.PLAYLISTS) playlistsViewModel.onHidden() },
+            transferViewModel::visibilityChanged)
+    }
+
+    private fun restoreEdgeBackUi() {
+        val runtime = pageRuntime ?: return
+        val binding = uiPresentationBinding ?: return
+        val route = probeViewModel.uiState.value.page
+        val source = runtime.sourceEpoch.value
+        val window = runtime.windowEpoch.value
+        val epoch = edgeBackUiEpoch
+        fun current(): Boolean = !edgeBackInProgress && binding.isCurrent && uiPresentationBinding === binding && featureForeground &&
+            watchWindowRuntime?.visibility?.value?.visible == true && probeViewModel.uiState.value.page == route &&
+            runtime.sourceEpoch.value === source && runtime.windowEpoch.value === window && edgeBackUiEpoch === epoch
+        val localScreen = libraryViewModel.uiState.value.screen
+        val onlineScreen = onlineViewModel.state.value.screen
+        edgeUiTransitions(
+            ::updateFeatureVisibility,
+            { if (current() && (route == ProbePage.LIBRARY || route == ProbePage.SEARCH &&
+                onlineScreen in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG))) libraryViewModel.onVisible() },
+            { if (current() && (route == ProbePage.LIBRARY && localScreen == LibraryScreen.SOURCES || route == ProbePage.SETTINGS_LIBRARY))
+                sourcesViewModel.onVisible(libraryViewModel.navigation.value) },
+            { if (current() && (route == ProbePage.LIBRARY && localScreen in setOf(LibraryScreen.HISTORY, LibraryScreen.STATISTICS) ||
+                route == ProbePage.LISTEN_NOW && onlineScreen == OnlineScreen.HOME)) listeningViewModel.onVisible(
+                    if (route == ProbePage.LISTEN_NOW) LibraryScreen.HISTORY else localScreen) },
+            { if (current() && route == ProbePage.PLAYLISTS) playlistsViewModel.onVisible() },
+            { if (current() && route == ProbePage.BACKUP && !backupViewModel.state.value.targetPickerPending) backupViewModel.setVisible(true) },
+            { if (current()) transferViewModel.visibilityChanged() })
     }
 
     internal fun openProjectPage(url: String) {
@@ -707,6 +879,7 @@ private fun ProbeApp(
     appearanceViewModel: AppearanceViewModel,
     transferViewModel: WatchTransferViewModel,
     onlineViewModel: OnlineViewModel,
+    radioViewModel: io.github.onlinemo.meloxwatch.ui.radio.LocalRadioViewModel,
     metingSettingsViewModel: MetingSettingsViewModel,
     metadataLookupViewModel: LocalMetadataLookupViewModel,
     dspViewModel: DspViewModel,
@@ -725,6 +898,7 @@ private fun ProbeApp(
     activity: MainActivity,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val outputs by viewModel.mediaOutput.state.collectAsStateWithLifecycle()
     val libraryNavigation by libraryViewModel.navigation.collectAsStateWithLifecycle()
     val app = activity.application as MeloXApplication
     val windowVisibility by watchWindowRuntime.visibility.collectAsStateWithLifecycle()
@@ -737,6 +911,7 @@ private fun ProbeApp(
     }
     val transfer by transferViewModel.state.collectAsStateWithLifecycle()
     val online by onlineViewModel.state.collectAsStateWithLifecycle()
+    val radio by radioViewModel.state.collectAsStateWithLifecycle()
     val meting by metingSettingsViewModel.state.collectAsStateWithLifecycle()
     val metadataLookup by metadataLookupViewModel.state.collectAsStateWithLifecycle()
     val dsp by dspViewModel.state.collectAsStateWithLifecycle()
@@ -756,6 +931,8 @@ private fun ProbeApp(
     val fullWindowCircle = completeRoundClipInWindow(activity)
     val physicalCircle = fullWindowCircle.takeIf { LocalConfiguration.current.isScreenRound }
     val presented = activityBinding.isCurrent && windowVisibility.visible
+    val edgeUiEpoch = activity.edgeBackUiEpoch
+    val edgeUiVisible = !activity.edgeBackInProgress
     DisposableEffect(watchWindowRuntime, presented) {
         val lease = if (presented) watchWindowRuntime.acquirePowerLease() else null
         onDispose { lease?.close() }
@@ -796,19 +973,26 @@ private fun ProbeApp(
         if (state.page.isPreferencesEditorPage() || state.page == ProbePage.SLEEP_TIMER_NOTIFICATIONS) preferencesViewModel.enterEditor()
         else if (preferences.isEditing && !viewModel.keepsPreferencesDraftForAppearance()) preferencesViewModel.clearDraft()
     }
-    LifecycleStartEffect(state.page, backup.targetPickerPending, windowVisibility.visible) {
-        val libraryVisible = (state.page == ProbePage.LIBRARY || state.page == ProbePage.BACKUP && backup.targetPickerPending) &&
+    LaunchedEffect(state.page) {
+        if (activityBinding.isCurrent && state.page == ProbePage.SEARCH && library.screen != LibraryScreen.SEARCH) {
+            libraryViewModel.clearSearch()
+        }
+    }
+    val searchResultsVisible = state.page == ProbePage.SEARCH &&
+        online.screen in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG)
+    LifecycleStartEffect(state.page, searchResultsVisible, backup.targetPickerPending, windowVisibility.visible, edgeUiEpoch) {
+        val libraryVisible = edgeUiVisible && (state.page == ProbePage.LIBRARY || searchResultsVisible || state.page == ProbePage.BACKUP && backup.targetPickerPending) &&
             windowVisibility.visible
         if (activityBinding.isCurrent && libraryVisible) libraryViewModel.onVisible()
         onStopOrDispose {
-            if (activityBinding.isCurrent && libraryVisible) libraryViewModel.onHidden()
+            if (activityBinding.isCurrent && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch) && libraryVisible) libraryViewModel.onHidden()
         }
     }
-    LifecycleStartEffect(playlistsViewModel, state.page, windowVisibility.visible) {
-        val visible = state.page == ProbePage.PLAYLISTS && windowVisibility.visible
+    LifecycleStartEffect(playlistsViewModel, state.page, windowVisibility.visible, edgeUiEpoch) {
+        val visible = edgeUiVisible && state.page == ProbePage.PLAYLISTS && windowVisibility.visible
         if (activityBinding.isCurrent && visible) playlistsViewModel.onVisible()
         onStopOrDispose {
-            if (activityBinding.isCurrent && visible) playlistsViewModel.onHidden()
+            if (activityBinding.isCurrent && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch) && visible) playlistsViewModel.onHidden()
         }
     }
     LaunchedEffect(state.page, library.screen, library.detail) {
@@ -827,16 +1011,19 @@ private fun ProbeApp(
             libraryViewModel.navigation.value)
     }
     SideEffect { synchronizeSourcesRoute() }
-    LifecycleStartEffect(state.page, library.screen, libraryNavigation, windowVisibility.visible) {
-        val sourcesVisible = windowVisibility.visible && (state.page == ProbePage.LIBRARY && library.screen == LibraryScreen.SOURCES ||
+    val listenNowVisible = state.page == ProbePage.LISTEN_NOW && online.screen == OnlineScreen.HOME
+    LifecycleStartEffect(state.page, library.screen, listenNowVisible, libraryNavigation, windowVisibility.visible, edgeUiEpoch) {
+        val sourcesVisible = edgeUiVisible && windowVisibility.visible && (state.page == ProbePage.LIBRARY && library.screen == LibraryScreen.SOURCES ||
             state.page == ProbePage.SETTINGS_LIBRARY)
-        val listeningVisible = windowVisibility.visible && state.page == ProbePage.LIBRARY &&
-            library.screen in setOf(LibraryScreen.HISTORY, LibraryScreen.STATISTICS)
+        val listeningVisible = edgeUiVisible && windowVisibility.visible && (state.page == ProbePage.LIBRARY &&
+            library.screen in setOf(LibraryScreen.HISTORY, LibraryScreen.STATISTICS) ||
+            state.page == ProbePage.LISTEN_NOW && online.screen == OnlineScreen.HOME)
         if (activityBinding.isCurrent && sourcesVisible) sourcesViewModel.onVisible(libraryNavigation)
-        if (activityBinding.isCurrent && listeningVisible) listeningViewModel.onVisible(library.screen)
+        if (activityBinding.isCurrent && listeningVisible) listeningViewModel.onVisible(
+            if (state.page == ProbePage.LISTEN_NOW) LibraryScreen.HISTORY else library.screen)
         onStopOrDispose {
-            if (activityBinding.isCurrent && sourcesVisible) sourcesViewModel.onHidden()
-            if (activityBinding.isCurrent && listeningVisible) listeningViewModel.onHidden()
+            if (activityBinding.isCurrent && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch) && sourcesVisible) sourcesViewModel.onHidden()
+            if (activityBinding.isCurrent && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch) && listeningVisible) listeningViewModel.onHidden()
         }
     }
     val savedPages = rememberSaveableStateHolder()
@@ -972,6 +1159,7 @@ private fun ProbeApp(
         retryStorage = backupViewModel::retryStorage)
     val back: () -> Unit = {
         when {
+            state.page == ProbePage.RADIO && radioViewModel.back() -> Unit
             state.page == ProbePage.BACKUP && backup.targetPickerPending -> {
                 backupViewModel.pendingRelinkTargetRequest?.let { backupViewModel.relinkTargetPicked(it, null) }
             }
@@ -983,7 +1171,14 @@ private fun ProbeApp(
                 lyricsEntryViewModel.cancelOffset()
                 viewModel.showPage(ProbePage.LYRICS_OPTIONS)
             }
-            state.page == ProbePage.ONLINE && onlineViewModel.back() -> Unit
+            state.page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW) && onlineViewModel.back() -> Unit
+            state.page == ProbePage.SEARCH && online.screen in setOf(OnlineScreen.TRACK_ACTION, OnlineScreen.LOGIN,
+                OnlineScreen.LOGOUT_CONFIRM) && onlineViewModel.back() -> Unit
+            state.page == ProbePage.SEARCH && (library.playDraft != null || library.playPreparing) -> libraryViewModel.cancelPlay()
+            state.page == ProbePage.SEARCH -> {
+                libraryViewModel.cancelSearch()
+                viewModel.returnFromPage()
+            }
             state.page == ProbePage.HELP && about.page != HelpPage.OVERVIEW -> {
                 aboutViewModel.show(if (about.page == HelpPage.LICENSE_TEXT) HelpPage.LICENSES else HelpPage.OVERVIEW)
             }
@@ -1018,21 +1213,39 @@ private fun ProbeApp(
                 preferencesViewModel.clearDraft()
                 viewModel.showPage(ProbePage.SLEEP_TIMER)
             }
-            state.page in setOf(ProbePage.SEEK, ProbePage.VOLUME, ProbePage.SLEEP_TIMER,
+            state.page in setOf(ProbePage.SEEK, ProbePage.VOLUME, ProbePage.OUTPUT, ProbePage.SLEEP_TIMER,
                 ProbePage.PLAYBACK_ACTIONS, ProbePage.PLAYBACK_DETAILS, ProbePage.QUEUE, ProbePage.HOME) -> viewModel.returnFromPage()
-            state.page == ProbePage.LIBRARY && libraryViewModel.back() -> Unit
+            state.page == ProbePage.LIBRARY && libraryViewModel.back() -> {
+                if (libraryViewModel.uiState.value.screen == LibraryScreen.SEARCH && viewModel.libraryReturnsToSearch()) {
+                    viewModel.returnFromPage()
+                }
+            }
             state.page == ProbePage.LIBRARY || state.page == ProbePage.PLAYLISTS || state.page.isSettingsRoute() -> viewModel.returnFromPage()
-            state.page in setOf(ProbePage.ONLINE, ProbePage.TRANSFER, ProbePage.BACKUP, ProbePage.HELP, ProbePage.DEVICE,
+            state.page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.RADIO, ProbePage.TRANSFER, ProbePage.BACKUP, ProbePage.HELP, ProbePage.DEVICE,
                 ProbePage.INPUT, ProbePage.MEDIA, ProbePage.TREE) -> viewModel.returnFromPage()
             else -> returnHome()
         }
     }
     // 聆听主页交还系统返回；菜单消费返回恢复来源页，避免主页与菜单循环。
     BackHandler(enabled = state.page != ProbePage.PLAYBACK, onBack = back)
+    var exactSelection by remember(pageRuntime) { mutableStateOf<ProbePageRuntime.SelectionBinding?>(null) }
     var playbackBackgroundPage by remember(pageRuntime) { mutableStateOf<ProbePageRuntime.PageBinding?>(null) }
+    val edgeDensity = LocalDensity.current
+    val edgeIme = WindowInsets.ime
+    val edgeRound = screenShape == ScreenShape.ROUND || LocalConfiguration.current.isScreenRound
+    var edgeGeometry by remember(activityBinding) { mutableStateOf<WatchEdgeBackGeometry?>(null) }
+    val edgeSource by pageRuntime.sourceEpoch.collectAsStateWithLifecycle()
+    val edgeWindow by pageRuntime.windowEpoch.collectAsStateWithLifecycle()
+    val edgeEpoch = remember(state.page, activityBinding, exactSelection, edgeSource, edgeWindow) { Any() }
+    val edgeDrawing = key(edgeEpoch, edgeGeometry) {
+        val layer = rememberGraphicsLayer()
+        remember(layer) { ProbeEdgeBackDrawing(layer, activity::currentEdgeBackDrawingScope) }
+    }
+    DisposableEffect(edgeDrawing) { onDispose { edgeDrawing.close() } }
     val renderPage: @Composable (ProbePage, Boolean, ProbePageRuntime.SelectionBinding?) -> Unit = { page, active, selection ->
         val exactPage = rememberProbePresentedPage(pageRuntime, page.presentationKind(), selection, active && presented)
         val visiblePage = exactPage?.visibleNow == true
+        SideEffect { if (page == state.page) edgeDrawing.notePresented(exactPage) }
         DisposableEffect(exactPage, visiblePage, page) {
             if (visiblePage && page in setOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS)) {
                 playbackBackgroundPage = exactPage
@@ -1042,7 +1255,12 @@ private fun ProbeApp(
         DisposableEffect(exactPage, page) {
             var entryStarted = false
             var queueStarted = false
+            var outputStarted = false
             val registration = exactPage?.installOverviewObservers {
+                if (outputStarted) {
+                    outputStarted = false
+                    viewModel.mediaOutput.onHidden()
+                }
                 try {
                     if (queueStarted) {
                         queueStarted = false
@@ -1058,6 +1276,10 @@ private fun ProbeApp(
                 }
             }
             if (registration?.isCurrent == true) {
+                if (page == ProbePage.OUTPUT) {
+                    outputStarted = true
+                    viewModel.mediaOutput.onVisible()
+                }
                 entryStarted = true
                 playlistEntryViewModel.onVisible(when (page) {
                     ProbePage.PLAYLISTS -> PlaylistEntrySurface.PLAYLISTS
@@ -1112,7 +1334,7 @@ private fun ProbeApp(
                 { keys: List<Any> ->
                     if (exactPage?.visibleNow == true) {
                         visibleKeys = keys
-                        if (page == ProbePage.LIBRARY) libraryViewModel.setVisibleItemKeys(keys)
+                        if (page in setOf(ProbePage.LIBRARY, ProbePage.SEARCH)) libraryViewModel.setVisibleItemKeys(keys)
                         if (page == ProbePage.QUEUE) queueViewModel.setVisibleItemKeys(queueRowsIdentity, keys)
                     }
                 }
@@ -1132,7 +1354,18 @@ private fun ProbeApp(
                 ProbePage.LIBRARY -> if (library.level != LibraryLevel.BROWSE) library.level.name to 0L
                     else "${library.level}:${library.screen}:${library.page?.view?.viewId}:${library.artworkRefreshPreview?.refreshId}" to library.pageStart
                 ProbePage.APPEARANCE -> appearanceSection.name to 0L
-                ProbePage.ONLINE -> "${online.screen}:${online.snapshot?.id}" to online.pageStart
+                ProbePage.ONLINE, ProbePage.LISTEN_NOW -> "${online.screen}:${online.snapshot?.id}" to online.pageStart
+                ProbePage.SEARCH -> "${online.screen}:${online.snapshot?.id}:${library.page?.view?.viewId}:${online.pageStart}:${library.pageStart}" to 0L
+                ProbePage.RADIO -> {
+                    val stage = when {
+                        radio.cleanupPending -> "cleanup"
+                        radio.submitting -> "submitting"
+                        radio.working -> "preparing"
+                        radio.confirmation != null -> "confirm"
+                        else -> "browse"
+                    }
+                    "radio:$stage:${radio.confirmation?.command?.operationId}" to 0L
+                }
                 ProbePage.HELP -> "${about.page}:${about.guideStep}:${about.licenseId}" to 0L
                 ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP ->
                     "${metadataLookup.kind}:${metadataLookup.preview?.id}:${metadataLookup.candidates.firstOrNull()?.id}" to 0L
@@ -1215,7 +1448,7 @@ private fun ProbeApp(
                             if (page in setOf(ProbePage.HOME, ProbePage.SEEK, ProbePage.VOLUME)) viewModel.setPlaybackInputFocused(page, within, direct)
                         },
                         onVisibleKeys = recordVisibleKeys,
-                        compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE) || page.isSettingsRoute(),
+                        compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE, ProbePage.LISTEN_NOW, ProbePage.SEARCH, ProbePage.OUTPUT) || page.isSettingsRoute(),
                         transparent = page == ProbePage.QUEUE,
                         headerTitle = stringResource(when (page) {
                             ProbePage.LIBRARY -> libraryPageTitle(library)
@@ -1266,12 +1499,79 @@ private fun ProbeApp(
                                 }
                                 homeContent(state, viewModel, playlistEntry, playlistEntryViewModel, queue, queueViewModel,
                                     onLibrary = { libraryViewModel.showHub(); viewModel.showPage(ProbePage.LIBRARY) },
-                                    onSearch = { libraryViewModel.show(LibraryScreen.SEARCH); viewModel.showPage(ProbePage.LIBRARY) },
+                                    onListenNow = {
+                                        if (onlineViewModel.prepareListenNow()) viewModel.showPage(ProbePage.LISTEN_NOW)
+                                    },
+                                    onSearch = {
+                                        if (onlineViewModel.prepareSharedSearch()) {
+                                            libraryViewModel.clearSearch()
+                                            viewModel.showPage(ProbePage.SEARCH)
+                                        }
+                                    },
                                     visible = visiblePage, visibleNow = { exactPage?.visibleNow == true })
                             }
                             ProbePage.HELP -> watchHelpContent(about, aboutViewModel, onBack = back,
                                 onLibrary = { viewModel.showPage(ProbePage.LIBRARY) }, onExternal = activity::openProjectPage,
                                 onSettings = { viewModel.showPage(ProbePage.SETTINGS) })
+                            ProbePage.RADIO -> localRadioContent(radio, radioViewModel,
+                                visiblePage && !state.playbackCommandPending && state.playback.isConnected,
+                                visibleNow = { exactPage?.visibleNow == true && viewModel.canUsePage(ProbePage.RADIO) },
+                                onLibrary = { if (exactPage?.visibleNow == true) viewModel.showPage(ProbePage.LIBRARY) })
+                            ProbePage.LISTEN_NOW -> {
+                                onlineContent(online, onlineViewModel, visiblePage, visibleKeys = visibleKeys, listenNow = true)
+                                if (online.screen == OnlineScreen.HOME) listenNowRecentContent(listening, listeningViewModel,
+                                    openTrack = { key -> if (exactPage?.visibleNow == true) {
+                                        libraryViewModel.show(LibraryScreen.HISTORY)
+                                        libraryViewModel.openTrackFromHistory(key)
+                                        viewModel.showPage(ProbePage.LIBRARY)
+                                    } }, openHistory = { if (exactPage?.visibleNow == true) {
+                                        libraryViewModel.show(LibraryScreen.HISTORY)
+                                        viewModel.showPage(ProbePage.LIBRARY)
+                                    } })
+                            }
+                            ProbePage.SEARCH -> {
+                                val resultsVisible = online.screen in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG)
+                                val submitSearch = {
+                                    if (exactPage?.visibleNow == true && viewModel.canUsePage(ProbePage.SEARCH) &&
+                                        library.searchInputValid && library.searchDraft.isNotBlank()) {
+                                        libraryViewModel.submitSearch()
+                                        onlineViewModel.searchShared(library.searchDraft)
+                                    }
+                                }
+                                if (resultsVisible) item(key = "search:input") {
+                                    WatchSearchField(library.searchDraft, { value ->
+                                        if (exactPage?.visibleNow == true) {
+                                            libraryViewModel.updateSearch(value)
+                                            onlineViewModel.editSharedSearch(value)
+                                        }
+                                    }, submitSearch, visiblePage, placeholder = R.string.watch_search_placeholder)
+                                    WatchActionRow(stringResource(R.string.library_search),
+                                        enabled = visiblePage && library.searchInputValid && library.searchDraft.isNotBlank(), onClick = submitSearch)
+                                    if (library.searchDraft.isNotEmpty()) WatchActionRow(stringResource(R.string.library_search_clear), enabled = visiblePage) {
+                                        if (exactPage?.visibleNow == true) {
+                                            libraryViewModel.clearSearch()
+                                            onlineViewModel.editSharedSearch("")
+                                        }
+                                    }
+                                }
+                                if (resultsVisible) item(key = "search:online-title") {
+                                    WatchSectionTitle(stringResource(R.string.watch_search_online))
+                                }
+                                onlineContent(online, onlineViewModel, visiblePage, visibleKeys = visibleKeys, sharedSearch = true,
+                                    onSearchHistorySelection = libraryViewModel::updateSearch)
+                                if (resultsVisible) {
+                                    item(key = "search:local-title") { WatchSectionTitle(stringResource(R.string.watch_search_local)) }
+                                    librarySearchResults(library, libraryViewModel, state.playbackCommandPending || !state.playback.isConnected,
+                                        viewModel::playLibraryView, onDetail = { track -> if (exactPage?.visibleNow == true) {
+                                            libraryViewModel.openDetail(track)
+                                            if (libraryViewModel.uiState.value.screen == LibraryScreen.DETAIL) viewModel.showPage(ProbePage.LIBRARY)
+                                        } }, onSources = { if (exactPage?.visibleNow == true) {
+                                            onlineViewModel.editSharedSearch("")
+                                            libraryViewModel.show(LibraryScreen.SOURCES)
+                                            viewModel.showPage(ProbePage.LIBRARY)
+                                        } })
+                                }
+                            }
                             ProbePage.ONLINE -> onlineContent(online, onlineViewModel, visiblePage, visibleKeys = visibleKeys,
                                 onMetingSettings = { viewModel.showPage(ProbePage.METING) })
                             ProbePage.METING -> item(key = "meting:settings") {
@@ -1323,6 +1623,7 @@ private fun ProbeApp(
                                         onFonts = { viewModel.showPage(ProbePage.LYRICS_FONTS) },
                                         onLookup = { if (exactPage?.visibleNow == true) viewModel.showPage(ProbePage.LOCAL_LYRICS_LOOKUP) },
                                         onRetry = { if (exactPage?.visibleNow == true) lyricsEntryViewModel.retry() },
+                                        displayPreferences = displaySettings.confirmedPreferences(),
                                         onBack = back)
                                 }
                             }
@@ -1427,6 +1728,7 @@ private fun ProbeApp(
                             }
                             ProbePage.SEEK -> item { SeekControls(state, viewModel) }
                             ProbePage.VOLUME -> item { MediaVolumeControls(viewModel) }
+                            ProbePage.OUTPUT -> outputSelectionContent(outputs, viewModel.mediaOutput, visiblePage) { exactPage?.visibleNow == true }
                             ProbePage.SLEEP_TIMER -> item {
                                 SleepTimerControls(state, viewModel) { viewModel.showPage(ProbePage.SLEEP_TIMER_NOTIFICATIONS) }
                             }
@@ -1560,7 +1862,7 @@ private fun ProbeApp(
                                 onSourceTransfer = { viewModel.showPage(ProbePage.TRANSFER) },
                                 onOnline = {
                                     if (exactPage?.visibleNow == true && viewModel.canUsePage(ProbePage.LIBRARY)) {
-                                        viewModel.showPage(ProbePage.ONLINE)
+                                        if (onlineViewModel.prepareListenNow()) viewModel.showPage(ProbePage.ONLINE)
                                     }
                                 })
                             ProbePage.PLAYLISTS -> {
@@ -1612,12 +1914,42 @@ private fun ProbeApp(
             if (page in setOf(ProbePage.LYRICS, ProbePage.LYRICS_FONTS, ProbePage.APPEARANCE)) renderContent()
             else ProbeThemeUiFonts(app, exactPage, appearance.theme,
                 probePageVisibleText(page, state, library, queue, playlists, playlistEntry, visibleKeys,
-                    online = online, meting = meting, about = about, dspText = dspText),
+                    online = online, meting = meting, about = about, dspText = dspText, listening = listening),
                 textIssue = dspText.issue, onRetireText = retireDspText, content = renderContent)
         }
     }
+    val edgeSettlementScope = rememberCoroutineScope()
+    SideEffect { activity.recheckEdgeBack() }
+    val edgeCallbacks = WatchEdgeBackCallbacks(
+        begin = { exactSelection?.let {
+            activity.beginEdgeBack(it, edgeIme.getBottom(edgeDensity) > 0, edgeGeometry, edgeDrawing) {
+                edgeIme.getBottom(edgeDensity) == 0
+            }
+        } },
+        isCurrent = activity::isCurrentEdgeBack, cancel = activity::cancelEdgeBack, complete = activity::completeEdgeBack,
+        drag = activity::moveEdgeBack, settle = { token, navigate, eligible ->
+            activity.settleEdgeBack(token, navigate, edgeSettlementScope) {
+                eligible() && edgeIme.getBottom(edgeDensity) == 0
+            }
+        })
+    val edgeBackdrop = LocalWatchThemeColors.current.background
+    Box(Modifier.fillMaxSize().background(edgeBackdrop).clipToBounds().onGloballyPositioned { coordinates ->
+        val size = coordinates.size
+        val origin = coordinates.positionInWindow()
+        val circle = if (edgeRound) fullWindowCircle?.let {
+            WatchEdgeBackCircle((it.centerX - origin.x).toDouble(), (it.centerY - origin.y).toDouble(), it.radius.toDouble())
+        } else null
+        val nextGeometry = if (size.width <= 0 || size.height <= 0 || edgeRound && circle == null) null else WatchEdgeBackGeometry(
+            size.width.toDouble(), size.height.toDouble(), minOf(24.0 * edgeDensity.density, size.width * 0.18), circle)
+        activity.onEdgeBackGeometryChanged(nextGeometry)
+        edgeGeometry = nextGeometry
+    }.watchEdgeBackInput(activity.edgeBackAvailable && edgeIme.getBottom(edgeDensity) == 0, edgeEpoch, edgeGeometry, edgeCallbacks)) {
+    // Native commands retain only the current surface; hidden content keeps its existing retirement.
+    Box(Modifier.fillMaxSize().drawWithContent {
+        edgeDrawing.draw(this, exactSelection, edgeGeometry, activity.edgeBackInProgress,
+            activity.edgeBackOffsetPx, activity::onEdgeBackDrawingLost)
+    }.background(edgeBackdrop)) {
     if (state.page in setOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS)) {
-        var exactSelection by remember(pageRuntime) { mutableStateOf<ProbePageRuntime.SelectionBinding?>(null) }
         PlaybackBackgroundSurface(playbackBackgroundViewModel, appearance.theme, appearance.background.effective,
             appearance.customImageKey(useDraft = false), playlistEntry.playingTrack,
             preferences.effective.artworkReadPath, library.artworkRevision, playbackBackgroundPage, physicalCircle) {
@@ -1630,13 +1962,17 @@ private fun ProbeApp(
             onPage = { page -> if (page != state.page) viewModel.showPage(page) }, presented = presented,
             presentationOwner = pageRuntime, bindPresentation = pageRuntime::bindSelection,
             onPresentationBound = { exactSelection = it },
-            onPresentationRetired = { retired -> if (exactSelection === retired) exactSelection = null }) { page, active ->
+            onPresentationRetired = { retired -> if (exactSelection === retired) exactSelection = null },
+            isExternalMotion = { activity.edgeBackInProgress }) { page, active ->
             renderPage(page, active, exactSelection)
         }
         }
     } else {
-        val exactSelection = rememberProbeSingleSelection(pageRuntime, state.page, presented)
-        renderPage(state.page, presented, exactSelection)
+        val singleSelection = rememberProbeSingleSelection(pageRuntime, state.page, presented, isMoving = { activity.edgeBackInProgress })
+        SideEffect { exactSelection = singleSelection }
+        renderPage(state.page, presented && !activity.edgeBackInProgress, singleSelection)
+    }
+    }
     }
 }
 
@@ -1854,6 +2190,7 @@ private fun LazyListScope.homeContent(
     queue: QueueViewerState,
     queueModel: QueueViewModel,
     onLibrary: () -> Unit,
+    onListenNow: () -> Unit,
     onSearch: () -> Unit,
     visible: Boolean,
     visibleNow: () -> Boolean,
@@ -1945,13 +2282,12 @@ private fun LazyListScope.homeContent(
     }
     item(key = "menu:playback:timer") { MenuSleepTimer(state, viewModel, visible, visibleNow) }
     homeSection("menu:group:discover", R.string.watch_menu_discover)
-    item { WatchNavigationRow(stringResource(R.string.probe_playback), WatchGlyph.PLAY) { navigate(ProbePage.PLAYBACK) } }
+    item { WatchNavigationRow(stringResource(R.string.watch_listen_now), WatchGlyph.PLAY, enabled = visible) { if (visibleNow()) onListenNow() } }
     item { WatchNavigationRow(stringResource(R.string.library_title), WatchGlyph.LIBRARY, enabled = visible) { if (visibleNow()) onLibrary() } }
-    item { WatchNavigationRow(stringResource(R.string.playlist_heading), WatchGlyph.QUEUE) { navigate(ProbePage.PLAYLISTS) } }
-    item { WatchNavigationRow(stringResource(R.string.online_title), WatchGlyph.MUSIC) { navigate(ProbePage.ONLINE) } }
-    item { WatchNavigationRow(stringResource(R.string.library_search), WatchGlyph.LIBRARY) { if (visibleNow()) onSearch() } }
+    item { WatchNavigationRow(stringResource(R.string.local_radio_title), WatchGlyph.RADIO, enabled = visible) { navigate(ProbePage.RADIO) } }
+    item { WatchNavigationRow(stringResource(R.string.library_search), WatchGlyph.SEARCH) { if (visibleNow()) onSearch() } }
     homeSection("menu:group:device", R.string.watch_menu_device)
-    item { WatchNavigationRow(stringResource(R.string.input_media_volume_title), WatchGlyph.OUTPUT) { navigate(ProbePage.VOLUME) } }
+    item { WatchNavigationRow(stringResource(R.string.output_selection_title), WatchGlyph.OUTPUT) { navigate(ProbePage.OUTPUT) } }
     item { WatchNavigationRow(stringResource(R.string.playback_settings), WatchGlyph.SETTINGS) { navigate(ProbePage.SETTINGS) } }
 }
 
@@ -2120,6 +2456,44 @@ private fun NowPlayingContent(
     val labels = playbackMetadataLabels(state, entry)
     val appearance = LocalWatchAppearance.current
     val heroTitle = compactPlaybackTitle(labels.title, appearance.compactPlaybackTitle)
+    // A required output decision must be reachable before the full-height cover surface.
+    val confirmation = state.outputSafety?.confirmationId
+    val needsAttention = confirmation != null || playback.hasError || state.queueIssue != null ||
+        state.isReading || state.playbackCommandPending
+    if (needsAttention) {
+        val attentionStage = when {
+            confirmation != null -> 0L
+            state.isReading || state.playbackCommandPending -> 1L
+            else -> 2L
+        }
+        ProbePageContent(screenShape, "playback-attention" to attentionStage, visible,
+            ownerKey = ProbePage.PLAYBACK, physicalCircle = physicalCircle, compactRows = true,
+            headerTitle = stringResource(R.string.watch_music_title), showHeaderTitle = false,
+            headerLeftLabel = stringResource(R.string.watch_open_menu), headerLeftGlyph = WatchGlyph.MENU,
+            onHeaderLeft = onMenu, headerMayUse = visibleNow) {
+            confirmation?.let { token ->
+                item(key = "playback:confirm-output") {
+                    ProbeButton(stringResource(R.string.playback_output_confirm_play),
+                        enabled = visible && !state.playbackCommandPending && playback.isConnected) {
+                        if (visibleNow()) viewModel.confirmOutputAndPlay(token)
+                    }
+                    BodyText(stringResource(R.string.playback_output_confirmation))
+                }
+            }
+            item(key = "playback:attention-status") {
+                PlaybackStatus(state, viewModel, visibleNow, showConfirmation = false)
+                OperationStatus(state,
+                    onCancel = { if (visibleNow()) viewModel.cancelFileRead() },
+                    onRetryQueue = { if (visibleNow()) viewModel.retryQueueRestore() })
+            }
+            if (confirmation == null && !state.isReading && !state.playbackCommandPending) {
+                item(key = "playback:attention-transport") {
+                    WatchTransport(state, viewModel, 48.dp, horizontal = true, visibleNow = visibleNow)
+                }
+            }
+        }
+        return
+    }
     val coverScale = if (appearance.shrinkPaused && playback.hasMedia && !playback.isPlaying) 0.94f else 1f
     // Hidden pages keep neutral display values without retaining a flow collector or reading its state.
     val volume = if (visible) viewModel.mediaVolume.state.collectAsStateWithLifecycle().value else ServiceMediaVolumeUiState()
@@ -2215,7 +2589,8 @@ private fun NowPlayingContent(
 }
 
 @Composable
-private fun PlaybackStatus(state: ProbeUiState, viewModel: ProbeViewModel, visibleNow: () -> Boolean = { true }) {
+private fun PlaybackStatus(state: ProbeUiState, viewModel: ProbeViewModel, visibleNow: () -> Boolean = { true },
+    showConfirmation: Boolean = true) {
     val playback = state.playback
     BodyText(stringResource(playbackText(playback)))
     if (!playback.isConnected) ProbeButton(stringResource(R.string.probe_reconnect), enabled = !state.isReading) {
@@ -2234,7 +2609,7 @@ private fun PlaybackStatus(state: ProbeUiState, viewModel: ProbeViewModel, visib
         if (playback.hasMedia && !safety.actualOutputKnown && safety.confirmationId == null) {
             BodyText(stringResource(if (safety.expectedOutputKnown) R.string.playback_output_expected else R.string.playback_output_unverified))
         }
-        safety.confirmationId?.let { token ->
+        if (showConfirmation) safety.confirmationId?.let { token ->
             BodyText(stringResource(R.string.playback_output_confirmation))
             ProbeButton(stringResource(R.string.playback_output_confirm_play), enabled = !state.playbackCommandPending && playback.isConnected) {
                 if (visibleNow()) viewModel.confirmOutputAndPlay(token)
@@ -2773,6 +3148,9 @@ private fun appearancePageTitle(section: AppearanceSection): Int = when (section
 
 private fun pageTitle(page: ProbePage): Int = when (page) {
     ProbePage.HOME -> R.string.watch_music_title
+    ProbePage.LISTEN_NOW -> R.string.watch_listen_now
+    ProbePage.RADIO -> R.string.local_radio_title
+    ProbePage.SEARCH -> R.string.library_search
     ProbePage.ONLINE -> R.string.online_title
     ProbePage.METING -> R.string.meting_title
     ProbePage.MEDIA -> R.string.probe_media_title
@@ -2799,6 +3177,7 @@ private fun pageTitle(page: ProbePage): Int = when (page) {
     ProbePage.PLAYLISTS -> R.string.playlist_heading
     ProbePage.SEEK -> R.string.playback_seek_open
     ProbePage.VOLUME -> R.string.input_media_volume_title
+    ProbePage.OUTPUT -> R.string.output_selection_title
     ProbePage.SLEEP_TIMER -> R.string.sleep_timer_title
     ProbePage.SLEEP_TIMER_NOTIFICATIONS -> R.string.prefs_sleep_summary
     ProbePage.LYRICS -> R.string.lyrics_current_line

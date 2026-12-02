@@ -81,6 +81,9 @@ import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyCommands
 import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyState
 import io.github.onlinemo.meloxwatch.ui.playback.MediaVolumeClientContext
 import io.github.onlinemo.meloxwatch.ui.playback.ServiceMediaVolumeClient
+import io.github.onlinemo.meloxwatch.ui.playback.ServiceOutputSelectionClient
+import io.github.onlinemo.meloxwatch.ui.playback.OutputSelectionClientContext
+import io.github.onlinemo.meloxwatch.ui.playback.AndroidOutputSelectionObservation
 import io.github.onlinemo.meloxwatch.ui.playback.ServiceMediaVolumeHost
 import io.github.onlinemo.meloxwatch.ui.playback.mediaVolumeInputAvailable
 import io.github.onlinemo.meloxwatch.ui.playback.playbackPendingForMediaVolume
@@ -93,6 +96,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +113,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 enum class ProbePage {
     HOME,
+    LISTEN_NOW,
+    RADIO,
+    SEARCH,
     ONLINE,
     METING,
     MEDIA,
@@ -145,6 +152,7 @@ enum class ProbePage {
     PLAYLISTS,
     SEEK,
     VOLUME,
+    OUTPUT,
     SLEEP_TIMER,
     SLEEP_TIMER_NOTIFICATIONS,
     HELP,
@@ -260,18 +268,56 @@ class ProbeViewModel(
     private val _uiState = MutableStateFlow(ProbeUiState(page = restoredPage))
     val uiState = _uiState.asStateFlow()
     private val uiPresentation = ProbeUiPresentation()
+    private class PageMotion(val token: Any, val presentation: ProbeUiPresentation.Binding)
+    private var pageMotion: PageMotion? = null
+    private var pageInputPresentation: ProbeUiPresentation.Binding? = null
+    internal val pageMotionBlocked: Boolean get() = pageMotion != null || pageInputPresentation?.isCurrent == false
     private val lyricsChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private var lyricsSeekVisibility: LyricsSeekVisibility? = null
 
     @androidx.annotation.MainThread
     internal fun bindUiPresentation(update: (ProbeUiState) -> Unit, retire: () -> Unit): ProbeUiPresentation.Binding =
-        uiPresentation.bind(_uiState.value, update, retire)
+        uiPresentation.bind(_uiState.value, update, {
+            try {
+                pageMotion?.takeIf { !it.presentation.isCurrent }?.let { endPageMotion(it.token) }
+            } finally { retire() }
+        }).also { pageInputPresentation = it }
+
+    /** Motion revokes input admission without changing the actual Window or focus records. */
+    @androidx.annotation.MainThread
+    internal fun beginPageMotion(token: Any, presentation: ProbeUiPresentation.Binding): Boolean {
+        if (!presentation.isCurrent || pageMotion != null) return false
+        pageMotion = PageMotion(token, presentation)
+        refreshPageMotionInput()
+        return true
+    }
+
+    @androidx.annotation.MainThread
+    internal fun endPageMotion(token: Any): Boolean {
+        if (pageMotion?.token !== token) return false
+        pageMotion = null
+        refreshPageMotionInput()
+        return true
+    }
+
+    private fun refreshPageMotionInput() {
+        inputFocusToken = UUID.randomUUID().toString()
+        publishUiState { it.copy(inputFocusEpoch = inputFocusToken) }
+        // Existing invalidation retains each original future's slot until its real completion.
+        playbackInput.invalidate()
+        mediaVolume.invalidate()
+        synchronizePlaybackVolumeMode()
+        updateVolumeVisibility()
+        updateProgressSampling()
+    }
 
     @androidx.annotation.MainThread
     private fun publishUiState(change: (ProbeUiState) -> ProbeUiState) {
         _uiState.update(change)
         synchronizePlaybackVolumeMode()
+        mediaOutput.contextChanged()
+        if (!_uiState.value.playback.isPlaying) mediaOutput.clearActualOutput()
         // All producers, including file results and controller disconnection, share this path.
         uiPresentation.update(_uiState.value)
         lyricsChanges.tryEmit(Unit)
@@ -287,6 +333,7 @@ class ProbeViewModel(
     private var progressJob: Job? = null
     private var isForeground = false
     private var playbackCommandJob: Job? = null
+    internal val playbackCommandBusy: Boolean get() = playbackCommandJob != null
     private var playbackCommandGeneration = 0L
     private var pendingPlaylistCommand: PendingPlaylistCommand? = null
     private var sleepTimerCommandJob: Job? = null
@@ -301,6 +348,13 @@ class ProbeViewModel(
     private val volumeHost = ServiceMediaVolumeHost(::mediaVolumeContext)
     val mediaVolume = ServiceMediaVolumeClient(viewModelScope, ::mediaVolumeContext,
         volumeHost::dispatch, onSnapshotSettled = ::onMediaVolumeObserved, onUnsettledReply = ::onUnsettledVolumeReply)
+    private val outputObservation = AndroidOutputSelectionObservation(getApplication<Application>())
+    val mediaOutput = ServiceOutputSelectionClient(viewModelScope, ::outputSelectionContext,
+        dispatch = { expected, command, arguments ->
+            val active = controller
+            if (active?.isConnected == true && outputSelectionContext() == expected) active.sendCustomCommand(command, arguments)
+            else null
+        }, onUnsettledReply = ::onUnsettledVolumeReply, observeDevices = outputObservation::observe)
     private val trackInput = ServiceQueueNavigationClient(::queueNavigationContext,
         { expected, command, arguments ->
             val active = controller
@@ -329,8 +383,8 @@ class ProbeViewModel(
     /** Lyrics sample this same controller on Main; they never create another player or clock. */
     val lyricsPlayback = object : io.github.onlinemo.meloxwatch.ui.lyrics.entry.LyricsPlaybackPort {
         override val changes = lyricsChanges
-        override val busy: Boolean get() = _uiState.value.playbackCommandPending ||
-            _uiState.value.sleepTimerCommandPending || mediaVolume.busy || playbackInput.rotaryPending.value ||
+        override val busy: Boolean get() = playbackCommandBusy || _uiState.value.playbackCommandPending ||
+            _uiState.value.sleepTimerCommandPending || mediaVolume.busy || mediaOutput.busy || playbackInput.rotaryPending.value ||
             playbackInput.mainState.value.phase != io.github.onlinemo.meloxwatch.ui.playback.PlaybackProgressInputPhase.IDLE ||
             playbackInput.independentState.value.phase != io.github.onlinemo.meloxwatch.ui.playback.PlaybackProgressInputPhase.IDLE
 
@@ -587,7 +641,7 @@ class ProbeViewModel(
     }
 
     internal fun canUsePage(page: ProbePage): Boolean =
-        _uiState.value.page == page && isForeground && windowFocused && windowPresented
+        _uiState.value.page == page && isForeground && windowFocused && windowPresented && !pageMotionBlocked
 
     fun closeMenu() {
         if (_uiState.value.page != ProbePage.HOME) return
@@ -596,6 +650,9 @@ class ProbeViewModel(
         navigationBookmarks = navigationBookmarks.copy(menuReturn = ProbePage.PLAYBACK)
         changePage(destination, recordEntry = false)
     }
+
+    internal fun libraryReturnsToSearch(): Boolean =
+        navigationBookmarks.parentOf(ProbePage.LIBRARY) == ProbePage.SEARCH
 
     fun returnFromPage() {
         val page = _uiState.value.page
@@ -688,7 +745,7 @@ class ProbeViewModel(
             publishUiState { it.copy(sleepTimerCommandIssue = SleepTimerCommandIssue.CONNECTION) }
             return
         }
-        if (sleepTimerCommandJob?.isActive == true && !replacePending) {
+        if (mediaOutput.busy || sleepTimerCommandJob?.isActive == true && !replacePending) {
             publishUiState { it.copy(sleepTimerCommandIssue = SleepTimerCommandIssue.BUSY) }
             return
         }
@@ -894,7 +951,7 @@ class ProbeViewModel(
     fun playSelection() {
         val activeController = controller ?: return
         val selected = _uiState.value.selectedQueueEntry
-        if (_uiState.value.isReading || _uiState.value.playbackCommandPending) return
+        if (_uiState.value.isReading || playbackCommandBusy || _uiState.value.playbackCommandPending || mediaOutput.busy) return
         if (selected != null && activeController.currentMediaItem?.mediaId != selected.queueEntryId) {
             val selectionGeneration = fileGeneration
             val selectionInputEpoch = inputFocusToken
@@ -935,7 +992,7 @@ class ProbeViewModel(
     /** Transport resumes the current session item; another browsed document remains a separate choice. */
     fun resumeCurrent() {
         val activeController = controller ?: return
-        if (!isForeground || _uiState.value.playbackCommandPending || activeController.currentMediaItem == null) return
+        if (!isForeground || playbackCommandBusy || _uiState.value.playbackCommandPending || mediaOutput.busy || activeController.currentMediaItem == null) return
         playbackInput.invalidate()
         try {
             publishUiState { state -> state.copy(queueIssue = null) }
@@ -951,7 +1008,7 @@ class ProbeViewModel(
     internal suspend fun requestCurrentPlayback(expectedEntry: QueueEntry): Boolean =
         kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
             val active = controller ?: return@withContext false
-            if (!isForeground || !active.isConnected || playbackCommandJob != null || _uiState.value.playbackCommandPending ||
+            if (!isForeground || !active.isConnected || playbackCommandJob != null || mediaOutput.busy || _uiState.value.playbackCommandPending ||
                 active.currentMediaItem?.mediaId != expectedEntry.queueEntryId || !active.isCommandAvailable(Player.COMMAND_PLAY_PAUSE)) {
                 return@withContext false
             }
@@ -968,7 +1025,7 @@ class ProbeViewModel(
         }
 
     fun selectQueueEntry(snapshot: QueueSnapshot, entryId: String) {
-        if (_uiState.value.playbackCommandPending) return
+        if (playbackCommandBusy || _uiState.value.playbackCommandPending || mediaOutput.busy) return
         publishUiState { state -> state.copy(selectedAudio = null, selectedQueueEntry = null) }
         showPage(ProbePage.PLAYBACK)
         startQueueCommand(PlaybackCommands.selectEntry) { PlaybackCommands.selectionArguments(snapshot, entryId) }
@@ -1002,7 +1059,7 @@ class ProbeViewModel(
         kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
             val active = controller
             if (active == null || !isForeground) return@withContext OnlineQueueSubmission(playbackIssue = QueuePlaybackIssue.SOURCE_UNAVAILABLE)
-            if (playbackCommandJob != null) return@withContext OnlineQueueSubmission(catalogIssue = OnlineCatalogIssue.BUSY)
+            if (playbackCommandJob != null || mediaOutput.busy) return@withContext OnlineQueueSubmission(catalogIssue = OnlineCatalogIssue.BUSY)
             val caller = checkNotNull(kotlinx.coroutines.currentCoroutineContext()[Job])
             playbackInput.invalidate()
             mediaVolume.invalidate()
@@ -1029,12 +1086,78 @@ class ProbeViewModel(
             }
         }
 
+    internal fun canStartRadio(): Boolean = canUsePage(ProbePage.RADIO) && controller?.isConnected == true &&
+        !playbackCommandBusy && !mediaOutput.busy
+
+    /** 电台使用原控制器和写命令槽；原operation ACK才可导航，发送后取消由原暂停意图处理。 */
+    internal suspend fun submitRadioQueue(command: LibraryQueueCommand): QueuePlaybackIssue? =
+        kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+            val active = controller
+            if (active == null || !canUsePage(ProbePage.RADIO)) return@withContext QueuePlaybackIssue.SOURCE_UNAVAILABLE
+            if (playbackCommandJob != null || mediaOutput.busy) return@withContext QueuePlaybackIssue.BUSY
+            playbackInput.invalidate()
+            mediaVolume.invalidate()
+            playbackCommandGeneration += 1L
+            val generation = playbackCommandGeneration
+            val marker = Job()
+            var dispatched = false
+            playbackCommandJob = marker
+            try {
+                publishUiState { it.copy(playbackCommandPending = true, queueIssue = null) }
+                mediaVolume.contextChanged()
+                requireLocalStorageReady()
+                currentCoroutineContext().ensureActive()
+                if (generation != playbackCommandGeneration || controller !== active || !canUsePage(ProbePage.RADIO)) {
+                    throw kotlinx.coroutines.CancellationException("Radio presentation retired")
+                }
+                val future = active.sendCustomCommand(PlaybackCommands.replaceLibraryView, PlaybackCommands.libraryArguments(command))
+                dispatched = true
+                val result = awaitRadioResult(future, marker)
+                if (generation != playbackCommandGeneration || controller !== active || !canUsePage(ProbePage.RADIO)) {
+                    throw kotlinx.coroutines.CancellationException("Radio result retired")
+                }
+                val issue = radioCommandResultIssue(result, command.operationId)
+                publishUiState { it.copy(queueIssue = issue) }
+                capturePlayback()
+                issue
+            } finally {
+                // 未发送时没有远端结果要等；发送后的marker仅由原Future listener释放。
+                if (!dispatched) finishRadioCommand(marker)
+            }
+        }
+
+    private suspend fun awaitRadioResult(future: ListenableFuture<SessionResult>, marker: CompletableJob): SessionResult =
+        suspendCancellableCoroutine { continuation ->
+            future.addListener({
+                val result: Result<SessionResult> = try { Result.success(future.get()) }
+                catch (error: Exception) { Result.failure(error) }
+                val settled: Result<SessionResult> = try {
+                    finishRadioCommand(marker)
+                    result
+                }
+                catch (error: Exception) { Result.failure(error) }
+                if (continuation.isActive) continuation.resumeWith(settled)
+            }, mainExecutor)
+            // 调用方取消只退休ACK等待；原会话Future保持可观察，marker取消也不提前让出共同槽。
+        }
+
+    private fun finishRadioCommand(marker: CompletableJob) {
+        if (playbackCommandJob !== marker) return
+        playbackCommandJob = null
+        marker.complete()
+        try { publishUiState { it.copy(playbackCommandPending = false) } }
+        finally {
+            playbackInput.contextChanged()
+            mediaVolume.contextChanged()
+        }
+    }
+
     fun playPlaylistView(command: PlaylistQueueCommand, onResult: (PlaylistUiIssue?) -> Unit) {
         if (controller == null || !isForeground) {
             onResult(PlaylistUiIssue.SOURCE_UNAVAILABLE)
             return
         }
-        if (playbackCommandJob != null || pendingPlaylistCommand != null) {
+        if (playbackCommandJob != null || pendingPlaylistCommand != null || mediaOutput.busy) {
             onResult(PlaylistUiIssue.BUSY)
             return
         }
@@ -1081,6 +1204,7 @@ class ProbeViewModel(
     }
 
     fun previous() {
+        if (playbackCommandBusy || mediaOutput.busy) return
         val active = controller ?: return
         playbackInput.invalidate()
         if (active.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)) active.seekToPreviousMediaItem()
@@ -1088,6 +1212,7 @@ class ProbeViewModel(
     }
 
     fun next() {
+        if (playbackCommandBusy || mediaOutput.busy) return
         val active = controller ?: return
         playbackInput.invalidate()
         if (active.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)) active.seekToNextMediaItem()
@@ -1105,7 +1230,7 @@ class ProbeViewModel(
             onFailure("SOURCE_UNAVAILABLE")
             return
         }
-        if (playbackCommandJob != null) {
+        if (playbackCommandJob != null || mediaOutput.busy) {
             publishUiState { state -> state.copy(queueIssue = QueuePlaybackIssue.BUSY) }
             onFailure("BUSY")
             return
@@ -1207,11 +1332,11 @@ class ProbeViewModel(
     private fun playbackInputContext(): PlaybackPageInputContext {
         val state = _uiState.value
         return PlaybackPageInputContext(state.seekAuthority?.ownerId,
-            inputFocusToken.takeIf { windowFocused && playbackInputFocused },
-            isForeground && windowFocused,
-            state.page == ProbePage.PLAYBACK,
-            state.page == ProbePage.SEEK || state.page == ProbePage.HOME && windowPresented,
-            playbackPendingForMediaVolume(state.playbackCommandPending, mediaVolume.busy, playbackInput.ownsRotaryVolume),
+            inputFocusToken.takeIf { windowFocused && playbackInputFocused && !pageMotionBlocked },
+            isForeground && windowFocused && !pageMotionBlocked,
+            state.page == ProbePage.PLAYBACK && !pageMotionBlocked,
+            (state.page == ProbePage.SEEK || state.page == ProbePage.HOME && windowPresented) && !pageMotionBlocked,
+            playbackPendingForMediaVolume(state.playbackCommandPending || playbackCommandBusy || mediaOutput.busy, mediaVolume.busy, playbackInput.ownsRotaryVolume),
             state.playback.positionMs, state.playback.durationMs,
             state.inputControls, state.controlsStateKey, state.settingsRevision, playbackListHasPriority, rotaryInputFocused,
             if (state.inputControls.rotaryAction == RotaryAction.TRACK) queueNavigationContext().serviceOwnerId else null,
@@ -1225,10 +1350,10 @@ class ProbeViewModel(
         val navigation = extras?.let(QueueNavigationSessionState::fromSessionExtras)
         val backend = extras?.let(PlaybackBackendState::fromSessionExtras)
         // Child slider focus remains in this page. Rotary dispatch independently requires direct focus.
-        val available = isForeground && windowFocused && windowPresented && playbackInputFocused &&
+        val available = isForeground && windowFocused && windowPresented && playbackInputFocused && !pageMotionBlocked &&
             state.page == ProbePage.PLAYBACK && !playbackListHasPriority && active?.isConnected == true &&
             navigation?.sessionId != null && backend?.actualBackend != null && backend.switching != true &&
-            backend.generation == navigation.backendGeneration
+            backend.generation == navigation.backendGeneration && !playbackCommandBusy
         val owner = if (available) "${connectionGeneration}:${navigation.sessionId}:${backend.generation}:${state.controlsStateKey}:${state.settingsRevision}" else null
         return PlaybackVolumeModeContext(owner, state.inputControls)
     }
@@ -1254,10 +1379,10 @@ class ProbeViewModel(
         val active = controller
         val navigation = active?.sessionExtras?.let(QueueNavigationSessionState::fromSessionExtras)
         val backend = active?.sessionExtras?.let(PlaybackBackendState::fromSessionExtras)
-        val eligible = isForeground && windowFocused && playbackInputFocused && rotaryInputFocused &&
+        val eligible = isForeground && windowFocused && playbackInputFocused && rotaryInputFocused && !pageMotionBlocked &&
             state.page == ProbePage.PLAYBACK && !playbackListHasPriority && active?.isConnected == true &&
             backend?.switching != true && backend?.generation == navigation?.backendGeneration &&
-            !state.playbackCommandPending && !mediaVolume.busy
+            !state.playbackCommandPending && !playbackCommandBusy && !mediaVolume.busy && !mediaOutput.busy
         val inputOwner = inputFocusToken.takeIf { eligible }
             ?.let { "$it:${state.controlsStateKey}:${state.settingsRevision}" }
         return QueueNavigationClientContext(connectionGeneration, navigation?.sessionId, navigation?.backendGeneration,
@@ -1266,11 +1391,11 @@ class ProbeViewModel(
 
     private suspend fun acquireSeekBinding(): QueueSeekBinding? {
         val active = controller ?: return null
-        if (!isForeground || !active.isConnected) return null
+        if (!isForeground || playbackCommandBusy || pageMotionBlocked || !active.isConnected) return null
         val result = withTimeoutOrNull(INPUT_COMMAND_TIMEOUT_MS) {
             awaitResult(active.sendCustomCommand(PlaybackCommands.beginSeek, PlaybackCommands.beginSeekArguments()))
         } ?: return null
-        if (controller !== active || !isForeground || result.resultCode != SessionResult.RESULT_SUCCESS) return null
+        if (controller !== active || !isForeground || pageMotionBlocked || result.resultCode != SessionResult.RESULT_SUCCESS) return null
         capturePlayback()
         return PlaybackCommands.readSeekBinding(result.extras).takeIf(::isSeekBindingCurrent)
     }
@@ -1280,7 +1405,7 @@ class ProbeViewModel(
         val active = controller ?: return false
         val authority = QueueSeekSessionState.fromSessionExtras(active.sessionExtras) ?: return false
         val state = _uiState.value
-        return isForeground && active.isConnected && authority.ownerId != null && authority.previewId == binding.previewId &&
+        return isForeground && !playbackCommandBusy && !pageMotionBlocked && active.isConnected && authority.ownerId != null && authority.previewId == binding.previewId &&
             state.seekAuthority?.ownerId == authority.ownerId && state.playback.mediaId == binding.queueEntryId &&
             state.playback.durationMs == binding.durationMs && state.backend?.let {
                 !it.switching && it.actualBackend != null && it.generation == binding.backendGeneration
@@ -1293,9 +1418,21 @@ class ProbeViewModel(
         val result = withTimeoutOrNull(INPUT_COMMAND_TIMEOUT_MS) {
             awaitResult(active.sendCustomCommand(PlaybackCommands.seekQueue, PlaybackCommands.seekArguments(request)))
         } ?: return false
-        if (controller !== active || !isForeground) return false
+        if (controller !== active || !isForeground || pageMotionBlocked) return false
         capturePlayback()
         return result.resultCode == SessionResult.RESULT_SUCCESS
+    }
+
+    private fun outputSelectionContext(): OutputSelectionClientContext {
+        val state = _uiState.value
+        val active = controller
+        val navigation = active?.sessionExtras?.let(QueueNavigationSessionState::fromSessionExtras)
+        val backend = active?.sessionExtras?.let(PlaybackBackendState::fromSessionExtras)
+        val eligible = canUsePage(ProbePage.OUTPUT) && active?.isConnected == true && backend?.switching != true &&
+            backend?.generation == navigation?.backendGeneration && !state.playbackCommandPending && !playbackCommandBusy &&
+            !state.sleepTimerCommandPending && !mediaVolume.busy && !playbackInput.busy
+        return OutputSelectionClientContext(connectionGeneration, navigation?.sessionId, navigation?.backendGeneration,
+            inputFocusToken.takeIf { eligible }, eligible)
     }
 
     private fun mediaVolumeContext(): MediaVolumeClientContext {
@@ -1305,13 +1442,13 @@ class ProbeViewModel(
         val extras = active?.sessionExtras
         val backend = extras?.let { PlaybackBackendState.fromSessionExtras(it) }
         val route = extras?.let { PlaybackRouteSessionState.fromSessionExtras(it) } ?: PlaybackRouteSessionState()
-        val pageVisible = state.page in setOf(ProbePage.PLAYBACK, ProbePage.VOLUME)
+        val pageVisible = state.page in setOf(ProbePage.PLAYBACK, ProbePage.VOLUME) && !pageMotionBlocked
         val owner = inputFocusToken.takeIf { isForeground && windowFocused && playbackInputFocused && pageVisible }
             ?.let { "${state.page.name}:$it:${state.controlsStateKey}:${state.settingsRevision}:${volumeMode.token.takeIf { state.page == ProbePage.PLAYBACK }}" }
         return MediaVolumeClientContext(connectionGeneration, owner, backend?.generation, route,
-            mediaVolumeInputAvailable(foreground = isForeground, windowFocused = windowFocused,
+            mediaVolumeInputAvailable(foreground = isForeground && !pageMotionBlocked, windowFocused = windowFocused,
                 inputFocused = playbackInputFocused, pageVisible = pageVisible, connected = active?.isConnected == true,
-                backendSwitching = backend?.switching == true, playbackPending = state.playbackCommandPending,
+                backendSwitching = backend?.switching == true, playbackPending = state.playbackCommandPending || playbackCommandBusy || mediaOutput.busy,
                 inputBusy = playbackInput.busy, ownsRotaryVolume = playbackInput.ownsRotaryVolume))
     }
 
@@ -1333,7 +1470,8 @@ class ProbeViewModel(
     }
 
     private fun updateVolumeVisibility() {
-        if (isForeground && windowFocused && windowPresented && _uiState.value.page in setOf(ProbePage.PLAYBACK, ProbePage.VOLUME)) mediaVolume.onVisible()
+        if (isForeground && windowFocused && windowPresented && !pageMotionBlocked &&
+            _uiState.value.page in setOf(ProbePage.PLAYBACK, ProbePage.VOLUME)) mediaVolume.onVisible()
         else mediaVolume.onHidden()
     }
 
@@ -1486,7 +1624,7 @@ class ProbeViewModel(
     private fun updateProgressSampling() {
         progressJob?.cancel()
         progressJob = null
-        if (!isForeground || !windowFocused || controller == null) return
+        if (!isForeground || !windowFocused || pageMotionBlocked || controller == null) return
         val page = _uiState.value.page
         if (page !in setOf(ProbePage.HOME, ProbePage.PLAYBACK, ProbePage.SEEK, ProbePage.VOLUME, ProbePage.SLEEP_TIMER)) return
         if (page == ProbePage.HOME && (!windowPresented || !playbackInputFocused)) return
@@ -1513,6 +1651,7 @@ class ProbeViewModel(
         uiPresentation.close()
         onBackground()
         playbackInput.close()
+        mediaOutput.close()
         mediaVolume.close()
         volumeMode.close()
         super.onCleared()
@@ -1562,6 +1701,13 @@ internal fun playlistCommandResultIssue(result: SessionResult, operationId: Stri
         PlaylistUiIssue.SOURCE_CHANGED
     }
 }
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun radioCommandResultIssue(result: SessionResult, operationId: String): QueuePlaybackIssue? = try {
+    if (PlaybackCommands.readReceiptOperation(result.extras) != operationId) QueuePlaybackIssue.SOURCE_CHANGED
+    else if (result.resultCode == SessionResult.RESULT_SUCCESS) null
+    else queueIssue(PlaybackCommands.readFailureCode(result.extras))
+} catch (_: RuntimeException) { QueuePlaybackIssue.SOURCE_CHANGED }
 
 private fun playlistCommandIssue(code: String?): PlaylistUiIssue = when (code) {
     "INCOMPLETE" -> PlaylistUiIssue.INCOMPLETE_SCAN

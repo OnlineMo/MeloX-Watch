@@ -1,6 +1,8 @@
 package io.github.onlinemo.meloxwatch.playback
 
 import android.content.Context
+import android.media.AudioDeviceInfo
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +23,11 @@ import io.github.onlinemo.meloxwatch.data.local.LocalProviderIo
 import io.github.onlinemo.meloxwatch.model.PlaybackBackendKind
 import io.github.onlinemo.meloxwatch.model.UserPreferences
 import io.github.onlinemo.meloxwatch.playback.route.AndroidMusicVolume
+import io.github.onlinemo.meloxwatch.playback.route.AndroidOutputSelectionDevices
+import io.github.onlinemo.meloxwatch.playback.route.OutputSelectionBackend
+import io.github.onlinemo.meloxwatch.playback.route.OutputSelectionReply
+import io.github.onlinemo.meloxwatch.playback.route.OutputSelectionRequest
+import io.github.onlinemo.meloxwatch.playback.route.ServiceOutputSelection
 import io.github.onlinemo.meloxwatch.playback.route.AndroidPlaybackOutputDevices
 import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputDevices
 import io.github.onlinemo.meloxwatch.playback.route.ServicePlaybackOutputSafety
@@ -124,7 +131,24 @@ internal class ServicePlaybackOwner(
     private val mediaVolume = ServiceMediaVolume(musicVolumePort, ::readCurrentRoute)
     private var quarantined: Backend? = null
     private val pausedBackend = QuarantinedPlaybackBackend(releaseGuard)
-    private val outputSafety = ServicePlaybackOutputSafety(outputDevices, ::pauseForOutputSafety)
+    private val outputSelectionDevices = AndroidOutputSelectionDevices(applicationContext)
+    private val outputSelection: ServiceOutputSelection = ServiceOutputSelection(::outputSelectionBackend, outputSelectionDevices::read,
+        pause = {
+            userPause()
+            coordinator?.pauseForInterruption()
+            outputSafety.preferenceChanged()
+        }, submit = { native, identity ->
+            val backend = active
+            if (backend == null || backend !== identity || !hasUsableBackend) false
+            else {
+                val device = native?.let { it as AudioDeviceInfo }
+                val accepted = backend.system?.requestPreferredOutput(device) ?: backend.media3?.requestPreferredOutput(device) ?: false
+                if (accepted) outputSafety.preferenceChanged(device?.id)
+                accepted
+            }
+        })
+    private val outputSafety: ServicePlaybackOutputSafety = ServicePlaybackOutputSafety(outputDevices, ::pauseForOutputSafety,
+        onInventoryChanged = outputSelection::devicesChanged)
     val outputSafetyState get() = outputSafety.state
     private var active: Backend? = createInitialBackend()
     private var coordinator: QueuePlaybackCoordinator? = null
@@ -216,6 +240,29 @@ internal class ServicePlaybackOwner(
         checkMain()
         require(delta == -1 || delta == 1)
         return if (closed) unavailableMediaVolume() else mediaVolume.adjust(delta)
+    }
+
+    fun readOutputSelection(): OutputSelectionReply {
+        checkMain()
+        return outputSelection.read()
+    }
+
+    suspend fun requestOutputSelection(request: OutputSelectionRequest): OutputSelectionReply {
+        checkMain()
+        return outputSelection.request(request)
+    }
+
+    private fun outputSelectionBackend(): OutputSelectionBackend? {
+        val backend = active ?: return null
+        val queues = coordinator ?: return null
+        if (!hasUsableBackend || queues.state.value.preparing) return null
+        val session = queues.navigationSessionState()
+        val sessionId = session.sessionId ?: return null
+        val generation = session.backendGeneration ?: return null
+        readCurrentRoute()
+        if (active !== backend || !hasUsableBackend) return null
+        return OutputSelectionBackend(backend, sessionId, generation,
+            backend.media3 != null || Build.VERSION.SDK_INT >= 28, backend.route.cachedDeviceId())
     }
 
     suspend fun initializePreferences() {

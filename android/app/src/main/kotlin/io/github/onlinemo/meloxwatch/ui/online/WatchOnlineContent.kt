@@ -78,7 +78,10 @@ import kotlinx.coroutines.CancellationException
 
 internal fun LazyListScope.onlineContent(state: OnlineUiState, model: OnlineViewModel, visible: Boolean,
     visibleKeys: List<Any> = emptyList(),
-    onMetingSettings: (() -> Unit)? = null) {
+    onMetingSettings: (() -> Unit)? = null,
+    listenNow: Boolean = false,
+    sharedSearch: Boolean = false,
+    onSearchHistorySelection: ((String) -> Unit)? = null) {
     if (state.busy) item(key = "online:busy") {
         WatchText(state.progress?.let { progress ->
             if (progress.finishingMetadata && progress.reportedTotal != null) {
@@ -112,12 +115,24 @@ internal fun LazyListScope.onlineContent(state: OnlineUiState, model: OnlineView
             if (state.account.account == null) item {
                 WatchActionRow(stringResource(R.string.online_sign_in), primary = true, enabled = !state.busy, onClick = model::beginLogin)
             }
-            item { WatchActionRow(stringResource(R.string.online_playlists), enabled = !state.busy) { model.open(OnlineCatalogKind.PLAYLISTS) } }
-            item { WatchActionRow(stringResource(R.string.online_liked), enabled = !state.busy) { model.open(OnlineCatalogKind.LIKED) } }
-            item { WatchActionRow(stringResource(R.string.online_daily), enabled = !state.busy) { model.open(OnlineCatalogKind.DAILY) } }
-            item { WatchActionRow(stringResource(R.string.online_search), enabled = !state.busy, onClick = model::showSearch) }
-            if (state.account.account != null) item {
-                WatchActionRow(stringResource(R.string.online_sign_out), enabled = !state.busy, onClick = model::showLogoutConfirmation)
+            if (listenNow) {
+                item(key = "listen:daily") { WatchDiscoveryCard(R.string.watch_discovery_for_you, R.string.online_daily, !state.busy) {
+                    model.open(OnlineCatalogKind.DAILY)
+                } }
+                item(key = "listen:liked") { WatchDiscoveryCard(R.string.watch_discovery_favorites, R.string.online_liked, !state.busy) {
+                    model.open(OnlineCatalogKind.LIKED)
+                } }
+                item(key = "listen:playlists") { WatchDiscoveryCard(R.string.library_hub_online, R.string.online_playlists, !state.busy) {
+                    model.open(OnlineCatalogKind.PLAYLISTS)
+                } }
+            } else if (!sharedSearch) {
+                item { WatchActionRow(stringResource(R.string.online_playlists), enabled = !state.busy) { model.open(OnlineCatalogKind.PLAYLISTS) } }
+                item { WatchActionRow(stringResource(R.string.online_liked), enabled = !state.busy) { model.open(OnlineCatalogKind.LIKED) } }
+                item { WatchActionRow(stringResource(R.string.online_daily), enabled = !state.busy) { model.open(OnlineCatalogKind.DAILY) } }
+                item { WatchActionRow(stringResource(R.string.online_search), enabled = !state.busy, onClick = model::showSearch) }
+                if (state.account.account != null) item {
+                    WatchActionRow(stringResource(R.string.online_sign_out), enabled = !state.busy, onClick = model::showLogoutConfirmation)
+                }
             }
             onMetingSettings?.let { open -> item { WatchActionRow(stringResource(R.string.online_meting), onClick = open) } }
         }
@@ -129,12 +144,14 @@ internal fun LazyListScope.onlineContent(state: OnlineUiState, model: OnlineView
             item { WatchActionRow(stringResource(R.string.online_qr_refresh), enabled = !state.busy, onClick = model::refreshLogin) }
         }
         OnlineScreen.SEARCH -> {
-            item(key = "online:search") { WatchSearchField(state.searchDraft, model::editSearch, model::search, !state.busy) }
-            item { WatchActionRow(stringResource(R.string.online_search), primary = true,
-                enabled = !state.busy && state.searchDraft.isNotBlank(), onClick = model::search) }
-            item { WatchActionRow(stringResource(R.string.online_search_clear_input),
-                enabled = !state.busy && state.searchDraft.isNotEmpty(), onClick = model::clearSearchDraft) }
-            item { WatchText(stringResource(R.string.online_search_hint)) }
+            if (!sharedSearch) {
+                item(key = "online:search") { WatchSearchField(state.searchDraft, model::editSearch, model::search, !state.busy) }
+                item { WatchActionRow(stringResource(R.string.online_search), primary = true,
+                    enabled = !state.busy && state.searchDraft.isNotBlank(), onClick = model::search) }
+                item { WatchActionRow(stringResource(R.string.online_search_clear_input),
+                    enabled = !state.busy && state.searchDraft.isNotEmpty(), onClick = model::clearSearchDraft) }
+                item { WatchText(stringResource(R.string.online_search_hint)) }
+            }
             item(key = "online:history-heading") {
                 WatchText(stringResource(R.string.online_search_history), primary = true)
                 WatchText(stringResource(R.string.online_search_history_local))
@@ -144,7 +161,11 @@ internal fun LazyListScope.onlineContent(state: OnlineUiState, model: OnlineView
                     WatchText(stringResource(R.string.online_search_history_empty))
                 }
                 history.queries.forEachIndexed { index, value -> item(key = "online:history:$index") {
-                    WatchContentRow(enabled = !state.busy && history.issue == null, onClick = { model.chooseSearchHistory(history, index) }) {
+                    WatchContentRow(enabled = !state.busy && history.issue == null, onClick = {
+                        if (model.chooseSearchHistory(history, index)) {
+                            onSearchHistorySelection?.invoke(value)
+                        }
+                    }) {
                         OnlineLabel(value, primary = true)
                     }
                 } }
@@ -166,7 +187,7 @@ internal fun LazyListScope.onlineContent(state: OnlineUiState, model: OnlineView
             val snapshot = state.snapshot
             if (snapshot != null) {
                 val indexed = snapshot.kind in setOf(OnlineCatalogKind.LIKED, OnlineCatalogKind.PLAYLIST)
-                item {
+                if (!sharedSearch) item {
                     WatchText(onlineCount(R.plurals.online_loaded_count, snapshot.count))
                     val time = remember(snapshot.cachedAtEpochMs) {
                         DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(snapshot.cachedAtEpochMs))
@@ -175,7 +196,7 @@ internal fun LazyListScope.onlineContent(state: OnlineUiState, model: OnlineView
                     if (!snapshot.complete && !indexed) WatchText(stringResource(R.string.online_more_pages))
                     if (snapshot.missingMetadataCount > 0L) WatchText(stringResource(R.string.online_missing_metadata))
                 }
-                if (state.kind != OnlineCatalogKind.PLAYLISTS && snapshot.count > 0L) item {
+                if (!sharedSearch && state.kind != OnlineCatalogKind.PLAYLISTS && snapshot.count > 0L) item {
                     WatchActionRow(stringResource(R.string.online_play_all), primary = true, enabled = !state.busy, onClick = model::playAll)
                     WatchText(stringResource(R.string.online_complete_list_note))
                 }
@@ -211,6 +232,17 @@ internal fun LazyListScope.onlineContent(state: OnlineUiState, model: OnlineView
             item { WatchText(stringResource(R.string.online_sign_out_confirmation), primary = true) }
             item { WatchActionRow(stringResource(R.string.online_sign_out), enabled = !state.busy, onClick = model::confirmLogout) }
             item { WatchActionRow(stringResource(R.string.online_cancel), enabled = !state.busy) { model.back() } }
+        }
+    }
+}
+
+/** Discovery cards name real catalog actions; a missing remote cover retains a local placeholder. */
+@Composable
+private fun WatchDiscoveryCard(label: Int, title: Int, enabled: Boolean, onClick: () -> Unit) {
+    WatchContentRow(enabled = enabled, onClick = onClick) {
+        Column(Modifier.fillMaxWidth().heightIn(min = 112.dp), verticalArrangement = Arrangement.Bottom) {
+            WatchText(stringResource(label))
+            WatchText(stringResource(title), primary = true)
         }
     }
 }
@@ -286,7 +318,8 @@ private fun OnlineLabel(value: String, primary: Boolean) {
 }
 
 @Composable
-private fun WatchSearchField(value: String, change: (String) -> Unit, submit: () -> Unit, enabled: Boolean) {
+internal fun WatchSearchField(value: String, change: (String) -> Unit, submit: () -> Unit, enabled: Boolean,
+    placeholder: Int = R.string.online_search_placeholder) {
     val colors = LocalWatchThemeColors.current
     val label = stringResource(R.string.online_search)
     BasicTextField(value, change, enabled = enabled, singleLine = true,
@@ -298,7 +331,7 @@ private fun WatchSearchField(value: String, change: (String) -> Unit, submit: ()
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { submit() }),
         decorationBox = { inner ->
             Box {
-                if (value.isEmpty()) WatchText(stringResource(R.string.online_search_placeholder))
+                if (value.isEmpty()) WatchText(stringResource(placeholder))
                 inner()
             }
         })

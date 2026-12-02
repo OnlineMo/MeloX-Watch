@@ -1,5 +1,6 @@
 package io.github.onlinemo.meloxwatch.playback
 
+import android.media.AudioDeviceInfo
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.PlaybackException
@@ -77,6 +78,14 @@ class Media3PlaybackOperations(
         val actual = player.playbackParameters
         PlaybackSpeedState(tenths, actual.speed, actual.pitch, pending = false,
             issue = if (kotlin.math.abs(actual.speed - tenths / 10f) < 0.001f && actual.pitch == 1f) null else PlaybackBackendIssue.SPEED_UNSUPPORTED)
+    }
+
+    /** This acknowledges preference submission; the playing AudioTrack remains the actual route authority. */
+    internal fun requestPreferredOutput(device: AudioDeviceInfo?): Boolean {
+        checkMain()
+        if (closed || device != null && !device.isSink) return false
+        exoPlayer.setPreferredAudioDevice(device)
+        return true
     }
 
     internal fun close() {
