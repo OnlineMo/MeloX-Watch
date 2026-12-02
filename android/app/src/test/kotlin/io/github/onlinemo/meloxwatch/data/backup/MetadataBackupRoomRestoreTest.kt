@@ -8,6 +8,7 @@ import android.content.pm.ProviderInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.data.cue.CueReferenceCodec
 import io.github.onlinemo.meloxwatch.data.database.withTestWriterSql
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontBackupAccess
@@ -82,7 +83,7 @@ import org.robolectric.shadows.ShadowContentResolver
 
 /** Real Room, native image decoding and immutable file providers define cloud regression cases. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], manifest = Config.NONE)
+@Config(sdk = [26], application = MeloXApplication::class, manifest = Config.NONE)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -91,6 +92,7 @@ class MetadataBackupRoomRestoreTest {
     private lateinit var fixture: NativeBackupFixture
     private lateinit var artwork: LocalMetadataArtworkFiles
     private lateinit var resources: BackupNativeResourceBridge
+    private var mainInstalled = false
     private val key = TrackKey("local", stableUuid("metadata-room-track"))
     private val source = MetadataProvenance("1024", "Fixture song", "Fixture artist", "Fixture album")
     private val lyricBytes = "[00:01.00]Fixture line\n[00:02.00]Second line\n".toByteArray()
@@ -102,16 +104,27 @@ class MetadataBackupRoomRestoreTest {
     }
 
     @Before fun open() = runBlocking {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
-        fixture = NativeBackupFixture(RuntimeEnvironment.getApplication() as Context, temporary.newFolder("app"))
-        check(withTimeout(20_000L) { fixture.coordinator.initializeStorage() } is BackupStartupState.Ready)
+        val application = RuntimeEnvironment.getApplication() as MeloXApplication
+        // 同一异步启动会构造读取Main的owner；原初始化预算包含启动退出和夹具就绪。
+        withTimeout(20_000L) {
+            withTimeout(5_000L) { application.requireBackupStorageReady() }
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+            mainInstalled = true
+            fixture = NativeBackupFixture(application, temporary.newFolder("app"))
+            check(fixture.coordinator.initializeStorage() is BackupStartupState.Ready)
+        }
         artwork = artwork(fixture)
         resources = bridge(fixture, artwork)
         registerProviders(fixture)
     }
 
-    @After fun close() {
-        try { runBlocking { fixture.close() } } finally { Dispatchers.resetMain() }
+    @After fun close() = runBlocking {
+        // close实际join文件owner、观察、DataStore和进度scope；半初始化不读取不存在的夹具。
+        if (::fixture.isInitialized) fixture.close()
+        if (mainInstalled) {
+            Dispatchers.resetMain()
+            mainInstalled = false
+        }
     }
 
     @Test(timeout = 60_000L)
