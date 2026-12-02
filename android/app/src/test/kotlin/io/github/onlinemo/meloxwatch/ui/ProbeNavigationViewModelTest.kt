@@ -11,6 +11,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -157,6 +158,248 @@ class ProbeNavigationViewModelTest {
         }
         assertFalse(model.uiState.value.playback.isPlaying)
         assertFalse(model.uiState.value.playbackCommandPending)
+    }
+
+    @Test(timeout = 15_000L)
+    fun restoringLyricsDisplayKeepsBothItsEntryAndTheOriginalLyricsReturn(): Unit {
+        var saved = SavedStateHandle()
+        var model = createModel(saved)
+        val originalPlayback = model.uiState.value.playback
+        model.showPage(ProbePage.LYRICS)
+        model.showPage(ProbePage.LYRICS_OPTIONS)
+        model.showPage(ProbePage.LYRICS_FONTS)
+        model.returnFromPage()
+        assertEquals(ProbePage.LYRICS_OPTIONS, model.uiState.value.page)
+        model.showPage(ProbePage.LYRICS_SETTINGS)
+        saved = snapshot(saved)
+        recreateOwner()
+        model = createModel(saved)
+        assertEquals(ProbePage.LYRICS_SETTINGS, model.uiState.value.page)
+        assertFalse(model.keepsPreferencesDraftForAppearance())
+        model.showPage(ProbePage.LYRICS_FONTS)
+        saved = snapshot(saved)
+        recreateOwner()
+        model = createModel(saved)
+        assertEquals(ProbePage.LYRICS_FONTS, model.uiState.value.page)
+        assertFalse(model.keepsPreferencesDraftForAppearance())
+        for ((editor, groups) in listOf(
+            ProbePage.APPEARANCE to listOf(ProbePage.SETTINGS_APPEARANCE),
+            ProbePage.DSP to listOf(ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS_AUDIO),
+        )) {
+            model.openMenu()
+            model.showPage(ProbePage.SETTINGS)
+            assertFalse(model.keepsPreferencesDraftForAppearance())
+            groups.forEach {
+                model.showPage(it)
+                assertFalse(model.keepsPreferencesDraftForAppearance())
+            }
+            model.showPage(editor)
+            assertFalse(model.keepsPreferencesDraftForAppearance())
+            saved = snapshot(saved)
+            recreateOwner()
+            model = createModel(saved)
+            assertEquals(editor, model.uiState.value.page)
+            assertFalse(model.keepsPreferencesDraftForAppearance())
+            for (parent in groups.reversed() + listOf(ProbePage.SETTINGS, ProbePage.HOME)) {
+                model.returnFromPage()
+                assertEquals(parent, model.uiState.value.page)
+            }
+            model.closeMenu()
+            assertEquals(ProbePage.LYRICS_FONTS, model.uiState.value.page)
+            assertFalse(model.keepsPreferencesDraftForAppearance())
+        }
+        model.returnFromPage()
+        assertEquals(ProbePage.LYRICS_SETTINGS, model.uiState.value.page)
+        model.returnFromPage()
+        assertEquals(ProbePage.LYRICS_OPTIONS, model.uiState.value.page)
+        model.returnFromPage()
+        assertEquals(ProbePage.LYRICS, model.uiState.value.page)
+
+        model.showPage(ProbePage.LYRICS_OPTIONS)
+        model.openMenu()
+        model.showPage(ProbePage.SETTINGS)
+        model.showPage(ProbePage.SETTINGS_LYRICS)
+        model.showPage(ProbePage.LYRICS_SETTINGS)
+        saved = snapshot(saved)
+        recreateOwner()
+        model = createModel(saved)
+        assertEquals(ProbePage.LYRICS_SETTINGS, model.uiState.value.page)
+        for (parent in listOf(ProbePage.SETTINGS_LYRICS, ProbePage.SETTINGS, ProbePage.HOME)) {
+            model.returnFromPage()
+            assertEquals(parent, model.uiState.value.page)
+        }
+        model.closeMenu()
+        assertEquals(ProbePage.LYRICS_OPTIONS, model.uiState.value.page)
+        model.returnFromPage()
+        assertEquals(ProbePage.LYRICS, model.uiState.value.page)
+        model.returnFromPage()
+        assertEquals(ProbePage.PLAYBACK, model.uiState.value.page)
+        assertEquals(originalPlayback, model.uiState.value.playback)
+        assertFalse(model.uiState.value.playbackCommandPending)
+        recreateOwner()
+        model = createModel(SavedStateHandle(mapOf(
+            "navigation.page" to ProbePage.LYRICS_SETTINGS.name,
+            "navigation.settingsReturn" to ProbePage.LYRICS_OPTIONS.name,
+            "navigation.lyricsReturn" to ProbePage.LYRICS.name,
+        )))
+        model.returnFromPage()
+        assertEquals(ProbePage.LYRICS_OPTIONS, model.uiState.value.page)
+        model.returnFromPage()
+        assertEquals(ProbePage.LYRICS, model.uiState.value.page)
+        recreateOwner()
+        model = createModel(SavedStateHandle(mapOf(
+            "navigation.page" to ProbePage.LYRICS_SETTINGS.name,
+            "navigation.settingsReturn" to ProbePage.SETTINGS_LYRICS.name,
+            "navigation.lyricsDisplayReturn" to null,
+        )))
+        model.returnFromPage()
+        assertEquals(ProbePage.LYRICS_OPTIONS, model.uiState.value.page)
+        assertFalse(model.uiState.value.playbackCommandPending)
+        recreateOwner()
+        saved = SavedStateHandle()
+        model = createModel(saved)
+        model.openMenu()
+        model.showPage(ProbePage.SETTINGS)
+        model.showPage(ProbePage.LYRICS_SETTINGS)
+        model.showPage(ProbePage.LYRICS_FONTS)
+        saved = snapshot(saved)
+        recreateOwner()
+        model = createModel(saved)
+        assertEquals(ProbePage.LYRICS_FONTS, model.uiState.value.page)
+        for (parent in listOf(ProbePage.LYRICS_SETTINGS, ProbePage.SETTINGS, ProbePage.HOME, ProbePage.PLAYBACK)) {
+            model.returnFromPage()
+            assertEquals(parent, model.uiState.value.page)
+            assertFalse(model.keepsPreferencesDraftForAppearance())
+        }
+        assertFalse(model.uiState.value.playbackCommandPending)
+    }
+
+    @Test(timeout = 15_000L)
+    fun restoringAppearanceAndItsMenuKeepsTheControlsSettingsParent(): Unit {
+        var saved = SavedStateHandle()
+        var model = createModel(saved)
+        val originalPlayback = model.uiState.value.playback
+        model.openMenu()
+        model.showPage(ProbePage.SETTINGS)
+        model.showPage(ProbePage.SETTINGS_CONTROLS)
+        model.showPage(ProbePage.APPEARANCE)
+        assertTrue(model.keepsPreferencesDraftForAppearance())
+        model.openMenu()
+        assertTrue(model.keepsPreferencesDraftForAppearance())
+        saved = snapshot(saved)
+        recreateOwner()
+        model = createModel(saved)
+        assertEquals(ProbePage.HOME, model.uiState.value.page)
+        assertTrue(model.keepsPreferencesDraftForAppearance())
+        model.closeMenu()
+        assertEquals(ProbePage.APPEARANCE, model.uiState.value.page)
+        assertTrue(model.keepsPreferencesDraftForAppearance())
+        saved = snapshot(saved)
+        recreateOwner()
+        model = createModel(saved)
+        assertEquals(ProbePage.APPEARANCE, model.uiState.value.page)
+        assertTrue(model.keepsPreferencesDraftForAppearance())
+        for ((editor, groups) in listOf(
+            ProbePage.LYRICS_SETTINGS to emptyList(),
+            ProbePage.DSP to listOf(ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS_AUDIO),
+            ProbePage.METING to listOf(ProbePage.SETTINGS_LIBRARY),
+            ProbePage.QUEUE to listOf(ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS_PLAYBACK),
+            ProbePage.HELP to emptyList(),
+        )) {
+            model.openMenu()
+            assertTrue(model.keepsPreferencesDraftForAppearance())
+            model.showPage(ProbePage.SETTINGS)
+            assertTrue(model.keepsPreferencesDraftForAppearance())
+            groups.forEach {
+                model.showPage(it)
+                assertTrue(model.keepsPreferencesDraftForAppearance())
+            }
+            model.showPage(editor)
+            assertTrue(model.keepsPreferencesDraftForAppearance())
+            val presented = if (editor == ProbePage.LYRICS_SETTINGS) {
+                model.showPage(ProbePage.LYRICS_FONTS)
+                assertTrue(model.keepsPreferencesDraftForAppearance())
+                ProbePage.LYRICS_FONTS
+            } else editor
+            saved = snapshot(saved)
+            recreateOwner()
+            model = createModel(saved)
+            assertEquals(presented, model.uiState.value.page)
+            assertTrue(model.keepsPreferencesDraftForAppearance())
+            if (presented == ProbePage.LYRICS_FONTS) {
+                model.returnFromPage()
+                assertEquals(ProbePage.LYRICS_SETTINGS, model.uiState.value.page)
+                assertTrue(model.keepsPreferencesDraftForAppearance())
+            }
+            for (parent in groups.reversed() + listOf(ProbePage.SETTINGS, ProbePage.HOME)) {
+                model.returnFromPage()
+                assertEquals(parent, model.uiState.value.page)
+                assertTrue(model.keepsPreferencesDraftForAppearance())
+            }
+            assertTrue(model.keepsPreferencesDraftForAppearance())
+            model.closeMenu()
+            assertEquals(ProbePage.APPEARANCE, model.uiState.value.page)
+            assertTrue(model.keepsPreferencesDraftForAppearance())
+        }
+        for (parent in listOf(ProbePage.SETTINGS_CONTROLS, ProbePage.SETTINGS, ProbePage.HOME, ProbePage.PLAYBACK)) {
+            model.returnFromPage()
+            assertEquals(parent, model.uiState.value.page)
+            assertFalse(model.keepsPreferencesDraftForAppearance())
+        }
+        assertEquals(originalPlayback, model.uiState.value.playback)
+        assertFalse(model.uiState.value.playbackCommandPending)
+        val legacy = ProbeNavigationBookmarks.restore(null, null, null, ProbePage.SETTINGS_AUDIO.name)
+        val invalid = ProbeNavigationBookmarks.restore(null, null, null, ProbePage.SETTINGS_AUDIO.name,
+            appearance = ProbePage.PLAYBACK.name, dsp = ProbePage.PLAYBACK.name,
+            meting = ProbePage.PLAYBACK.name, lyricsDisplay = ProbePage.PLAYBACK.name,
+            audioSettings = ProbePage.PLAYBACK.name, playbackSettings = ProbePage.PLAYBACK.name,
+            controlsSettings = ProbePage.PLAYBACK.name, fonts = ProbePage.PLAYBACK.name)
+        val invalidLegacy = ProbeNavigationBookmarks.restore(null, null, null, ProbePage.PLAYBACK.name)
+        for (editor in listOf(ProbePage.APPEARANCE, ProbePage.DSP, ProbePage.METING)) {
+            assertEquals(ProbePage.SETTINGS_AUDIO, legacy.parentOf(editor))
+            assertEquals(ProbePage.SETTINGS, invalid.parentOf(editor))
+            assertEquals(ProbePage.SETTINGS, invalidLegacy.parentOf(editor))
+        }
+        assertEquals(ProbePage.LYRICS_OPTIONS, invalid.parentOf(ProbePage.LYRICS_SETTINGS))
+        assertEquals(ProbePage.LYRICS_OPTIONS, invalid.parentOf(ProbePage.LYRICS_FONTS))
+        assertEquals(ProbePage.LYRICS_OPTIONS, legacy.parentOf(ProbePage.LYRICS_FONTS))
+        val preferenceEditors = listOf(ProbePage.SETTINGS_AUDIO, ProbePage.SETTINGS_PLAYBACK, ProbePage.SETTINGS_CONTROLS)
+        var independentPreferences = ProbeNavigationBookmarks()
+        for (editor in preferenceEditors) {
+            independentPreferences = independentPreferences.entering(ProbePage.SETTINGS, editor)
+            assertEquals(ProbePage.SETTINGS_PLAYER, legacy.parentOf(editor))
+            assertEquals(ProbePage.SETTINGS_PLAYER, invalid.parentOf(editor))
+        }
+        independentPreferences = independentPreferences.entering(ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS_PLAYBACK)
+        val restoredPreferences = ProbeNavigationBookmarks.restore(null, null, null, null,
+            audioSettings = independentPreferences.audioSettingsReturn.name,
+            playbackSettings = independentPreferences.playbackSettingsReturn.name,
+            controlsSettings = independentPreferences.controlsSettingsReturn.name)
+        assertEquals(ProbePage.SETTINGS, restoredPreferences.parentOf(ProbePage.SETTINGS_AUDIO))
+        assertEquals(ProbePage.SETTINGS_PLAYER, restoredPreferences.parentOf(ProbePage.SETTINGS_PLAYBACK))
+        assertEquals(ProbePage.SETTINGS, restoredPreferences.parentOf(ProbePage.SETTINGS_CONTROLS))
+        val oldDisplayDefault = ProbeNavigationBookmarks.restore(null, null, null, ProbePage.SETTINGS.name)
+        val rootDisplay = ProbeNavigationBookmarks.restore(null, null, null, ProbePage.SETTINGS.name,
+            lyricsDisplay = ProbePage.SETTINGS.name)
+        assertEquals(ProbePage.LYRICS_OPTIONS, oldDisplayDefault.parentOf(ProbePage.LYRICS_SETTINGS))
+        assertEquals(ProbePage.SETTINGS, rootDisplay.parentOf(ProbePage.LYRICS_SETTINGS))
+        recreateOwner()
+        model = createModel(SavedStateHandle(mapOf(
+            "navigation.page" to ProbePage.PLAYBACK.name,
+            "navigation.menuReturn" to ProbePage.APPEARANCE.name,
+            "navigation.appearanceReturn" to ProbePage.SETTINGS_CONTROLS.name,
+        )))
+        assertFalse(model.keepsPreferencesDraftForAppearance())
+        model.showPage(ProbePage.LYRICS)
+        assertFalse(model.keepsPreferencesDraftForAppearance())
+        recreateOwner()
+        model = createModel(SavedStateHandle(mapOf(
+            "navigation.page" to ProbePage.HOME.name,
+            "navigation.menuReturn" to ProbePage.DSP.name,
+            "navigation.dspReturn" to ProbePage.SETTINGS_AUDIO.name,
+            "navigation.appearanceReturn" to ProbePage.SETTINGS_CONTROLS.name,
+        )))
+        assertFalse(model.keepsPreferencesDraftForAppearance())
     }
 
     @Test(timeout = 15_000L)

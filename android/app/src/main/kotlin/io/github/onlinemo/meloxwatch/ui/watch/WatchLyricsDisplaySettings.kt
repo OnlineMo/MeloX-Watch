@@ -29,6 +29,7 @@ fun WatchLyricsDisplaySettings(
     onReviewRetry: () -> Unit,
     onRetryRead: () -> Unit,
     onCancel: () -> Unit,
+    onFonts: () -> Unit,
     preview: @Composable (LyricsDisplayPreferences) -> Unit,
     modifier: Modifier = Modifier,
     hostOwnsHeader: Boolean = false,
@@ -138,6 +139,8 @@ fun WatchLyricsDisplaySettings(
             WatchActionRow(stringResource(R.string.lyrics_settings_defaults_preview), enabled, onClick = onDefaults)
             WatchActionRow(stringResource(R.string.lyrics_settings_save), enabled, primary = true, onClick = onSave)
         }
+        WatchNavigationRow(stringResource(R.string.lyrics_fonts_title), WatchGlyph.LYRICS,
+            enabled = !state.working, onClick = onFonts)
         val exitLabel = if (draft == null && state.retry == null) {
             R.string.lyrics_back
         } else {

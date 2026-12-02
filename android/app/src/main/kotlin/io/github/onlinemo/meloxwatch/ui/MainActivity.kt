@@ -192,6 +192,8 @@ import io.github.onlinemo.meloxwatch.ui.themes.PlaybackBackgroundViewModel
 import io.github.onlinemo.meloxwatch.ui.themes.PlaybackBackgroundSurface
 import io.github.onlinemo.meloxwatch.ui.themes.readingMaskForPalette
 import io.github.onlinemo.meloxwatch.ui.themes.WatchAppearanceSettings
+import io.github.onlinemo.meloxwatch.ui.themes.AppearanceSection
+import io.github.onlinemo.meloxwatch.ui.themes.WatchPlaybackDisplayEntries
 import io.github.onlinemo.meloxwatch.ui.themes.WatchThemeScope
 import io.github.onlinemo.meloxwatch.ui.fonts.ProbeFontPickerViewModel
 import io.github.onlinemo.meloxwatch.ui.fonts.WatchSystemFontControls
@@ -718,6 +720,12 @@ private fun ProbeApp(
     val app = activity.application as MeloXApplication
     val windowVisibility by watchWindowRuntime.visibility.collectAsStateWithLifecycle()
     val appearance by appearanceViewModel.state.collectAsStateWithLifecycle()
+    var appearanceSectionName by rememberSaveable { mutableStateOf(AppearanceSection.OVERVIEW.name) }
+    val appearanceSection = AppearanceSection.entries.firstOrNull { it.name == appearanceSectionName } ?: AppearanceSection.OVERVIEW
+    val openAppearance: (AppearanceSection) -> Unit = { section ->
+        appearanceSectionName = section.name
+        viewModel.showPage(ProbePage.APPEARANCE)
+    }
     val transfer by transferViewModel.state.collectAsStateWithLifecycle()
     val online by onlineViewModel.state.collectAsStateWithLifecycle()
     val meting by metingSettingsViewModel.state.collectAsStateWithLifecycle()
@@ -769,7 +777,7 @@ private fun ProbeApp(
     LaunchedEffect(state.page) {
         if (!activityBinding.isCurrent) return@LaunchedEffect
         if (state.page.isPreferencesEditorPage() || state.page == ProbePage.SLEEP_TIMER_NOTIFICATIONS) preferencesViewModel.enterEditor()
-        else if (preferences.isEditing) preferencesViewModel.clearDraft()
+        else if (preferences.isEditing && !viewModel.keepsPreferencesDraftForAppearance()) preferencesViewModel.clearDraft()
     }
     LifecycleStartEffect(state.page, backup.targetPickerPending, windowVisibility.visible) {
         val libraryVisible = (state.page == ProbePage.LIBRARY || state.page == ProbePage.BACKUP && backup.targetPickerPending) &&
@@ -943,7 +951,7 @@ private fun ProbeApp(
         },
         chooseExistingTarget = { libraryViewModel.show(LibraryScreen.ALL) },
         openSources = openLibrarySources,
-        openAppearance = { viewModel.showPage(ProbePage.APPEARANCE) },
+        openAppearance = { openAppearance(AppearanceSection.OVERVIEW) },
         retryStorage = backupViewModel::retryStorage)
     val back: () -> Unit = {
         when {
@@ -971,9 +979,9 @@ private fun ProbeApp(
             state.page == ProbePage.LYRICS_SETTINGS && displayState.working -> Unit
             state.page == ProbePage.LYRICS_SETTINGS -> {
                 lyricsDisplayEditor.cancel()
-                viewModel.showPage(ProbePage.LYRICS_OPTIONS)
+                viewModel.returnFromPage()
             }
-            state.page == ProbePage.LYRICS_FONTS -> viewModel.showPage(ProbePage.LYRICS_OPTIONS)
+            state.page == ProbePage.LYRICS_FONTS -> viewModel.returnFromPage()
             state.page == ProbePage.LOCAL_LYRICS_LOOKUP -> viewModel.returnFromPage()
             state.page == ProbePage.LOCAL_ARTWORK_LOOKUP -> viewModel.returnFromPage()
             state.page == ProbePage.APPEARANCE && appearance.busy -> Unit
@@ -1106,6 +1114,7 @@ private fun ProbeApp(
                 }
                 ProbePage.LIBRARY -> if (library.level != LibraryLevel.BROWSE) library.level.name to 0L
                     else "${library.level}:${library.screen}:${library.page?.view?.viewId}:${library.artworkRefreshPreview?.refreshId}" to library.pageStart
+                ProbePage.APPEARANCE -> appearanceSection.name to 0L
                 ProbePage.ONLINE -> "${online.screen}:${online.snapshot?.id}" to online.pageStart
                 ProbePage.HELP -> "${about.page}:${about.guideStep}:${about.licenseId}" to 0L
                 ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP ->
@@ -1190,7 +1199,11 @@ private fun ProbeApp(
                         onVisibleKeys = recordVisibleKeys,
                         compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE) || page.isSettingsRoute(),
                         transparent = page == ProbePage.QUEUE,
-                        headerTitle = stringResource(if (page == ProbePage.LIBRARY) libraryPageTitle(library) else pageTitle(page)),
+                        headerTitle = stringResource(when (page) {
+                            ProbePage.LIBRARY -> libraryPageTitle(library)
+                            ProbePage.APPEARANCE -> appearancePageTitle(appearanceSection)
+                            else -> pageTitle(page)
+                        }),
                         showHeaderTitle = page != ProbePage.QUEUE,
                         headerLeftLabel = stringResource(if (page == ProbePage.QUEUE) R.string.watch_open_menu else R.string.probe_back),
                         headerLeftGlyph = if (page == ProbePage.QUEUE) WatchGlyph.QUEUE else WatchGlyph.BACK,
@@ -1333,13 +1346,15 @@ private fun ProbeApp(
                                         onSave = { if (exactPage != null) events.launch { lyricsDisplayViewModel.save(exactPage) } },
                                         onReviewRetry = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.reviewRetry() },
                                         onRetryRead = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.retryRead() },
-                                        onCancel = back, preview = { preview -> ProbeLyricsDisplayPreview(lyricsDisplayOptions(preview)) },
+                                        onCancel = back,
+                                        onFonts = { if (exactPage?.visibleNow == true) viewModel.showPage(ProbePage.LYRICS_FONTS) },
+                                        preview = { preview -> ProbeLyricsDisplayPreview(lyricsDisplayOptions(preview)) },
                                         hostOwnsHeader = true)
                                 }
                             }
                             ProbePage.LYRICS_FONTS -> item {
                                 if (exactPage != null) ProbeLyricsFontPage(app, exactPage, fontPickerViewModel, launchFontPicker,
-                                    onBack = { viewModel.showPage(ProbePage.LYRICS_OPTIONS) }, hostOwnsHeader = true)
+                                    onBack = back, hostOwnsHeader = true)
                             }
                             ProbePage.APPEARANCE -> {
                                 appearance.receivedTheme?.let { received ->
@@ -1374,12 +1389,15 @@ private fun ProbeApp(
                                             onOpenScreenShape = { viewModel.showPage(ProbePage.SETTINGS_WATCH) }, onBack = back,
                                             preview = {
                                                 if (exactPage != null) ProbeCandidateThemeFontPreview(app, exactPage, appearance, appearanceViewModel)
-                                            }, hostOwnsHeader = true)
+                                            }, section = appearanceSection, onSectionChange = {
+                                                if (exactPage?.visibleNow == true) appearanceSectionName = it.name
+                                            },
+                                            hostOwnsHeader = true)
                                     }
                                 }
                             }
                             ProbePage.TRANSFER -> watchTransferContent(transfer, transferViewModel, visiblePage,
-                                onAppearance = { viewModel.showPage(ProbePage.APPEARANCE) })
+                                onAppearance = { openAppearance(AppearanceSection.OVERVIEW) })
                             ProbePage.DEVICE -> item { DeviceDetails() }
                             ProbePage.SEEK -> item { SeekControls(state, viewModel) }
                             ProbePage.VOLUME -> item { MediaVolumeControls(viewModel) }
@@ -1390,7 +1408,7 @@ private fun ProbeApp(
                                 SleepTimerSummaryPreferences(preferencesViewModel) { viewModel.showPage(ProbePage.SLEEP_TIMER) }
                             }
                             ProbePage.SETTINGS -> {
-                                settingsRootContent(viewModel, visiblePage, { exactPage?.visibleNow == true })
+                                settingsRootContent(viewModel, visiblePage, { exactPage?.visibleNow == true }, openAppearance)
                             }
                             ProbePage.SETTINGS_PLAYER -> {
                                 settingsNavigation("settings:audio", R.string.watch_settings_audio, WatchGlyph.VOLUME,
@@ -1421,15 +1439,36 @@ private fun ProbeApp(
                             }
                             ProbePage.SETTINGS_CONTROLS -> item {
                                 PreferencesControls(preferencesViewModel, onCancel = back,
-                                    initialSection = PreferencesSection.CONTROLS, showSectionNavigation = false)
+                                    initialSection = PreferencesSection.CONTROLS, showSectionNavigation = false,
+                                    controlsDisplayEntries = {
+                                        WatchPlaybackDisplayEntries(appearance, visiblePage && !preferences.isSaving && !appearance.busy) {
+                                            if (exactPage?.visibleNow == true && viewModel.canUsePage(ProbePage.SETTINGS_CONTROLS)) {
+                                                openAppearance(AppearanceSection.LAYOUT)
+                                            }
+                                        }
+                                    })
                             }
                             ProbePage.SETTINGS_APPEARANCE -> {
-                                settingsNavigation("settings:appearance", R.string.appearance_title, WatchGlyph.ALBUM,
-                                    ProbePage.APPEARANCE, viewModel, visiblePage, origin = page)
+                                item(key = "settings:themes-background") {
+                                    WatchNavigationRow(stringResource(R.string.watch_settings_themes_background), WatchGlyph.ALBUM,
+                                        enabled = visiblePage) {
+                                        if (exactPage?.visibleNow == true && viewModel.canUsePage(ProbePage.SETTINGS_APPEARANCE)) {
+                                            openAppearance(AppearanceSection.THEMES)
+                                        }
+                                    }
+                                }
+                                item(key = "settings:player-appearance") {
+                                    WatchNavigationRow(stringResource(R.string.watch_settings_player_appearance), WatchGlyph.PLAY,
+                                        enabled = visiblePage) {
+                                        if (exactPage?.visibleNow == true && viewModel.canUsePage(ProbePage.SETTINGS_APPEARANCE)) {
+                                            openAppearance(AppearanceSection.BACKGROUND)
+                                        }
+                                    }
+                                }
                             }
                             ProbePage.SETTINGS_LYRICS -> {
                                 settingsNavigation("settings:lyrics", R.string.lyrics_settings, WatchGlyph.LYRICS,
-                                    ProbePage.LYRICS_OPTIONS, viewModel, visiblePage, origin = page)
+                                    ProbePage.LYRICS_SETTINGS, viewModel, visiblePage, origin = page)
                             }
                             ProbePage.SETTINGS_LIBRARY -> {
                                 item { WatchNavigationRow(stringResource(R.string.library_sources), WatchGlyph.FOLDER,
@@ -1699,29 +1738,54 @@ private fun LazyListScope.homeSection(key: String, title: Int) {
 }
 
 private fun LazyListScope.settingsNavigation(key: String, title: Int, glyph: WatchGlyph, destination: ProbePage,
-    model: ProbeViewModel, visible: Boolean, origin: ProbePage) {
+    model: ProbeViewModel, visible: Boolean, origin: ProbePage, detail: Int? = null) {
     // 来源由父组合已有的页面订阅确定；迟到点击仍校验该来源，不能借新页面导航。
     item(key = key) {
-        WatchNavigationRow(stringResource(title), glyph, enabled = visible) {
+        WatchNavigationRow(stringResource(title), glyph, enabled = visible, detail = detail?.let { stringResource(it) }) {
             if (model.canUsePage(origin)) model.showPage(destination)
         }
     }
 }
 
-private fun LazyListScope.settingsRootContent(model: ProbeViewModel, visible: Boolean, visibleNow: () -> Boolean) {
+private fun LazyListScope.settingsRootContent(model: ProbeViewModel, visible: Boolean, visibleNow: () -> Boolean,
+    openAppearance: (AppearanceSection) -> Unit) {
     val enabled = visible && visibleNow()
-    settingsNavigation("settings:group:player", R.string.watch_settings_player, WatchGlyph.PLAY,
-        ProbePage.SETTINGS_PLAYER, model, enabled, origin = ProbePage.SETTINGS)
-    settingsNavigation("settings:group:appearance", R.string.watch_settings_appearance, WatchGlyph.ALBUM,
-        ProbePage.SETTINGS_APPEARANCE, model, enabled, origin = ProbePage.SETTINGS)
-    settingsNavigation("settings:group:lyrics", R.string.watch_settings_lyrics, WatchGlyph.LYRICS,
-        ProbePage.SETTINGS_LYRICS, model, enabled, origin = ProbePage.SETTINGS)
-    settingsNavigation("settings:group:library", R.string.watch_settings_library, WatchGlyph.LIBRARY,
-        ProbePage.SETTINGS_LIBRARY, model, enabled, origin = ProbePage.SETTINGS)
-    settingsNavigation("settings:group:watch", R.string.watch_settings_watch, WatchGlyph.INFO,
+    homeSection("settings:group:player", R.string.watch_settings_player)
+    settingsNavigation("settings:audio", R.string.watch_settings_audio, WatchGlyph.VOLUME,
+        ProbePage.SETTINGS_AUDIO, model, enabled, origin = ProbePage.SETTINGS)
+    settingsNavigation("settings:behavior", R.string.watch_settings_behavior, WatchGlyph.REPEAT,
+        ProbePage.SETTINGS_PLAYBACK, model, enabled, origin = ProbePage.SETTINGS)
+    settingsNavigation("settings:controls", R.string.watch_settings_controls, WatchGlyph.PLAY,
+        ProbePage.SETTINGS_CONTROLS, model, enabled, origin = ProbePage.SETTINGS)
+    homeSection("settings:group:appearance", R.string.watch_settings_appearance)
+    item(key = "settings:themes-background") {
+        WatchNavigationRow(stringResource(R.string.watch_settings_themes_background), WatchGlyph.ALBUM,
+            enabled = enabled, detail = stringResource(R.string.watch_settings_themes_detail)) {
+            if (visibleNow() && model.canUsePage(ProbePage.SETTINGS)) openAppearance(AppearanceSection.THEMES)
+        }
+    }
+    item(key = "settings:player-appearance") {
+        WatchNavigationRow(stringResource(R.string.watch_settings_player_appearance), WatchGlyph.PLAY,
+            enabled = enabled, detail = stringResource(R.string.watch_settings_appearance_detail)) {
+            if (visibleNow() && model.canUsePage(ProbePage.SETTINGS)) openAppearance(AppearanceSection.BACKGROUND)
+        }
+    }
+    homeSection("settings:group:lyrics", R.string.watch_settings_lyrics)
+    settingsNavigation("settings:lyrics", R.string.watch_settings_lyrics_effects, WatchGlyph.LYRICS,
+        ProbePage.LYRICS_SETTINGS, model, enabled, origin = ProbePage.SETTINGS,
+        detail = R.string.watch_settings_lyrics_detail)
+    homeSection("settings:group:library", R.string.watch_settings_library)
+    settingsNavigation("settings:library", R.string.watch_settings_sources_scan, WatchGlyph.LIBRARY,
+        ProbePage.SETTINGS_LIBRARY, model, enabled, origin = ProbePage.SETTINGS,
+        detail = R.string.watch_settings_sources_detail)
+    homeSection("settings:group:watch", R.string.watch_settings_watch)
+    settingsNavigation("settings:watch", R.string.watch_settings_haptics_display, WatchGlyph.INFO,
         ProbePage.SETTINGS_WATCH, model, enabled, origin = ProbePage.SETTINGS)
-    settingsNavigation("settings:group:data", R.string.watch_settings_data, WatchGlyph.BACKUP,
+    homeSection("settings:group:data", R.string.watch_settings_data_group)
+    settingsNavigation("settings:storage", R.string.watch_settings_data, WatchGlyph.FOLDER,
         ProbePage.SETTINGS_DATA, model, enabled, origin = ProbePage.SETTINGS)
+    settingsNavigation("settings:about", R.string.watch_settings_about, WatchGlyph.INFO,
+        ProbePage.HELP, model, enabled, origin = ProbePage.SETTINGS)
 }
 
 private fun LazyListScope.deviceChecksContent(state: ProbeUiState, model: ProbeViewModel,
@@ -2608,6 +2672,13 @@ private fun ProbeButton(
     WatchActionRow(label, enabled, primary, onClick = onClick)
 }
 
+private fun appearancePageTitle(section: AppearanceSection): Int = when (section) {
+    AppearanceSection.OVERVIEW -> R.string.appearance_title
+    AppearanceSection.THEMES -> R.string.watch_settings_themes_background
+    AppearanceSection.BACKGROUND -> R.string.watch_settings_player_appearance
+    AppearanceSection.LAYOUT -> R.string.watch_settings_playback_display
+}
+
 private fun pageTitle(page: ProbePage): Int = when (page) {
     ProbePage.HOME -> R.string.watch_music_title
     ProbePage.ONLINE -> R.string.online_title
@@ -2624,7 +2695,7 @@ private fun pageTitle(page: ProbePage): Int = when (page) {
     ProbePage.SETTINGS_APPEARANCE -> R.string.watch_settings_appearance
     ProbePage.SETTINGS_LYRICS -> R.string.watch_settings_lyrics
     ProbePage.SETTINGS_LIBRARY -> R.string.watch_settings_library
-    ProbePage.SETTINGS_WATCH -> R.string.watch_settings_watch
+    ProbePage.SETTINGS_WATCH -> R.string.watch_settings_haptics_display
     ProbePage.SETTINGS_DATA -> R.string.watch_settings_data
     ProbePage.SETTINGS_AUDIO -> R.string.watch_settings_audio
     ProbePage.SETTINGS_PLAYBACK -> R.string.watch_settings_behavior
@@ -2641,7 +2712,7 @@ private fun pageTitle(page: ProbePage): Int = when (page) {
     ProbePage.LYRICS_OPTIONS -> R.string.lyrics_settings
     ProbePage.LYRICS_ASSOCIATION -> R.string.lyrics_association_preview
     ProbePage.LYRICS_OFFSET -> R.string.lyrics_offset_title
-    ProbePage.LYRICS_SETTINGS -> R.string.lyrics_display_title
+    ProbePage.LYRICS_SETTINGS -> R.string.watch_settings_lyrics_effects
     ProbePage.LYRICS_FONTS -> R.string.lyrics_fonts_title
     ProbePage.LOCAL_LYRICS_LOOKUP -> R.string.metadata_lookup_lyrics_title
     ProbePage.LOCAL_ARTWORK_LOOKUP -> R.string.metadata_lookup_artwork_title

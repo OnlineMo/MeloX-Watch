@@ -234,6 +234,18 @@ class ProbeViewModel(
         savedStateHandle.get<Any>(KEY_TOOLS_RETURN) as? String,
         savedStateHandle.get<Any>(KEY_QUEUE_RETURN) as? String,
         savedStateHandle.get<Any>(KEY_ONLINE_RETURN) as? String,
+        appearance = if (savedStateHandle.contains(KEY_APPEARANCE_RETURN))
+            savedStateHandle.get<Any>(KEY_APPEARANCE_RETURN) as? String ?: "" else null,
+        dsp = if (savedStateHandle.contains(KEY_DSP_RETURN))
+            savedStateHandle.get<Any>(KEY_DSP_RETURN) as? String ?: "" else null,
+        meting = if (savedStateHandle.contains(KEY_METING_RETURN))
+            savedStateHandle.get<Any>(KEY_METING_RETURN) as? String ?: "" else null,
+        lyricsDisplay = if (savedStateHandle.contains(KEY_LYRICS_DISPLAY_RETURN))
+            savedStateHandle.get<Any>(KEY_LYRICS_DISPLAY_RETURN) as? String ?: "" else null,
+        audioSettings = savedStateHandle.get<Any>(KEY_AUDIO_SETTINGS_RETURN) as? String,
+        playbackSettings = savedStateHandle.get<Any>(KEY_PLAYBACK_SETTINGS_RETURN) as? String,
+        controlsSettings = savedStateHandle.get<Any>(KEY_CONTROLS_SETTINGS_RETURN) as? String,
+        fonts = savedStateHandle.get<Any>(KEY_FONTS_RETURN) as? String,
     )
     private val _uiState = MutableStateFlow(ProbeUiState(page = restoredPage))
     val uiState = _uiState.asStateFlow()
@@ -561,7 +573,14 @@ class ProbeViewModel(
         savedStateHandle[KEY_MENU_RETURN] = navigationBookmarks.menuReturn.name
         savedStateHandle[KEY_CONTROL_RETURN] = navigationBookmarks.controlReturn.name
         savedStateHandle[KEY_LYRICS_RETURN] = navigationBookmarks.lyricsReturn.name
-        savedStateHandle[KEY_SETTINGS_RETURN] = navigationBookmarks.settingsReturn.name
+        savedStateHandle[KEY_APPEARANCE_RETURN] = navigationBookmarks.appearanceReturn.name
+        savedStateHandle[KEY_DSP_RETURN] = navigationBookmarks.dspReturn.name
+        savedStateHandle[KEY_METING_RETURN] = navigationBookmarks.metingReturn.name
+        savedStateHandle[KEY_LYRICS_DISPLAY_RETURN] = navigationBookmarks.lyricsDisplayReturn.name
+        savedStateHandle[KEY_AUDIO_SETTINGS_RETURN] = navigationBookmarks.audioSettingsReturn.name
+        savedStateHandle[KEY_PLAYBACK_SETTINGS_RETURN] = navigationBookmarks.playbackSettingsReturn.name
+        savedStateHandle[KEY_CONTROLS_SETTINGS_RETURN] = navigationBookmarks.controlsSettingsReturn.name
+        savedStateHandle[KEY_FONTS_RETURN] = navigationBookmarks.fontsReturn.name
         savedStateHandle[KEY_DETAILS_RETURN] = navigationBookmarks.detailsReturn.name
         savedStateHandle[KEY_LIBRARY_RETURN] = navigationBookmarks.libraryReturn.name
         savedStateHandle[KEY_PLAYLISTS_RETURN] = navigationBookmarks.playlistsReturn.name
@@ -571,6 +590,20 @@ class ProbeViewModel(
     }
 
     fun showPage(page: ProbePage) = changePage(page, recordEntry = true)
+
+    /** 外观与菜单后代保留控件页输入；播放根和固定父页循环结束保留。 */
+    fun keepsPreferencesDraftForAppearance(): Boolean {
+        if (navigationBookmarks.parentOf(ProbePage.APPEARANCE) != ProbePage.SETTINGS_CONTROLS) return false
+        var ancestor = _uiState.value.page
+        val visited = mutableSetOf<ProbePage>()
+        while (visited.add(ancestor)) {
+            if (ancestor == ProbePage.APPEARANCE) return true
+            // PLAYBACK 的默认父页为 HOME；不能沿陈旧菜单来源重新进入外观分支。
+            if (ancestor == ProbePage.PLAYBACK) return false
+            ancestor = navigationBookmarks.parentOf(ancestor)
+        }
+        return false
+    }
 
     /** Returning to an existing parent must not replace that parent's own entry relationship. */
     private fun changePage(page: ProbePage, recordEntry: Boolean) {
@@ -1392,6 +1425,14 @@ class ProbeViewModel(
         private const val KEY_CONTROL_RETURN = "navigation.controlReturn"
         private const val KEY_LYRICS_RETURN = "navigation.lyricsReturn"
         private const val KEY_SETTINGS_RETURN = "navigation.settingsReturn"
+        private const val KEY_APPEARANCE_RETURN = "navigation.appearanceReturn"
+        private const val KEY_DSP_RETURN = "navigation.dspReturn"
+        private const val KEY_METING_RETURN = "navigation.metingReturn"
+        private const val KEY_LYRICS_DISPLAY_RETURN = "navigation.lyricsDisplayReturn"
+        private const val KEY_AUDIO_SETTINGS_RETURN = "navigation.audioSettingsReturn"
+        private const val KEY_PLAYBACK_SETTINGS_RETURN = "navigation.playbackSettingsReturn"
+        private const val KEY_CONTROLS_SETTINGS_RETURN = "navigation.controlsSettingsReturn"
+        private const val KEY_FONTS_RETURN = "navigation.fontsReturn"
         private const val KEY_DETAILS_RETURN = "navigation.detailsReturn"
         private const val KEY_LIBRARY_RETURN = "navigation.libraryReturn"
         private const val KEY_PLAYLISTS_RETURN = "navigation.playlistsReturn"
