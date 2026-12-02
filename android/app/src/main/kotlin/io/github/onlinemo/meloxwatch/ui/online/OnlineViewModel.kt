@@ -99,12 +99,48 @@ internal class OnlineViewModel(
     private var network: OnlineNetworkMonitor? = null
     private var login: OnlineLoginPresenter? = null
     private var queueOperationId: String? = null
+    private var edgeBackSuspension: EdgeBackSuspension? = null
+    private var edgeBackDispatching = false
 
-    fun setVisible(value: Boolean) {
-        if (visible == value) return
+    /** The real cleanup slot can remain owned after its visible busy summary was retired. */
+    internal val edgeBackBlocked: Boolean get() = operation != null || pendingStart != null || queueOperationId != null ||
+        mutableState.value.busy || mutableState.value.screen in setOf(OnlineScreen.LOGIN, OnlineScreen.LOGOUT_CONFIRM)
+
+    internal fun suspendForEdgeBack(token: Any, onSuspended: () -> Boolean = { true }): Boolean {
+        if (!visible || edgeBackSuspension != null || edgeBackBlocked) return false
+        edgeBackSuspension = EdgeBackSuspension(token, mutableState.value.screen, query)
+        setVisible(false, retainEdgeBack = true)
+        // Input invalidation synchronously publishes visibility; install this Visit before that callback.
+        return onSuspended()
+    }
+
+    /** Only the admitted Visit may use button navigation while its observers remain hidden. */
+    internal fun dispatchEdgeBack(token: Any, dispatch: () -> Unit) {
+        val suspended = edgeBackSuspension
+        if (suspended == null) { dispatch(); return }
+        if (suspended.token !== token || suspended.released || edgeBackDispatching) return
+        edgeBackDispatching = true
+        try { dispatch() } finally { edgeBackDispatching = false }
+    }
+
+    internal fun releaseEdgeBack(token: Any) {
+        edgeBackSuspension?.takeIf { it.token === token }?.released = true
+    }
+
+    fun setVisible(value: Boolean, retainEdgeBack: Boolean = false) {
+        val suspended = edgeBackSuspension
+        val retain = !value && retainEdgeBack && suspended != null && !suspended.released
+        if (visible == value && (suspended == null || retain)) return
+        val resume = suspended?.takeIf { value && it.released }
+        if (!retain) edgeBackSuspension = null
         visible = value
         intent += 1L
         cancelOperation()
+        if (value && suspended != null && resume == null) {
+            // A new visibility owner has no release receipt for the previous Visit.
+            mutableState.value = mutableState.value.copy(selected = null, searchHistory = null, searchHistoryIssue = null,
+                screen = if (mutableState.value.screen == OnlineScreen.TRACK_ACTION) OnlineScreen.CATALOG else mutableState.value.screen)
+        }
         if (!value) {
             login?.leave()
             loginObserver?.cancel()
@@ -117,9 +153,24 @@ internal class OnlineViewModel(
             networkObserver = null
             network?.close()
             network = null
-            mutableState.value = mutableState.value.copy(login = OnlineLoginSnapshot(), busy = false, progress = null, selected = null,
-                searchHistory = null, searchHistoryIssue = null,
-                screen = if (mutableState.value.screen == OnlineScreen.TRACK_ACTION) OnlineScreen.CATALOG else mutableState.value.screen)
+            mutableState.value = mutableState.value.copy(login = OnlineLoginSnapshot(), busy = false, progress = null,
+                selected = if (retain) mutableState.value.selected else null,
+                searchHistory = if (retain) mutableState.value.searchHistory else null,
+                searchHistoryIssue = if (retain) mutableState.value.searchHistoryIssue else null,
+                screen = if (!retain && mutableState.value.screen == OnlineScreen.TRACK_ACTION) OnlineScreen.CATALOG else mutableState.value.screen)
+            return
+        }
+        if (resume != null && feature != null) {
+            // A cancelled drag reattaches the existing owners without replaying catalog/history IO.
+            val unchanged = mutableState.value.screen == resume.screen && query === resume.query
+            val current = requireFeature()
+            observe(current)
+            if (!unchanged) {
+                if (mutableState.value.screen == OnlineScreen.SEARCH) start { loadSearchHistory(current) }
+                else if (query != null && mutableState.value.screen == OnlineScreen.CATALOG && mutableState.value.snapshot == null) {
+                    start { load(current, refresh = false) }
+                }
+            }
             return
         }
         start {
@@ -282,7 +333,7 @@ internal class OnlineViewModel(
     }
 
     fun showSearch() {
-        if (!visible) return
+        if (!visible && !edgeBackDispatching) return
         query = null
         navigate(OnlineScreen.SEARCH)
         mutableState.value = mutableState.value.copy(rows = emptyList(), snapshot = null, title = null, kind = OnlineCatalogKind.SEARCH,
@@ -374,7 +425,7 @@ internal class OnlineViewModel(
     }
     fun open(kind: OnlineCatalogKind) { if (kind != OnlineCatalogKind.PLAYLIST && kind != OnlineCatalogKind.SEARCH) open(OnlineCatalogQuery(kind)) }
     private fun open(value: OnlineCatalogQuery, title: String? = null, historySnapshot: SessionSnapshot? = null) {
-        if (!visible) return
+        if (!visible && !edgeBackDispatching) return
         query = value
         navigate(OnlineScreen.CATALOG)
         mutableState.value = mutableState.value.copy(kind = value.kind, title = title, snapshot = null, rows = emptyList(), pageStart = 0L)
@@ -521,7 +572,7 @@ internal class OnlineViewModel(
         operation?.cancel()
     }
     fun back(): Boolean {
-        if (!visible || mutableState.value.screen == OnlineScreen.HOME) return false
+        if ((!visible && !edgeBackDispatching) || mutableState.value.screen == OnlineScreen.HOME) return false
         when (mutableState.value.screen) {
             OnlineScreen.TRACK_ACTION -> navigate(OnlineScreen.CATALOG)
             OnlineScreen.CATALOG -> {
@@ -599,4 +650,7 @@ internal class OnlineViewModel(
     }
     companion object { private const val PAGE_SIZE = 100 }
     private class PendingStart(val intent: Long, val action: suspend () -> Unit)
+    private class EdgeBackSuspension(val token: Any, val screen: OnlineScreen, val query: OnlineCatalogQuery?) {
+        var released = false
+    }
 }
