@@ -139,9 +139,11 @@ import io.github.onlinemo.meloxwatch.playback.input.SeekGestureMode
 import io.github.onlinemo.meloxwatch.playback.input.SeekGestureSurface
 import io.github.onlinemo.meloxwatch.playback.route.ServiceMediaVolumeIssue
 import io.github.onlinemo.meloxwatch.ui.playback.MediaVolumeClientPhase
+import io.github.onlinemo.meloxwatch.ui.playback.ServiceMediaVolumeUiState
 import io.github.onlinemo.meloxwatch.ui.playback.mediaVolumeSliderFraction
 import io.github.onlinemo.meloxwatch.ui.playback.PlaybackProgressInputIssue
 import io.github.onlinemo.meloxwatch.ui.playback.PlaybackProgressInputPhase
+import io.github.onlinemo.meloxwatch.ui.playback.PlaybackProgressInputState
 import io.github.onlinemo.meloxwatch.ui.playback.SleepTimerControls
 import io.github.onlinemo.meloxwatch.ui.playback.SleepTimerSummaryPreferences
 import io.github.onlinemo.meloxwatch.ui.playback.sleepTimerCommandIssueText
@@ -2119,9 +2121,10 @@ private fun NowPlayingContent(
     val appearance = LocalWatchAppearance.current
     val heroTitle = compactPlaybackTitle(labels.title, appearance.compactPlaybackTitle)
     val coverScale = if (appearance.shrinkPaused && playback.hasMedia && !playback.isPlaying) 0.94f else 1f
-    val volume = if (visible) viewModel.mediaVolume.state.collectAsStateWithLifecycle().value else viewModel.mediaVolume.state.value
+    // Hidden pages keep neutral display values without retaining a flow collector or reading its state.
+    val volume = if (visible) viewModel.mediaVolume.state.collectAsStateWithLifecycle().value else ServiceMediaVolumeUiState()
     val volumeMode = if (visible) viewModel.playbackVolumeMode.collectAsStateWithLifecycle().value else false
-    val progress = if (visible) viewModel.playbackInput.mainState.collectAsStateWithLifecycle().value else viewModel.playbackInput.mainState.value
+    val progress = if (visible) viewModel.playbackInput.mainState.collectAsStateWithLifecycle().value else PlaybackProgressInputState()
     val volumeFraction = mediaVolumeSliderFraction(volume)
     val volumeReason = stringResource(when {
         volume.issue == ServiceMediaVolumeIssue.UNAVAILABLE -> R.string.input_volume_unavailable
