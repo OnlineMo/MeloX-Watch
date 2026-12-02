@@ -21,7 +21,7 @@ internal class LyricsDisplayMalformedTest : LyricsDisplayFileFixture() {
     fun unknownSchemaRemainsReadOnlyAcrossSaveResetAndReopen() = runBlocking {
         val file = preferencesFile()
         val original = LyricsDisplayCodec.encode(LyricsDisplayPreferences(revision = 7L)).toMutablePreferences().apply {
-            this[intPreferencesKey("schema_version")] = 2
+            this[intPreferencesKey("schema_version")] = LyricsDisplayLimits.SCHEMA_VERSION + 1
         }
         writeDisplayFixture(file, original)
         val bytes = file.readBytes()

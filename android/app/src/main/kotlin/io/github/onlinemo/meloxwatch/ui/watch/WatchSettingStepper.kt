@@ -96,4 +96,7 @@ fun lyricsDisplayOptions(preferences: LyricsDisplayPreferences): LyricsDisplayOp
     horizontalMarginDp = preferences.horizontalMarginDp,
     showTranslation = preferences.showTranslation,
     emphasizeWords = preferences.emphasizeWords,
+    effects = preferences.effects,
+    focusCoordinateMode = preferences.focusCoordinateMode,
+    windowFocusFraction = preferences.windowFocusFraction,
 )

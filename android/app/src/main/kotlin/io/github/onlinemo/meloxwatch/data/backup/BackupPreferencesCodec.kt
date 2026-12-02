@@ -5,7 +5,10 @@ import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontLimits
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontSelection
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontSettings
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayAlignment
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayEffects
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayPreferences
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsFocusCoordinateMode
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsWordAnimationQuality
 import io.github.onlinemo.meloxwatch.data.themes.AppLanguage
 import io.github.onlinemo.meloxwatch.data.themes.AppearanceOptions
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundCrop
@@ -53,6 +56,11 @@ internal object BackupPreferencesCodec {
     private val appearanceFields = setOf("scalePercent", "horizontalMarginDp", "verticalMarginDp", "compactPlaybackTitle", "lyricsKeepBright", "language")
     private val displayFields = setOf("textSizeSp", "blockSpacingDp", "alignment", "anchorFraction", "horizontalMarginDp",
         "showTranslation", "emphasizeWords", "legacyKeepScreenOn")
+    private const val DISPLAY_VERSION = 2L
+    private val displayV2Fields = displayFields + setOf("displayVersion", "showRomanization", "romanizationScale",
+        "romanizationOpacity", "wordAnimationQuality", "glowEnabled", "glowIntensity", "baseBlurIntensity",
+        "distanceBlurIntensity", "nonFocusedDim", "uniformBrowseDim", "advanceMs", "currentLineScale",
+        "longToneThresholdMs", "longToneExpansion", "focusCoordinateMode", "windowFocusFraction")
     private val fontFields = listOf("original", "translation").flatMap { prefix ->
         listOf("AssetId", "Sha256", "Bytes", "DisplayName", "RequestedWeight").map { prefix + it }
     }.toSet()
@@ -68,7 +76,7 @@ internal object BackupPreferencesCodec {
     fun validate(record: BackupRecord) {
         if (record.kind != BackupRecordKind.PREFERENCE || record.key !in KEYS) reject()
         val expected = when (record.key) {
-            "player" -> playerFields; "appearance" -> appearanceFields; "lyrics-display" -> displayFields
+            "player" -> playerFields; "appearance" -> appearanceFields; "lyrics-display" -> displayEnvelopeFields(record)
             "lyrics-fonts" -> fontFields; "background" -> backgroundFields; "theme" -> themeFields; "dsp" -> dspFields
             else -> reject()
         }
@@ -138,18 +146,66 @@ internal object BackupPreferencesCodec {
     fun appearance(record: BackupRecord): AppearanceOptions = AppearanceOptions(record.int("scalePercent"), record.int("horizontalMarginDp"),
         record.int("verticalMarginDp"), record.flag("compactPlaybackTitle"), record.flag("lyricsKeepBright"), enum<AppLanguage>(record.text("language")))
 
-    fun display(value: LyricsDisplayPreferences): BackupRecord = preference("lyrics-display", mapOf(
-        "textSizeSp" to BackupCell.Decimal(value.textSizeSp.toDouble()), "blockSpacingDp" to BackupCell.Decimal(value.blockSpacingDp.toDouble()),
-        "alignment" to BackupCell.Text(value.alignment.name), "anchorFraction" to BackupCell.Decimal(value.anchorFraction.toDouble()),
-        "horizontalMarginDp" to BackupCell.Decimal(value.horizontalMarginDp.toDouble()), "showTranslation" to BackupCell.Flag(value.showTranslation),
-        "emphasizeWords" to BackupCell.Flag(value.emphasizeWords), "legacyKeepScreenOn" to BackupCell.Flag(value.legacyKeepScreenOn),
-    ))
-    fun display(record: BackupRecord): LyricsDisplayPreferences = LyricsDisplayPreferences(
-        textSizeSp = record.finiteFloat("textSizeSp"), blockSpacingDp = record.finiteFloat("blockSpacingDp"),
-        alignment = enum<LyricsDisplayAlignment>(record.text("alignment")), anchorFraction = record.finiteFloat("anchorFraction"),
-        horizontalMarginDp = record.finiteFloat("horizontalMarginDp"), showTranslation = record.flag("showTranslation"),
-        emphasizeWords = record.flag("emphasizeWords"), legacyKeepScreenOn = record.flag("legacyKeepScreenOn"),
-    )
+    fun display(value: LyricsDisplayPreferences): BackupRecord {
+        val legacy = mapOf(
+            "textSizeSp" to BackupCell.Decimal(value.textSizeSp.toDouble()), "blockSpacingDp" to BackupCell.Decimal(value.blockSpacingDp.toDouble()),
+            "alignment" to BackupCell.Text(value.alignment.name), "anchorFraction" to BackupCell.Decimal(value.anchorFraction.toDouble()),
+            "horizontalMarginDp" to BackupCell.Decimal(value.horizontalMarginDp.toDouble()), "showTranslation" to BackupCell.Flag(value.showTranslation),
+            "emphasizeWords" to BackupCell.Flag(value.emphasizeWords), "legacyKeepScreenOn" to BackupCell.Flag(value.legacyKeepScreenOn),
+        )
+        // 旧 journal 的前后像按原字段比较；兼容效果不能增加版本或改变其记录形状。
+        if (value.hasLegacyEffects) return preference("lyrics-display", legacy)
+        val effects = value.effects
+        return preference("lyrics-display", legacy + mapOf(
+            "displayVersion" to BackupCell.Integer(DISPLAY_VERSION),
+            "showRomanization" to BackupCell.Flag(effects.showRomanization),
+            "romanizationScale" to BackupCell.Decimal(effects.romanizationScale.toDouble()),
+            "romanizationOpacity" to BackupCell.Decimal(effects.romanizationOpacity.toDouble()),
+            "wordAnimationQuality" to BackupCell.Text(effects.wordAnimationQuality.name),
+            "glowEnabled" to BackupCell.Flag(effects.glowEnabled),
+            "glowIntensity" to BackupCell.Decimal(effects.glowIntensity.toDouble()),
+            "baseBlurIntensity" to BackupCell.Decimal(effects.baseBlurIntensity.toDouble()),
+            "distanceBlurIntensity" to BackupCell.Decimal(effects.distanceBlurIntensity.toDouble()),
+            "nonFocusedDim" to BackupCell.Decimal(effects.nonFocusedDim.toDouble()),
+            "uniformBrowseDim" to BackupCell.Flag(effects.uniformBrowseDim),
+            "advanceMs" to BackupCell.Integer(effects.advanceMs.toLong()),
+            "currentLineScale" to BackupCell.Decimal(effects.currentLineScale.toDouble()),
+            "longToneThresholdMs" to BackupCell.Integer(effects.longToneThresholdMs.toLong()),
+            "longToneExpansion" to BackupCell.Decimal(effects.longToneExpansion.toDouble()),
+            "focusCoordinateMode" to BackupCell.Text(value.focusCoordinateMode.name),
+            "windowFocusFraction" to BackupCell.Decimal(value.windowFocusFraction.toDouble()),
+        ))
+    }
+
+    fun display(record: BackupRecord): LyricsDisplayPreferences {
+        if (record.kind != BackupRecordKind.PREFERENCE || record.key != "lyrics-display" ||
+            record.values.keys != displayEnvelopeFields(record)) reject()
+        val legacy = LyricsDisplayPreferences(
+            textSizeSp = record.finiteFloat("textSizeSp"), blockSpacingDp = record.finiteFloat("blockSpacingDp"),
+            alignment = enum<LyricsDisplayAlignment>(record.text("alignment")), anchorFraction = record.finiteFloat("anchorFraction"),
+            horizontalMarginDp = record.finiteFloat("horizontalMarginDp"), showTranslation = record.flag("showTranslation"),
+            emphasizeWords = record.flag("emphasizeWords"), legacyKeepScreenOn = record.flag("legacyKeepScreenOn"),
+        )
+        if ("displayVersion" !in record.values) return legacy
+        return legacy.copy(effects = LyricsDisplayEffects(
+            showRomanization = record.flag("showRomanization"), romanizationScale = record.finiteFloat("romanizationScale"),
+            romanizationOpacity = record.finiteFloat("romanizationOpacity"),
+            wordAnimationQuality = enum<LyricsWordAnimationQuality>(record.text("wordAnimationQuality")),
+            glowEnabled = record.flag("glowEnabled"), glowIntensity = record.finiteFloat("glowIntensity"),
+            baseBlurIntensity = record.finiteFloat("baseBlurIntensity"), distanceBlurIntensity = record.finiteFloat("distanceBlurIntensity"),
+            nonFocusedDim = record.finiteFloat("nonFocusedDim"), uniformBrowseDim = record.flag("uniformBrowseDim"),
+            advanceMs = record.int("advanceMs"), currentLineScale = record.finiteFloat("currentLineScale"),
+            longToneThresholdMs = record.int("longToneThresholdMs"), longToneExpansion = record.finiteFloat("longToneExpansion"),
+        ), focusCoordinateMode = enum<LyricsFocusCoordinateMode>(record.text("focusCoordinateMode")),
+            windowFocusFraction = record.finiteFloat("windowFocusFraction"))
+    }
+
+    private fun displayEnvelopeFields(record: BackupRecord): Set<String> {
+        if ("displayVersion" !in record.values) return displayFields
+        val version = (record.values["displayVersion"] as? BackupCell.Integer)?.value ?: reject()
+        if (version != DISPLAY_VERSION) throw BackupException(BackupIssue.UNSUPPORTED_VERSION)
+        return displayV2Fields
+    }
 
     fun fonts(value: LyricsFontSettings): BackupRecord = preference("lyrics-fonts", mutableMapOf<String, BackupCell>().apply {
         for ((prefix, selected) in listOf("original" to value.original, "translation" to value.translation)) {

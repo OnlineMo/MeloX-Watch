@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lyrics_fx_content">内容</string>
+    <string name="lyrics_fx_romanization">显示发音（罗马音）</string>
+    <string name="lyrics_fx_romanization_scale">罗马音大小</string>
+    <string name="lyrics_fx_romanization_opacity">罗马音亮度</string>
+    <string name="lyrics_fx_romanization_note">来源包含发音时显示罗马音；发音缺失时保留原文和翻译。</string>
+    <string name="lyrics_fx_quality">逐字与时间轴刷新率</string>
+    <string name="lyrics_fx_smooth">流畅</string>
+    <string name="lyrics_fx_power_saving">省电</string>
+    <string name="lyrics_fx_static">静态高亮</string>
+    <string name="lyrics_fx_quality_note">播放且歌词页可见时，根据真实字时间显示动效。</string>
+    <string name="lyrics_fx_glow">辉光</string>
+    <string name="lyrics_fx_glow_enabled">歌词辉光</string>
+    <string name="lyrics_fx_glow_intensity">逐字光效强度</string>
+    <string name="lyrics_fx_glow_note">辉光跟随具有明确时间边界的长音。</string>
+    <string name="lyrics_fx_progressive_blur">渐进模糊</string>
+    <string name="lyrics_fx_base_blur">基础模糊强度</string>
+    <string name="lyrics_fx_distance_blur">默认逐句模糊加强</string>
+    <string name="lyrics_fx_non_focused_dim">非焦点歌词变暗</string>
+    <string name="lyrics_fx_uniform_browse">手动浏览时统一变暗</string>
+    <string name="lyrics_fx_timing_focus">时序与焦点</string>
+    <string name="lyrics_fx_advance">歌词提前量</string>
+    <string name="lyrics_fx_current_scale">当前歌词大小</string>
+    <string name="lyrics_fx_window_focus">屏幕焦点位置</string>
+    <string name="lyrics_fx_content_focus">沿用正文区域位置</string>
+    <string name="lyrics_fx_focus_position">焦点垂直位置</string>
+    <string name="lyrics_fx_word_effects">逐字动效</string>
+    <string name="lyrics_fx_long_tone">长音判定阈值</string>
+    <string name="lyrics_fx_long_expansion">长音膨胀大小</string>
+    <string name="lyrics_fx_seconds">%1$.2f 秒</string>
+    <string name="lyrics_fx_scale_value">%1$.2f×</string>
+</resources>

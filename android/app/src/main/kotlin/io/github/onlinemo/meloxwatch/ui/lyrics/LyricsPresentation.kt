@@ -4,8 +4,11 @@ import io.github.onlinemo.meloxwatch.data.lyrics.LyricsClockMapping
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsDocument
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsKind
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsPosition
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsRomanization
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsSeekTarget
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsTranslation
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayEffects
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsFocusCoordinateMode
 import io.github.onlinemo.meloxwatch.model.ScreenShape
 import io.github.onlinemo.meloxwatch.model.TrackKey
 
@@ -37,6 +40,7 @@ sealed interface LyricsPageContent {
         val translation: LyricsTranslation? = null,
         /** 已脱敏、适合展示的来源名称，不接收原始 URI 或凭据。 */
         val sourceLabel: String? = null,
+        val romanization: LyricsRomanization? = null,
     ) : LyricsPageContent
 }
 
@@ -54,12 +58,16 @@ data class LyricsDisplayOptions(
     val horizontalMarginDp: Float = 0f,
     val showTranslation: Boolean = true,
     val emphasizeWords: Boolean = false,
+    val effects: LyricsDisplayEffects = LyricsDisplayEffects.LEGACY,
+    val focusCoordinateMode: LyricsFocusCoordinateMode = LyricsFocusCoordinateMode.CONTENT_AREA,
+    val windowFocusFraction: Float = 0.25f,
 ) {
     internal fun bounded(): LyricsDisplayOptions = copy(
         textSizeSp = boundedValue(textSizeSp, 14f, 32f, 18f),
         blockSpacingDp = boundedValue(blockSpacingDp, 4f, 24f, 12f),
         anchorFraction = boundedValue(anchorFraction, 0.25f, 0.75f, 0.5f),
         horizontalMarginDp = boundedValue(horizontalMarginDp, 0f, 24f, 0f),
+        windowFocusFraction = boundedValue(windowFocusFraction, 0.12f, 0.5f, 0.25f),
     )
 }
 

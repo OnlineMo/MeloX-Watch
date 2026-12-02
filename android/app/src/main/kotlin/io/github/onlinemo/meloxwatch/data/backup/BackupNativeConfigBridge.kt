@@ -4,6 +4,8 @@ import io.github.onlinemo.meloxwatch.data.preferences.DataStoreUserPreferencesRe
 import io.github.onlinemo.meloxwatch.data.preferences.UserPreferencesRepository
 import io.github.onlinemo.meloxwatch.data.lyrics.store.DataStoreLyricsDisplayStore
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayStore
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayState
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayPreferences
 import io.github.onlinemo.meloxwatch.data.themes.AppearancePreferencesStore
 import io.github.onlinemo.meloxwatch.data.themes.LocalBackgroundImages
 import io.github.onlinemo.meloxwatch.data.themes.LocalThemeRepository
@@ -66,6 +68,40 @@ internal class BackupNativeConfigBridge(
             }
             else -> throw BackupException(BackupIssue.INVALID_INPUT)
         }
+    }
+
+    /** 真实 owner 的同次物理读提供空回执；界面 state 不参与兼容准入。 */
+    internal suspend fun readLyricsDisplaySnapshot(): LyricsDisplayState.Ready {
+        barrier.requireExclusiveOwner()
+        return lyricsDisplay.readForBackupSnapshot()
+    }
+
+    /** 目标固定为旧默认；非空条件在真实 DataStore transform 内再次拒绝。 */
+    internal suspend fun materializeLegacyEmptyDisplay(expected: BackupConfigVersion): BackupConfigVersion {
+        barrier.requireExclusiveOwner()
+        val before = readLyricsDisplaySnapshot()
+        val current = BackupConfigVersion(before.preferences.revision, BackupPreferencesCodec.display(before.preferences))
+        if (before.persisted || expected.revision != 0L || current.revision != 0L ||
+            !current.record.sameContent(expected.record)) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        val attempt = try {
+            lyricsDisplay.materializeLegacyEmptyForBackup()
+            null
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { failure }
+        currentCoroutineContext().ensureActive()
+        val observed = try { readLyricsDisplaySnapshot() }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            if (attempt != null && attempt !== failure) failure.addSuppressed(attempt)
+            throw BackupException(BackupIssue.RECOVERY_REQUIRED, failure)
+        }
+        val actual = BackupConfigVersion(observed.preferences.revision, BackupPreferencesCodec.display(observed.preferences))
+        val legacy = BackupPreferencesCodec.display(LyricsDisplayPreferences())
+        if (observed.persisted && actual.revision == 1L && actual.record.sameContent(legacy)) return actual
+        if (!observed.persisted && actual.revision == 0L && actual.record.sameContent(expected.record)) {
+            throw BackupException(BackupIssue.IO, attempt)
+        }
+        throw BackupException(BackupIssue.RECOVERY_REQUIRED, attempt)
     }
 
     /** A lost native acknowledgement is resolved by its true identity read before any retry. */

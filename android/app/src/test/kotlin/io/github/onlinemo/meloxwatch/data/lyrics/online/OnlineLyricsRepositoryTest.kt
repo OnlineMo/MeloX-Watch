@@ -5,6 +5,7 @@ import io.github.onlinemo.meloxwatch.data.auth.SessionRepository
 import io.github.onlinemo.meloxwatch.data.auth.SessionValidity
 import io.github.onlinemo.meloxwatch.data.auth.fixtureSession
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsLimits
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsRomanizationOrigin
 import io.github.onlinemo.meloxwatch.model.onlineOpaqueHash
 import io.github.onlinemo.meloxwatch.playback.resources.RuntimePlaybackResources
 import kotlinx.coroutines.CancellationException
@@ -40,12 +41,18 @@ class OnlineLyricsRepositoryTest {
         OnlineLyricsRepositoryFixture(temporary.newFolder(), this).use { fixture ->
             fixture.signIn()
             fixture.openNative()
+            fixture.nativeBody = ROMANIZATION_BODY
             val audio = fixture.resources.openedResource.value
             val result = fixture.repository.load(fixture.request()) { true } as OnlineLyricsResult.Loaded
             assertEquals(OnlineLyricsOrigin.NETEASE_LRC, result.fence.origin)
             assertEquals(1_230L, result.document.timeline.line(0).startsAtMs)
             assertEquals("original", result.document.timeline.line(0).text)
             assertEquals("translation", result.translation?.line(0, result.document.documentId)?.text)
+            assertEquals(LyricsRomanizationOrigin.NETEASE_ROMALRC, result.romanization?.origin)
+            assertEquals("o ri ji na ru", result.romanization?.line(0, result.document.documentId)?.text)
+            assertNull(result.romanization?.line(1, result.document.documentId))
+            assertNull(result.romanization?.line(0, "other-document"))
+            assertNull(result.romanization?.line(0, result.document.documentId, enabled = false))
             assertFalse(result.document.hasWordTimings)
             assertFalse(result.fromCache)
             assertTrue(result.accountedBytes <= LyricsLimits.ACCOUNTED_BYTES)
@@ -56,6 +63,64 @@ class OnlineLyricsRepositoryTest {
             assertEquals(1, fixture.requests.size)
             assertSame(audio, fixture.resources.openedResource.value)
             fixture.opened?.checkCurrent()
+        }
+    }
+
+    @Test fun badRomanizationKeepsOriginalTranslationAndAllowsOneExplicitCorrectedRetry() = runBlocking {
+        val directory = temporary.newFolder()
+        OnlineLyricsRepositoryFixture(directory, this).use { fixture ->
+            fixture.signIn()
+            fixture.openNative()
+            fixture.nativeBody = ROMANIZATION_BODY.replace("\"[00:01.230]o ri ji na ru\"", "123")
+            val malformed = fixture.repository.load(fixture.request()) { true } as OnlineLyricsResult.Loaded
+            assertEquals("original", malformed.document.timeline.line(0).text)
+            assertEquals("translation", malformed.translation?.line(0, malformed.document.documentId)?.text)
+            assertNull(malformed.romanization)
+            assertEquals(OnlineLyricsIssue.READ_FAILED, malformed.romanizationIssue)
+            assertTrue(directory.listFiles().orEmpty().isEmpty())
+            fixture.nativeBody = ROMANIZATION_BODY.replace("o ri ji na ru", "\\u0000")
+            val invalidText = fixture.repository.load(fixture.request()) { true } as OnlineLyricsResult.Loaded
+            assertEquals("original", invalidText.document.timeline.line(0).text)
+            assertEquals("translation", invalidText.translation?.line(0, invalidText.document.documentId)?.text)
+            assertNull(invalidText.romanization)
+            assertEquals(OnlineLyricsIssue.READ_FAILED, invalidText.romanizationIssue)
+            assertTrue(invalidText.accountedBytes <= LyricsLimits.ACCOUNTED_BYTES)
+            assertTrue(directory.listFiles().orEmpty().isEmpty())
+            fixture.nativeBody = ROMANIZATION_BODY
+            val corrected = fixture.repository.load(fixture.request()) { true } as OnlineLyricsResult.Loaded
+            assertNull(corrected.romanizationIssue)
+            assertEquals("o ri ji na ru", corrected.romanization?.line(0, corrected.document.documentId)?.text)
+            fixture.online.set(false)
+            val cached = fixture.repository.load(fixture.request(allowNetwork = false)) { true } as OnlineLyricsResult.Loaded
+            assertTrue(cached.fromCache)
+            assertEquals(corrected.romanization?.romanizationDocumentId, cached.romanization?.romanizationDocumentId)
+            assertEquals(3, fixture.requests.size)
+            assertEquals(0, fixture.serviceRequests.get())
+        }
+    }
+
+    @Test fun pronunciationSharesTheMemoryBudgetWithTheRetainedOriginalAndTranslation() = runBlocking {
+        OnlineLyricsRepositoryFixture(temporary.newFolder(), this).use { fixture ->
+            fixture.signIn()
+            fixture.openNative()
+            val primary = "[00:01.230]original\n[00:03]second".toByteArray()
+            val translation = "[00:01.230]translation".toByteArray()
+            val romanization = "[00:01.230]o ri ji na ru".toByteArray()
+            val key = OnlineLyricsCacheKey.of(onlineOpaqueHash("netease:101"), "201", OnlineLyricsOrigin.NETEASE_LRC, null)
+            assertTrue(fixture.cache.write(key, OnlineLyricsText(primary, translation, romanization = romanization)) { true })
+            val full = fixture.repository.load(fixture.request(allowNetwork = false)) { true } as OnlineLyricsResult.Loaded
+            assertEquals("o ri ji na ru", full.romanization?.line(0, full.document.documentId)?.text)
+            // This budget admits the original and translation; third-source parser scratch must
+            // still fit while both earlier documents and all raw arrays remain retained.
+            val maximum = 71_000L
+            val tight = fixture.repository.load(fixture.request(allowNetwork = false, maxBytes = maximum)) { true } as OnlineLyricsResult.Loaded
+            assertEquals("original", tight.document.timeline.line(0).text)
+            assertEquals("translation", tight.translation?.line(0, tight.document.documentId)?.text)
+            assertNull(tight.romanization)
+            assertEquals(OnlineLyricsIssue.MEMORY_LIMIT, tight.romanizationIssue)
+            assertTrue(tight.accountedBytes <= maximum)
+            assertEquals(0, fixture.requests.size)
+            assertEquals(0, fixture.serviceRequests.get())
         }
     }
 
@@ -160,6 +225,7 @@ class OnlineLyricsRepositoryTest {
         OnlineLyricsRepositoryFixture(directory, this).use { fixture ->
             fixture.signIn()
             fixture.openNative()
+            fixture.nativeBody = ROMANIZATION_BODY
             fixture.beforeNative = { entered.complete(Unit); withContext(NonCancellable) { release.await() } }
             val loading = async(Dispatchers.IO) { fixture.repository.load(fixture.request()) { true } }
             try {
@@ -182,6 +248,7 @@ class OnlineLyricsRepositoryTest {
         OnlineLyricsRepositoryFixture(temporary.newFolder(), this).use { fixture ->
             fixture.signIn()
             fixture.openNative()
+            fixture.nativeBody = ROMANIZATION_BODY
             fixture.beforeNative = { entered.complete(Unit); withContext(NonCancellable) { release.await() } }
             val loading = async(Dispatchers.IO) { fixture.repository.load(fixture.request()) { true } }
             try {
@@ -248,4 +315,8 @@ class OnlineLyricsRepositoryTest {
     }
 
     private fun unavailable(result: OnlineLyricsResult): OnlineLyricsIssue = (result as OnlineLyricsResult.Unavailable).issue
+
+    private companion object {
+        const val ROMANIZATION_BODY = "{\"code\":200,\"lrc\":{\"lyric\":\"[00:01.230]original\\n[00:03]second\"},\"tlyric\":{\"lyric\":\"[00:01.230]translation\"},\"romalrc\":{\"lyric\":\"[00:01.230]o ri ji na ru\"}}"
+    }
 }

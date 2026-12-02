@@ -1,5 +1,9 @@
 package io.github.onlinemo.meloxwatch.ui.lyrics
 
+import io.github.onlinemo.meloxwatch.data.lyrics.lyricsAdd
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsTimedLine
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsWordPosition
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsFocusCoordinateMode
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -36,11 +40,13 @@ internal fun lyricsViewportGeometry(
     toolbarControls: Int,
     options: LyricsDisplayOptions,
     spacingScale: Float = 1f,
+    fontScale: Float = 1f,
 ): LyricsViewportGeometry? {
     val dimensions = listOf(widthDp, heightDp, windowWidthDp, windowHeightDp, leftInsetDp, topInsetDp)
     if (dimensions.any { !it.isFinite() } || widthDp <= 0f || heightDp <= 0f ||
         windowWidthDp <= 0f || windowHeightDp <= 0f || leftInsetDp < 0f || topInsetDp < 0f ||
-        toolbarControls !in 0..2 || !spacingScale.isFinite() || spacingScale !in 0.85f..1.2f) return null
+        toolbarControls !in 0..2 || !spacingScale.isFinite() || spacingScale !in 0.85f..1.2f ||
+        !fontScale.isFinite() || fontScale <= 0f) return null
 
     val bounded = options.bounded()
     val centerX = if (round) windowWidthDp / 2f - leftInsetDp else widthDp / 2f
@@ -75,12 +81,19 @@ internal fun lyricsViewportGeometry(
     if (toolbar.isEmpty() && toolbarControls == 2) toolbar = toolbarSlots(false)
     val bodyTop = if (toolbar.isEmpty()) 0f else toolbar[0].topDp + 48f + spacing
     val bodyHeight = heightDp - bodyTop
-    var anchor = bodyHeight * bounded.anchorFraction
+    // Glyph padding and the real system font scale reserve room without shrinking text or controls.
+    val glyphHalfBand = bounded.textSizeSp.toDouble() * bounded.effects.currentLineScale * fontScale * 1.4 / 2.0 + 8.0
+    val readingHalfBand = minOf(bodyHeight.toDouble() / 2.0,
+        maxOf(24.0 * bounded.effects.currentLineScale, glyphHalfBand)).toFloat()
+    var anchor = if (bounded.focusCoordinateMode == LyricsFocusCoordinateMode.WINDOW) {
+        (windowHeightDp.toDouble() * bounded.windowFocusFraction - topInsetDp - bodyTop)
+            .coerceIn(0.0, bodyHeight.toDouble()).toFloat()
+    } else bodyHeight * bounded.anchorFraction
     val minimumReadingWidth = minOf(96f, widthDp)
     if (round && radius > minimumReadingWidth / 2f) {
         val horizontal = minimumReadingWidth.toDouble() / 2.0
         val vertical = sqrt(radius.toDouble() * radius - horizontal * horizontal).toFloat() -
-            minOf(24f, bodyHeight / 2f)
+            readingHalfBand
         if (vertical >= 0f) {
             val minimumAnchor = maxOf(0f, centerY - vertical - bodyTop)
             val maximumAnchor = minOf(bodyHeight, centerY + vertical - bodyTop)
@@ -94,7 +107,7 @@ internal fun lyricsViewportGeometry(
     var availableLeft = minOf(spacing, widthDp / 4f, (widthDp - minimumReadingWidth) / 2f)
     var availableRight = widthDp - availableLeft
     if (round && radius > 0f) {
-        val distance = abs(anchorWindowY - centerY) + minOf(24f, bodyHeight / 2f)
+        val distance = abs(anchorWindowY - centerY) + readingHalfBand
         if (distance < radius) {
             val halfChord = sqrt(radius.toDouble() * radius - distance.toDouble() * distance).toFloat()
             availableLeft = maxOf(availableLeft, centerX - halfChord)
@@ -127,4 +140,24 @@ internal fun lyricsViewportGeometry(
 internal fun lyricsAnchorScrollOffset(itemHeightPx: Int, anchorPx: Float): Int {
     if (itemHeightPx <= 0 || !anchorPx.isFinite() || anchorPx <= 0f) return 0
     return minOf(itemHeightPx / 2f, anchorPx).roundToInt().coerceAtLeast(0)
+}
+
+/** Display advance never changes the media sample, seek mapping or externally read clock. */
+internal fun lyricsVisualMediaPosition(mediaPositionMs: Long, advanceMs: Int): Long =
+    if (mediaPositionMs < 0L) mediaPositionMs else lyricsAdd(mediaPositionMs, advanceMs.toLong()) ?: -1L
+
+/** Only visible rows request this bounded distance; absent focus has no fabricated target. */
+internal fun lyricsLineDistance(index: Int, anchorIndex: Int?): Int =
+    if (index < 0 || anchorIndex == null || anchorIndex < 0) 0
+    else abs(index.toLong() - anchorIndex.toLong()).coerceAtMost(6L).toInt()
+
+/** The source's ended ranges remain readable during a real gap; future text is never marked sung. */
+internal fun lyricsCompletedPrefixEnd(line: LyricsTimedLine, lyricTimeMs: Long, word: LyricsWordPosition?): Int {
+    if (word != null && word.lineId == line.id) return word.timing.startChar
+    var completed = 0
+    for (timing in line.wordTimings) {
+        if (timing.startsAtMs > lyricTimeMs) break
+        if (timing.endsAtMs?.let { it <= lyricTimeMs } == true) completed = maxOf(completed, timing.endChar)
+    }
+    return completed
 }
