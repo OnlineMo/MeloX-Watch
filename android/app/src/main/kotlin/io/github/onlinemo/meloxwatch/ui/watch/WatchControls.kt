@@ -534,6 +534,51 @@ fun WatchChoiceRow(label: String, selected: Boolean, enabled: Boolean = true, on
     }
 }
 
+
+/** Output preference rows keep a real radio action, a reference icon and an independent trailing check. */
+@Composable
+fun WatchOutputChoiceRow(label: String, glyph: WatchGlyph, selected: Boolean, enabled: Boolean = true, onSelect: () -> Unit) {
+    val colors = LocalWatchThemeColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val cornerRadius = watchSpacing(19.dp)
+    val shape = RoundedCornerShape(cornerRadius)
+    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
+        .watchRowSurface(if (pressed) colors.pressed else colors.surface, cornerRadius)
+        .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier)
+        .selectable(selected = selected, interactionSource = interaction, indication = null,
+            enabled = enabled, role = Role.RadioButton, onClick = onSelect)) {
+        val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
+        val gap = watchSpacing(9.dp)
+        val contentModifier = Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = watchSpacing(8.dp))
+        val check: @Composable () -> Unit = {
+            Canvas(Modifier.size(watchSpacing(18.dp))) {
+                if (selected) {
+                    val tick = Path().apply {
+                        moveTo(size.width * 0.18f, size.height * 0.52f)
+                        lineTo(size.width * 0.42f, size.height * 0.75f)
+                        lineTo(size.width * 0.82f, size.height * 0.22f)
+                    }
+                    drawPath(tick, if (enabled) colors.text else colors.disabled, style = Stroke(2.dp.toPx()))
+                }
+            }
+        }
+        val compact = maxWidth - horizontal * 2f >= watchSpacing(24.dp) + watchSpacing(18.dp) + gap * 2f + 48.dp
+        if (compact) Row(contentModifier, horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
+            WatchSymbol(glyph, if (enabled) colors.accent else colors.disabled, Modifier.size(watchSpacing(24.dp)))
+            WatchText(label, Modifier.weight(1f), primary = true, enabled = enabled)
+            check()
+        } else Column(contentModifier, verticalArrangement = Arrangement.spacedBy(gap)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                WatchSymbol(glyph, if (enabled) colors.accent else colors.disabled, Modifier.size(watchSpacing(24.dp)))
+                check()
+            }
+            WatchText(label, Modifier.fillMaxWidth(), primary = true, enabled = enabled)
+        }
+    }
+}
+
 enum class WatchGlyph {
     MENU, BACK, PLAY, PAUSE, PREVIOUS, NEXT, QUEUE, MUSIC, LIBRARY, ALBUM, ARTIST, FOLDER,
     LYRICS, SETTINGS, VOLUME, TIMER, TRANSFER, BACKUP, SEARCH, HELP, INFO, CHEVRON,

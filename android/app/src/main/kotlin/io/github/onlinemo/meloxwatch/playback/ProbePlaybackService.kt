@@ -49,6 +49,7 @@ import io.github.onlinemo.meloxwatch.data.queue.QueueStoreException
 import io.github.onlinemo.meloxwatch.data.queue.QueueStoreIssue
 import io.github.onlinemo.meloxwatch.model.OnlineCatalogException
 import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeCommands
+import io.github.onlinemo.meloxwatch.playback.route.OutputSelectionCommands
 import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeResult
 import io.github.onlinemo.meloxwatch.playback.route.ServiceMediaVolumeIssue
 import io.github.onlinemo.meloxwatch.playback.resources.SourcePlaybackResolver
@@ -756,6 +757,7 @@ class ProbePlaybackService : MediaSessionService() {
                 .add(SleepTimerCommands.arm).add(SleepTimerCommands.cancel)
                 .add(SleepTimerCommands.retrySave).add(SleepTimerCommands.refresh)
                 .add(MediaVolumeCommands.read).add(MediaVolumeCommands.set).add(MediaVolumeCommands.adjust)
+                .add(OutputSelectionCommands.read).add(OutputSelectionCommands.request)
         }
         return commands.build()
     }
@@ -803,6 +805,16 @@ class ProbePlaybackService : MediaSessionService() {
                 return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
             }
             return when (customCommand.customAction) {
+                OutputSelectionCommands.read.customAction -> commandFuture {
+                    OutputSelectionCommands.validateRead(args)
+                    val reply = checkNotNull(playbackOwner).readOutputSelection()
+                    SessionResult(SessionResult.RESULT_SUCCESS, OutputSelectionCommands.replyArguments(reply))
+                }
+                OutputSelectionCommands.request.customAction -> commandFuture {
+                    val request = OutputSelectionCommands.readRequest(args)
+                    val reply = checkNotNull(playbackOwner).requestOutputSelection(request)
+                    SessionResult(SessionResult.RESULT_SUCCESS, OutputSelectionCommands.replyArguments(reply))
+                }
                 PlaybackOutputSafetyCommands.confirmAndPlay.customAction -> commandFuture {
                     val token = PlaybackOutputSafetyCommands.read(args)
                     val owner = checkNotNull(playbackOwner)

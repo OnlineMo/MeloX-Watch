@@ -81,6 +81,9 @@ import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyCommands
 import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyState
 import io.github.onlinemo.meloxwatch.ui.playback.MediaVolumeClientContext
 import io.github.onlinemo.meloxwatch.ui.playback.ServiceMediaVolumeClient
+import io.github.onlinemo.meloxwatch.ui.playback.ServiceOutputSelectionClient
+import io.github.onlinemo.meloxwatch.ui.playback.OutputSelectionClientContext
+import io.github.onlinemo.meloxwatch.ui.playback.AndroidOutputSelectionObservation
 import io.github.onlinemo.meloxwatch.ui.playback.ServiceMediaVolumeHost
 import io.github.onlinemo.meloxwatch.ui.playback.mediaVolumeInputAvailable
 import io.github.onlinemo.meloxwatch.ui.playback.playbackPendingForMediaVolume
@@ -147,6 +150,7 @@ enum class ProbePage {
     PLAYLISTS,
     SEEK,
     VOLUME,
+    OUTPUT,
     SLEEP_TIMER,
     SLEEP_TIMER_NOTIFICATIONS,
     HELP,
@@ -310,6 +314,8 @@ class ProbeViewModel(
     private fun publishUiState(change: (ProbeUiState) -> ProbeUiState) {
         _uiState.update(change)
         synchronizePlaybackVolumeMode()
+        mediaOutput.contextChanged()
+        if (!_uiState.value.playback.isPlaying) mediaOutput.clearActualOutput()
         // All producers, including file results and controller disconnection, share this path.
         uiPresentation.update(_uiState.value)
         lyricsChanges.tryEmit(Unit)
@@ -339,6 +345,13 @@ class ProbeViewModel(
     private val volumeHost = ServiceMediaVolumeHost(::mediaVolumeContext)
     val mediaVolume = ServiceMediaVolumeClient(viewModelScope, ::mediaVolumeContext,
         volumeHost::dispatch, onSnapshotSettled = ::onMediaVolumeObserved, onUnsettledReply = ::onUnsettledVolumeReply)
+    private val outputObservation = AndroidOutputSelectionObservation(getApplication<Application>())
+    val mediaOutput = ServiceOutputSelectionClient(viewModelScope, ::outputSelectionContext,
+        dispatch = { expected, command, arguments ->
+            val active = controller
+            if (active?.isConnected == true && outputSelectionContext() == expected) active.sendCustomCommand(command, arguments)
+            else null
+        }, onUnsettledReply = ::onUnsettledVolumeReply, observeDevices = outputObservation::observe)
     private val trackInput = ServiceQueueNavigationClient(::queueNavigationContext,
         { expected, command, arguments ->
             val active = controller
@@ -368,7 +381,7 @@ class ProbeViewModel(
     val lyricsPlayback = object : io.github.onlinemo.meloxwatch.ui.lyrics.entry.LyricsPlaybackPort {
         override val changes = lyricsChanges
         override val busy: Boolean get() = _uiState.value.playbackCommandPending ||
-            _uiState.value.sleepTimerCommandPending || mediaVolume.busy || playbackInput.rotaryPending.value ||
+            _uiState.value.sleepTimerCommandPending || mediaVolume.busy || mediaOutput.busy || playbackInput.rotaryPending.value ||
             playbackInput.mainState.value.phase != io.github.onlinemo.meloxwatch.ui.playback.PlaybackProgressInputPhase.IDLE ||
             playbackInput.independentState.value.phase != io.github.onlinemo.meloxwatch.ui.playback.PlaybackProgressInputPhase.IDLE
 
@@ -729,7 +742,7 @@ class ProbeViewModel(
             publishUiState { it.copy(sleepTimerCommandIssue = SleepTimerCommandIssue.CONNECTION) }
             return
         }
-        if (sleepTimerCommandJob?.isActive == true && !replacePending) {
+        if (mediaOutput.busy || sleepTimerCommandJob?.isActive == true && !replacePending) {
             publishUiState { it.copy(sleepTimerCommandIssue = SleepTimerCommandIssue.BUSY) }
             return
         }
@@ -935,7 +948,7 @@ class ProbeViewModel(
     fun playSelection() {
         val activeController = controller ?: return
         val selected = _uiState.value.selectedQueueEntry
-        if (_uiState.value.isReading || _uiState.value.playbackCommandPending) return
+        if (_uiState.value.isReading || _uiState.value.playbackCommandPending || mediaOutput.busy) return
         if (selected != null && activeController.currentMediaItem?.mediaId != selected.queueEntryId) {
             val selectionGeneration = fileGeneration
             val selectionInputEpoch = inputFocusToken
@@ -976,7 +989,7 @@ class ProbeViewModel(
     /** Transport resumes the current session item; another browsed document remains a separate choice. */
     fun resumeCurrent() {
         val activeController = controller ?: return
-        if (!isForeground || _uiState.value.playbackCommandPending || activeController.currentMediaItem == null) return
+        if (!isForeground || _uiState.value.playbackCommandPending || mediaOutput.busy || activeController.currentMediaItem == null) return
         playbackInput.invalidate()
         try {
             publishUiState { state -> state.copy(queueIssue = null) }
@@ -992,7 +1005,7 @@ class ProbeViewModel(
     internal suspend fun requestCurrentPlayback(expectedEntry: QueueEntry): Boolean =
         kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
             val active = controller ?: return@withContext false
-            if (!isForeground || !active.isConnected || playbackCommandJob != null || _uiState.value.playbackCommandPending ||
+            if (!isForeground || !active.isConnected || playbackCommandJob != null || mediaOutput.busy || _uiState.value.playbackCommandPending ||
                 active.currentMediaItem?.mediaId != expectedEntry.queueEntryId || !active.isCommandAvailable(Player.COMMAND_PLAY_PAUSE)) {
                 return@withContext false
             }
@@ -1009,7 +1022,7 @@ class ProbeViewModel(
         }
 
     fun selectQueueEntry(snapshot: QueueSnapshot, entryId: String) {
-        if (_uiState.value.playbackCommandPending) return
+        if (_uiState.value.playbackCommandPending || mediaOutput.busy) return
         publishUiState { state -> state.copy(selectedAudio = null, selectedQueueEntry = null) }
         showPage(ProbePage.PLAYBACK)
         startQueueCommand(PlaybackCommands.selectEntry) { PlaybackCommands.selectionArguments(snapshot, entryId) }
@@ -1043,7 +1056,7 @@ class ProbeViewModel(
         kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
             val active = controller
             if (active == null || !isForeground) return@withContext OnlineQueueSubmission(playbackIssue = QueuePlaybackIssue.SOURCE_UNAVAILABLE)
-            if (playbackCommandJob != null) return@withContext OnlineQueueSubmission(catalogIssue = OnlineCatalogIssue.BUSY)
+            if (playbackCommandJob != null || mediaOutput.busy) return@withContext OnlineQueueSubmission(catalogIssue = OnlineCatalogIssue.BUSY)
             val caller = checkNotNull(kotlinx.coroutines.currentCoroutineContext()[Job])
             playbackInput.invalidate()
             mediaVolume.invalidate()
@@ -1075,7 +1088,7 @@ class ProbeViewModel(
             onResult(PlaylistUiIssue.SOURCE_UNAVAILABLE)
             return
         }
-        if (playbackCommandJob != null || pendingPlaylistCommand != null) {
+        if (playbackCommandJob != null || pendingPlaylistCommand != null || mediaOutput.busy) {
             onResult(PlaylistUiIssue.BUSY)
             return
         }
@@ -1122,6 +1135,7 @@ class ProbeViewModel(
     }
 
     fun previous() {
+        if (mediaOutput.busy) return
         val active = controller ?: return
         playbackInput.invalidate()
         if (active.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)) active.seekToPreviousMediaItem()
@@ -1129,6 +1143,7 @@ class ProbeViewModel(
     }
 
     fun next() {
+        if (mediaOutput.busy) return
         val active = controller ?: return
         playbackInput.invalidate()
         if (active.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)) active.seekToNextMediaItem()
@@ -1146,7 +1161,7 @@ class ProbeViewModel(
             onFailure("SOURCE_UNAVAILABLE")
             return
         }
-        if (playbackCommandJob != null) {
+        if (playbackCommandJob != null || mediaOutput.busy) {
             publishUiState { state -> state.copy(queueIssue = QueuePlaybackIssue.BUSY) }
             onFailure("BUSY")
             return
@@ -1252,7 +1267,7 @@ class ProbeViewModel(
             isForeground && windowFocused && !pageMotionBlocked,
             state.page == ProbePage.PLAYBACK && !pageMotionBlocked,
             (state.page == ProbePage.SEEK || state.page == ProbePage.HOME && windowPresented) && !pageMotionBlocked,
-            playbackPendingForMediaVolume(state.playbackCommandPending, mediaVolume.busy, playbackInput.ownsRotaryVolume),
+            playbackPendingForMediaVolume(state.playbackCommandPending || mediaOutput.busy, mediaVolume.busy, playbackInput.ownsRotaryVolume),
             state.playback.positionMs, state.playback.durationMs,
             state.inputControls, state.controlsStateKey, state.settingsRevision, playbackListHasPriority, rotaryInputFocused,
             if (state.inputControls.rotaryAction == RotaryAction.TRACK) queueNavigationContext().serviceOwnerId else null,
@@ -1298,7 +1313,7 @@ class ProbeViewModel(
         val eligible = isForeground && windowFocused && playbackInputFocused && rotaryInputFocused && !pageMotionBlocked &&
             state.page == ProbePage.PLAYBACK && !playbackListHasPriority && active?.isConnected == true &&
             backend?.switching != true && backend?.generation == navigation?.backendGeneration &&
-            !state.playbackCommandPending && !mediaVolume.busy
+            !state.playbackCommandPending && !mediaVolume.busy && !mediaOutput.busy
         val inputOwner = inputFocusToken.takeIf { eligible }
             ?.let { "$it:${state.controlsStateKey}:${state.settingsRevision}" }
         return QueueNavigationClientContext(connectionGeneration, navigation?.sessionId, navigation?.backendGeneration,
@@ -1339,6 +1354,18 @@ class ProbeViewModel(
         return result.resultCode == SessionResult.RESULT_SUCCESS
     }
 
+    private fun outputSelectionContext(): OutputSelectionClientContext {
+        val state = _uiState.value
+        val active = controller
+        val navigation = active?.sessionExtras?.let(QueueNavigationSessionState::fromSessionExtras)
+        val backend = active?.sessionExtras?.let(PlaybackBackendState::fromSessionExtras)
+        val eligible = canUsePage(ProbePage.OUTPUT) && active?.isConnected == true && backend?.switching != true &&
+            backend?.generation == navigation?.backendGeneration && !state.playbackCommandPending &&
+            !state.sleepTimerCommandPending && !mediaVolume.busy && !playbackInput.busy
+        return OutputSelectionClientContext(connectionGeneration, navigation?.sessionId, navigation?.backendGeneration,
+            inputFocusToken.takeIf { eligible }, eligible)
+    }
+
     private fun mediaVolumeContext(): MediaVolumeClientContext {
         val state = _uiState.value
         val active = controller
@@ -1352,7 +1379,7 @@ class ProbeViewModel(
         return MediaVolumeClientContext(connectionGeneration, owner, backend?.generation, route,
             mediaVolumeInputAvailable(foreground = isForeground && !pageMotionBlocked, windowFocused = windowFocused,
                 inputFocused = playbackInputFocused, pageVisible = pageVisible, connected = active?.isConnected == true,
-                backendSwitching = backend?.switching == true, playbackPending = state.playbackCommandPending,
+                backendSwitching = backend?.switching == true, playbackPending = state.playbackCommandPending || mediaOutput.busy,
                 inputBusy = playbackInput.busy, ownsRotaryVolume = playbackInput.ownsRotaryVolume))
     }
 
@@ -1555,6 +1582,7 @@ class ProbeViewModel(
         uiPresentation.close()
         onBackground()
         playbackInput.close()
+        mediaOutput.close()
         mediaVolume.close()
         volumeMode.close()
         super.onCleared()

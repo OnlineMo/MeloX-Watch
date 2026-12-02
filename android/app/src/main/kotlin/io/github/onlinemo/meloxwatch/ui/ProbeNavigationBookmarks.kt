@@ -90,7 +90,7 @@ internal data class ProbeNavigationBookmarks(
     }
 
     companion object {
-        private val CONTROL_PAGES = setOf(ProbePage.SEEK, ProbePage.VOLUME, ProbePage.SLEEP_TIMER,
+        private val CONTROL_PAGES = setOf(ProbePage.SEEK, ProbePage.VOLUME, ProbePage.OUTPUT, ProbePage.SLEEP_TIMER,
             ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP)
         private val CONTROL_PARENTS = setOf(ProbePage.HOME, ProbePage.PLAYBACK, ProbePage.PLAYBACK_ACTIONS,
             ProbePage.PLAYBACK_DETAILS, ProbePage.LYRICS_OPTIONS, ProbePage.SETTINGS,

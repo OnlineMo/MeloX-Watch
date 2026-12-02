@@ -185,6 +185,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchPageTitle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchCircleButton
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.outputSelectionContent
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPalette
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNowPlayingPage
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackVolumeRail
@@ -653,7 +654,7 @@ class MainActivity : ComponentActivity() {
     private fun edgeBackUiBlocked(): Boolean {
         val actual = probeViewModel.uiState.value
         val input = probeViewModel.playbackInput
-        if (probeViewModel.pageMotionBlocked || input.busy || probeViewModel.mediaVolume.busy ||
+        if (probeViewModel.pageMotionBlocked || input.busy || probeViewModel.mediaVolume.busy || probeViewModel.mediaOutput.busy ||
             actual.isReading || actual.playbackCommandPending || actual.sleepTimerCommandPending ||
             input.rotaryPending.value || input.mainState.value.phase != PlaybackProgressInputPhase.IDLE ||
             input.independentState.value.phase != PlaybackProgressInputPhase.IDLE || preferencesViewModel.uiState.value.isSaving ||
@@ -857,6 +858,7 @@ private fun ProbeApp(
     activity: MainActivity,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val outputs by viewModel.mediaOutput.state.collectAsStateWithLifecycle()
     val libraryNavigation by libraryViewModel.navigation.collectAsStateWithLifecycle()
     val app = activity.application as MeloXApplication
     val windowVisibility by watchWindowRuntime.visibility.collectAsStateWithLifecycle()
@@ -1169,7 +1171,7 @@ private fun ProbeApp(
                 preferencesViewModel.clearDraft()
                 viewModel.showPage(ProbePage.SLEEP_TIMER)
             }
-            state.page in setOf(ProbePage.SEEK, ProbePage.VOLUME, ProbePage.SLEEP_TIMER,
+            state.page in setOf(ProbePage.SEEK, ProbePage.VOLUME, ProbePage.OUTPUT, ProbePage.SLEEP_TIMER,
                 ProbePage.PLAYBACK_ACTIONS, ProbePage.PLAYBACK_DETAILS, ProbePage.QUEUE, ProbePage.HOME) -> viewModel.returnFromPage()
             state.page == ProbePage.LIBRARY && libraryViewModel.back() -> {
                 if (libraryViewModel.uiState.value.screen == LibraryScreen.SEARCH && viewModel.libraryReturnsToSearch()) {
@@ -1198,7 +1200,12 @@ private fun ProbeApp(
         DisposableEffect(exactPage, page) {
             var entryStarted = false
             var queueStarted = false
+            var outputStarted = false
             val registration = exactPage?.installOverviewObservers {
+                if (outputStarted) {
+                    outputStarted = false
+                    viewModel.mediaOutput.onHidden()
+                }
                 try {
                     if (queueStarted) {
                         queueStarted = false
@@ -1214,6 +1221,10 @@ private fun ProbeApp(
                 }
             }
             if (registration?.isCurrent == true) {
+                if (page == ProbePage.OUTPUT) {
+                    outputStarted = true
+                    viewModel.mediaOutput.onVisible()
+                }
                 entryStarted = true
                 playlistEntryViewModel.onVisible(when (page) {
                     ProbePage.PLAYLISTS -> PlaylistEntrySurface.PLAYLISTS
@@ -1372,7 +1383,7 @@ private fun ProbeApp(
                             if (page in setOf(ProbePage.HOME, ProbePage.SEEK, ProbePage.VOLUME)) viewModel.setPlaybackInputFocused(page, within, direct)
                         },
                         onVisibleKeys = recordVisibleKeys,
-                        compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE, ProbePage.LISTEN_NOW, ProbePage.SEARCH) || page.isSettingsRoute(),
+                        compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE, ProbePage.LISTEN_NOW, ProbePage.SEARCH, ProbePage.OUTPUT) || page.isSettingsRoute(),
                         transparent = page == ProbePage.QUEUE,
                         headerTitle = stringResource(when (page) {
                             ProbePage.LIBRARY -> libraryPageTitle(library)
@@ -1648,6 +1659,7 @@ private fun ProbeApp(
                             }
                             ProbePage.SEEK -> item { SeekControls(state, viewModel) }
                             ProbePage.VOLUME -> item { MediaVolumeControls(viewModel) }
+                            ProbePage.OUTPUT -> outputSelectionContent(outputs, viewModel.mediaOutput, visiblePage) { exactPage?.visibleNow == true }
                             ProbePage.SLEEP_TIMER -> item {
                                 SleepTimerControls(state, viewModel) { viewModel.showPage(ProbePage.SLEEP_TIMER_NOTIFICATIONS) }
                             }
@@ -2192,7 +2204,7 @@ private fun LazyListScope.homeContent(
     item { WatchNavigationRow(stringResource(R.string.library_title), WatchGlyph.LIBRARY, enabled = visible) { if (visibleNow()) onLibrary() } }
     item { WatchNavigationRow(stringResource(R.string.library_search), WatchGlyph.SEARCH) { if (visibleNow()) onSearch() } }
     homeSection("menu:group:device", R.string.watch_menu_device)
-    item { WatchNavigationRow(stringResource(R.string.input_media_volume_title), WatchGlyph.VOLUME) { navigate(ProbePage.VOLUME) } }
+    item { WatchNavigationRow(stringResource(R.string.output_selection_title), WatchGlyph.OUTPUT) { navigate(ProbePage.OUTPUT) } }
     item { WatchNavigationRow(stringResource(R.string.playback_settings), WatchGlyph.SETTINGS) { navigate(ProbePage.SETTINGS) } }
 }
 
@@ -3042,6 +3054,7 @@ private fun pageTitle(page: ProbePage): Int = when (page) {
     ProbePage.PLAYLISTS -> R.string.playlist_heading
     ProbePage.SEEK -> R.string.playback_seek_open
     ProbePage.VOLUME -> R.string.input_media_volume_title
+    ProbePage.OUTPUT -> R.string.output_selection_title
     ProbePage.SLEEP_TIMER -> R.string.sleep_timer_title
     ProbePage.SLEEP_TIMER_NOTIFICATIONS -> R.string.prefs_sleep_summary
     ProbePage.LYRICS -> R.string.lyrics_current_line

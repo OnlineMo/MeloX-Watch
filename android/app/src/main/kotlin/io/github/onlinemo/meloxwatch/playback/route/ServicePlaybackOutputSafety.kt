@@ -11,6 +11,7 @@ internal class ServicePlaybackOutputSafety(
     private val devices: PlaybackOutputDevices,
     private val onPause: () -> Unit,
     private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
+    private val onInventoryChanged: () -> Unit = {},
 ) {
     private data class Confirmation(val token: String, val epoch: Any, val inventory: Map<Int, PlaybackOutputKind>?, val issuedElapsedMs: Long)
 
@@ -26,6 +27,7 @@ internal class ServicePlaybackOutputSafety(
     private var permittedEpoch: Any? = null
     private var permittedInventory: Map<Int, PlaybackOutputKind>? = null
     private var lastOutput: PlaybackOutputDevice? = null
+    private var preferredDeviceId: Int? = null
     private var routeArmed = false
     private var closed = false
     private var interrupting = false
@@ -40,6 +42,7 @@ internal class ServicePlaybackOutputSafety(
         confirmation = null
         permittedEpoch = null
         lastOutput = null
+        preferredDeviceId = null
         routeArmed = false
         val old = removal
         removal = null
@@ -120,6 +123,19 @@ internal class ServicePlaybackOutputSafety(
         publish(null)
     }
 
+    /** An explicit preference change cannot borrow the previously observed output permission. */
+    fun preferenceChanged(expectedDeviceId: Int? = null) {
+        checkMain()
+        require(expectedDeviceId == null || expectedDeviceId > 0)
+        preferredDeviceId = expectedDeviceId
+        permittedEpoch = null
+        permittedInventory = null
+        confirmation = null
+        lastOutput = null
+        routeArmed = false
+        publish(null)
+    }
+
     fun userIntentChanged() {
         checkMain()
         // 旧未确认票据不能跨选曲/seek；已确认输出许可不建立任何自动恢复意图。
@@ -146,6 +162,11 @@ internal class ServicePlaybackOutputSafety(
             return
         }
         val output = deviceId?.let { id -> inventory?.get(id)?.takeIf { it != PlaybackOutputKind.UNKNOWN }?.let { PlaybackOutputDevice(id, it) } }
+        val preferred = preferredDeviceId
+        if (preferred != null && deviceId != null && deviceId != preferred) {
+            interrupt(PlaybackOutputSafetyIssue.OUTPUT_CHANGED)
+            return
+        }
         val previous = lastOutput
         if (previous != null &&
             (output != null && output.id != previous.id || output == null && routeArmed)) {
@@ -169,6 +190,7 @@ internal class ServicePlaybackOutputSafety(
     private fun deviceChanged(boundEpoch: Any, removed: List<PlaybackOutputDevice>?) {
         checkMain()
         if (closed || backend == null || boundEpoch !== epoch) return
+        onInventoryChanged()
         if (removed == null) {
             inventory = null
             interrupt(PlaybackOutputSafetyIssue.OBSERVATION_UNAVAILABLE)
