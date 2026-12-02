@@ -178,7 +178,7 @@ internal object PreferencesCodec {
                 (raw[key.name] as? Boolean).also { if (it == null) invalidFields.add(field) } ?: default
             }
         // TRACK first belongs to native schema 8; older files retain every other valid field.
-        val prematureTrack = schemaVersion != null && schemaVersion < 8 && raw[rotaryActionKey.name] == RotaryAction.TRACK.name
+        val prematureTrack = schemaVersion < 8 && raw[rotaryActionKey.name] == RotaryAction.TRACK.name
         if (prematureTrack) invalidFields.add(PreferencesField.ROTARY_TARGET)
         val rotaryAction = if (legacyControls || prematureTrack) RotaryAction.MEDIA_VOLUME else {
             RotaryAction.entries.firstOrNull { it.name == raw[rotaryActionKey.name] }.also {
