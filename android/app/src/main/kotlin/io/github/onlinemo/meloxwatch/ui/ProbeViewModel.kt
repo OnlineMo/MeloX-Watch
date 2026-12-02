@@ -262,13 +262,49 @@ class ProbeViewModel(
     private val _uiState = MutableStateFlow(ProbeUiState(page = restoredPage))
     val uiState = _uiState.asStateFlow()
     private val uiPresentation = ProbeUiPresentation()
+    private class PageMotion(val token: Any, val presentation: ProbeUiPresentation.Binding)
+    private var pageMotion: PageMotion? = null
+    private var pageInputPresentation: ProbeUiPresentation.Binding? = null
+    internal val pageMotionBlocked: Boolean get() = pageMotion != null || pageInputPresentation?.isCurrent == false
     private val lyricsChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private var lyricsSeekVisibility: LyricsSeekVisibility? = null
 
     @androidx.annotation.MainThread
     internal fun bindUiPresentation(update: (ProbeUiState) -> Unit, retire: () -> Unit): ProbeUiPresentation.Binding =
-        uiPresentation.bind(_uiState.value, update, retire)
+        uiPresentation.bind(_uiState.value, update, {
+            try {
+                pageMotion?.takeIf { !it.presentation.isCurrent }?.let { endPageMotion(it.token) }
+            } finally { retire() }
+        }).also { pageInputPresentation = it }
+
+    /** Motion revokes input admission without changing the actual Window or focus records. */
+    @androidx.annotation.MainThread
+    internal fun beginPageMotion(token: Any, presentation: ProbeUiPresentation.Binding): Boolean {
+        if (!presentation.isCurrent || pageMotion != null) return false
+        pageMotion = PageMotion(token, presentation)
+        refreshPageMotionInput()
+        return true
+    }
+
+    @androidx.annotation.MainThread
+    internal fun endPageMotion(token: Any): Boolean {
+        if (pageMotion?.token !== token) return false
+        pageMotion = null
+        refreshPageMotionInput()
+        return true
+    }
+
+    private fun refreshPageMotionInput() {
+        inputFocusToken = UUID.randomUUID().toString()
+        publishUiState { it.copy(inputFocusEpoch = inputFocusToken) }
+        // Existing invalidation retains each original future's slot until its real completion.
+        playbackInput.invalidate()
+        mediaVolume.invalidate()
+        synchronizePlaybackVolumeMode()
+        updateVolumeVisibility()
+        updateProgressSampling()
+    }
 
     @androidx.annotation.MainThread
     private fun publishUiState(change: (ProbeUiState) -> ProbeUiState) {
@@ -589,7 +625,7 @@ class ProbeViewModel(
     }
 
     internal fun canUsePage(page: ProbePage): Boolean =
-        _uiState.value.page == page && isForeground && windowFocused && windowPresented
+        _uiState.value.page == page && isForeground && windowFocused && windowPresented && !pageMotionBlocked
 
     fun closeMenu() {
         if (_uiState.value.page != ProbePage.HOME) return
@@ -1212,10 +1248,10 @@ class ProbeViewModel(
     private fun playbackInputContext(): PlaybackPageInputContext {
         val state = _uiState.value
         return PlaybackPageInputContext(state.seekAuthority?.ownerId,
-            inputFocusToken.takeIf { windowFocused && playbackInputFocused },
-            isForeground && windowFocused,
-            state.page == ProbePage.PLAYBACK,
-            state.page == ProbePage.SEEK || state.page == ProbePage.HOME && windowPresented,
+            inputFocusToken.takeIf { windowFocused && playbackInputFocused && !pageMotionBlocked },
+            isForeground && windowFocused && !pageMotionBlocked,
+            state.page == ProbePage.PLAYBACK && !pageMotionBlocked,
+            (state.page == ProbePage.SEEK || state.page == ProbePage.HOME && windowPresented) && !pageMotionBlocked,
             playbackPendingForMediaVolume(state.playbackCommandPending, mediaVolume.busy, playbackInput.ownsRotaryVolume),
             state.playback.positionMs, state.playback.durationMs,
             state.inputControls, state.controlsStateKey, state.settingsRevision, playbackListHasPriority, rotaryInputFocused,
@@ -1230,7 +1266,7 @@ class ProbeViewModel(
         val navigation = extras?.let(QueueNavigationSessionState::fromSessionExtras)
         val backend = extras?.let(PlaybackBackendState::fromSessionExtras)
         // Child slider focus remains in this page. Rotary dispatch independently requires direct focus.
-        val available = isForeground && windowFocused && windowPresented && playbackInputFocused &&
+        val available = isForeground && windowFocused && windowPresented && playbackInputFocused && !pageMotionBlocked &&
             state.page == ProbePage.PLAYBACK && !playbackListHasPriority && active?.isConnected == true &&
             navigation?.sessionId != null && backend?.actualBackend != null && backend.switching != true &&
             backend.generation == navigation.backendGeneration
@@ -1259,7 +1295,7 @@ class ProbeViewModel(
         val active = controller
         val navigation = active?.sessionExtras?.let(QueueNavigationSessionState::fromSessionExtras)
         val backend = active?.sessionExtras?.let(PlaybackBackendState::fromSessionExtras)
-        val eligible = isForeground && windowFocused && playbackInputFocused && rotaryInputFocused &&
+        val eligible = isForeground && windowFocused && playbackInputFocused && rotaryInputFocused && !pageMotionBlocked &&
             state.page == ProbePage.PLAYBACK && !playbackListHasPriority && active?.isConnected == true &&
             backend?.switching != true && backend?.generation == navigation?.backendGeneration &&
             !state.playbackCommandPending && !mediaVolume.busy
@@ -1271,11 +1307,11 @@ class ProbeViewModel(
 
     private suspend fun acquireSeekBinding(): QueueSeekBinding? {
         val active = controller ?: return null
-        if (!isForeground || !active.isConnected) return null
+        if (!isForeground || pageMotionBlocked || !active.isConnected) return null
         val result = withTimeoutOrNull(INPUT_COMMAND_TIMEOUT_MS) {
             awaitResult(active.sendCustomCommand(PlaybackCommands.beginSeek, PlaybackCommands.beginSeekArguments()))
         } ?: return null
-        if (controller !== active || !isForeground || result.resultCode != SessionResult.RESULT_SUCCESS) return null
+        if (controller !== active || !isForeground || pageMotionBlocked || result.resultCode != SessionResult.RESULT_SUCCESS) return null
         capturePlayback()
         return PlaybackCommands.readSeekBinding(result.extras).takeIf(::isSeekBindingCurrent)
     }
@@ -1285,7 +1321,7 @@ class ProbeViewModel(
         val active = controller ?: return false
         val authority = QueueSeekSessionState.fromSessionExtras(active.sessionExtras) ?: return false
         val state = _uiState.value
-        return isForeground && active.isConnected && authority.ownerId != null && authority.previewId == binding.previewId &&
+        return isForeground && !pageMotionBlocked && active.isConnected && authority.ownerId != null && authority.previewId == binding.previewId &&
             state.seekAuthority?.ownerId == authority.ownerId && state.playback.mediaId == binding.queueEntryId &&
             state.playback.durationMs == binding.durationMs && state.backend?.let {
                 !it.switching && it.actualBackend != null && it.generation == binding.backendGeneration
@@ -1298,7 +1334,7 @@ class ProbeViewModel(
         val result = withTimeoutOrNull(INPUT_COMMAND_TIMEOUT_MS) {
             awaitResult(active.sendCustomCommand(PlaybackCommands.seekQueue, PlaybackCommands.seekArguments(request)))
         } ?: return false
-        if (controller !== active || !isForeground) return false
+        if (controller !== active || !isForeground || pageMotionBlocked) return false
         capturePlayback()
         return result.resultCode == SessionResult.RESULT_SUCCESS
     }
@@ -1310,11 +1346,11 @@ class ProbeViewModel(
         val extras = active?.sessionExtras
         val backend = extras?.let { PlaybackBackendState.fromSessionExtras(it) }
         val route = extras?.let { PlaybackRouteSessionState.fromSessionExtras(it) } ?: PlaybackRouteSessionState()
-        val pageVisible = state.page in setOf(ProbePage.PLAYBACK, ProbePage.VOLUME)
+        val pageVisible = state.page in setOf(ProbePage.PLAYBACK, ProbePage.VOLUME) && !pageMotionBlocked
         val owner = inputFocusToken.takeIf { isForeground && windowFocused && playbackInputFocused && pageVisible }
             ?.let { "${state.page.name}:$it:${state.controlsStateKey}:${state.settingsRevision}:${volumeMode.token.takeIf { state.page == ProbePage.PLAYBACK }}" }
         return MediaVolumeClientContext(connectionGeneration, owner, backend?.generation, route,
-            mediaVolumeInputAvailable(foreground = isForeground, windowFocused = windowFocused,
+            mediaVolumeInputAvailable(foreground = isForeground && !pageMotionBlocked, windowFocused = windowFocused,
                 inputFocused = playbackInputFocused, pageVisible = pageVisible, connected = active?.isConnected == true,
                 backendSwitching = backend?.switching == true, playbackPending = state.playbackCommandPending,
                 inputBusy = playbackInput.busy, ownsRotaryVolume = playbackInput.ownsRotaryVolume))
@@ -1338,7 +1374,8 @@ class ProbeViewModel(
     }
 
     private fun updateVolumeVisibility() {
-        if (isForeground && windowFocused && windowPresented && _uiState.value.page in setOf(ProbePage.PLAYBACK, ProbePage.VOLUME)) mediaVolume.onVisible()
+        if (isForeground && windowFocused && windowPresented && !pageMotionBlocked &&
+            _uiState.value.page in setOf(ProbePage.PLAYBACK, ProbePage.VOLUME)) mediaVolume.onVisible()
         else mediaVolume.onHidden()
     }
 
@@ -1491,7 +1528,7 @@ class ProbeViewModel(
     private fun updateProgressSampling() {
         progressJob?.cancel()
         progressJob = null
-        if (!isForeground || !windowFocused || controller == null) return
+        if (!isForeground || !windowFocused || pageMotionBlocked || controller == null) return
         val page = _uiState.value.page
         if (page !in setOf(ProbePage.HOME, ProbePage.PLAYBACK, ProbePage.SEEK, ProbePage.VOLUME, ProbePage.SLEEP_TIMER)) return
         if (page == ProbePage.HOME && (!windowPresented || !playbackInputFocused)) return

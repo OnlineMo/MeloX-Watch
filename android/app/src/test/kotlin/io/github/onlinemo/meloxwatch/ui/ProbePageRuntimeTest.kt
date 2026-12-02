@@ -102,7 +102,7 @@ class ProbePageRuntimeTest {
 }
 
 /** 当前页与 Activity 选择器使用真实所有者；替身不实现退休逻辑或启动任何 I/O。 */
-internal class ProbePageRuntimeTestFixture : AutoCloseable {
+internal class ProbePageRuntimeTestFixture(private val externalMotion: () -> Boolean = { false }) : AutoCloseable {
     val state = ProbeUiState(page = ProbePage.LYRICS, playback = ProbePlaybackState(
         isConnected = true, hasMedia = true, mediaId = "current", playbackState = Player.STATE_READY))
     private val visibility = WatchWindowVisibility(resumed = true, focused = true, interactive = true, unlocked = true)
@@ -115,7 +115,7 @@ internal class ProbePageRuntimeTestFixture : AutoCloseable {
         binding = registry.bind(state, { runtime.onUiStateChanged() }, runtime::close)
         runtime.attachActivity(checkNotNull(binding))
         selection = checkNotNull(runtime.bindSelection {
-            ProbePageSelectionSnapshot(state.page, current = true, settled = true, scrolling = false)
+            ProbePageSelectionSnapshot(state.page, current = true, settled = true, scrolling = externalMotion())
         })
     }
 

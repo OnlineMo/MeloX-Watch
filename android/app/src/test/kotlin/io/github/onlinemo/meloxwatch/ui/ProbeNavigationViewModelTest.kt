@@ -34,6 +34,38 @@ class ProbeNavigationViewModelTest {
     }
 
     @Test(timeout = 15_000L)
+    fun pageMotionRetainsRealFocusAndOnlyItsExactTokenCanRestoreInputAdmission(): Unit {
+        val model = createModel(SavedStateHandle())
+        val presentation = model.bindUiPresentation(update = {}, retire = {})
+        try {
+            model.onForeground()
+            model.setWindowFocused(true)
+            model.setWindowPresented(true)
+            model.showPage(ProbePage.HOME)
+            model.setPlaybackInputFocused(ProbePage.HOME, focused = true, rotaryFocused = true)
+            assertTrue(model.canUsePage(ProbePage.HOME))
+            val originalEpoch = model.uiState.value.inputFocusEpoch
+            val first = Any()
+            assertTrue(model.beginPageMotion(first, presentation))
+            assertTrue(model.pageMotionBlocked)
+            assertFalse(model.canUsePage(ProbePage.HOME))
+            assertFalse(model.beginPageMotion(Any(), presentation))
+            assertFalse(model.endPageMotion(Any()))
+            assertTrue(model.endPageMotion(first))
+            assertTrue(model.canUsePage(ProbePage.HOME))
+            assertFalse(originalEpoch == model.uiState.value.inputFocusEpoch)
+            val second = Any()
+            assertTrue(model.beginPageMotion(second, presentation))
+            model.setWindowFocused(false)
+            assertFalse(model.endPageMotion(first))
+            assertTrue(model.endPageMotion(second))
+            assertFalse(model.canUsePage(ProbePage.HOME))
+            model.setWindowFocused(true)
+            assertTrue(model.canUsePage(ProbePage.HOME))
+        } finally { presentation.close() }
+    }
+
+    @Test(timeout = 15_000L)
     fun unifiedSearchDetailAndListenHistoryRetainTheirExactParentsAfterRebuild(): Unit {
         for (source in listOf(ProbePage.SEARCH, ProbePage.LISTEN_NOW)) {
             var saved = SavedStateHandle()
