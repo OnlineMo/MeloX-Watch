@@ -108,6 +108,59 @@ class LyricsDisplayBackupJournalCompatibilityTest {
         assertArrayEquals(changed, payloads(root).getValue("forwardPayload"))
     }
 
+    @Test(timeout = 30_000L)
+    fun persistedLegacyAppearanceAndBackgroundBeforeTargetsAndAcknowledgmentsKeepTheirExactBytes() {
+        val root = BackupPrivateDirectory.open(temporary.newFolder())
+        var journal = BackupRestoreJournal.open(root)
+        try {
+            val beforeBytes = mapOf("appearance" to AppearanceBackgroundLegacyFixtures.appearancePortable(),
+                "background" to AppearanceBackgroundLegacyFixtures.backgroundPortable())
+            val targetBytes = mapOf("appearance" to AppearanceBackgroundLegacyFixtures.appearanceTarget(),
+                "background" to AppearanceBackgroundLegacyFixtures.backgroundTarget())
+            val revisions = mapOf("appearance" to 41L, "background" to 51L)
+            val configurations = BackupTestFixtures.preferences() + beforeBytes.mapValues { (key, bytes) ->
+                BackupConfigVersion(revisions.getValue(key), BackupJsonCodec.readRecord(bytes))
+            }
+            val incoming = root.newGeneration()
+            val before = root.newGeneration()
+            journal.registerGeneration(incoming.ownership())
+            journal.registerGeneration(before.ownership())
+            val run = BackupRestoreRun(stableUuid("appearance-background-compat-run", incoming.root.name),
+                stableUuid("appearance-background-compat-export", incoming.root.name), BackupTestFixtures.ARCHIVE_SHA256,
+                incoming.root.name, before.root.name, setOf(BackupScope.PREFERENCES), BackupMergeMode.REPLACE_SELECTED,
+                "1".repeat(64))
+            journal.begin(run, configurations, ThemeStorageRecords.encode(ThemeCatalog()))
+            val targets = configurations.mapValues { (key, value) -> targetBytes[key]?.let { bytes -> BackupJsonCodec.readRecord(bytes) } ?: value.record }
+            journal.configureTargets(run.id, targets)
+            for (key in beforeBytes.keys) journal.planConfig(run.id, BackupConfigDirection.FORWARD,
+                configurations.getValue(key), targets.getValue(key))
+            val originals = beforeBytes.keys.associateWith { key -> payloads(root, key).also { saved ->
+                assertArrayEquals(beforeBytes.getValue(key), saved.getValue("beforePayload"))
+                assertArrayEquals(beforeBytes.getValue(key), saved.getValue("attemptBefore"))
+                assertArrayEquals(targetBytes.getValue(key), saved.getValue("forwardPayload"))
+                assertArrayEquals(targetBytes.getValue(key), saved.getValue("attemptTarget"))
+            } }
+            journal.close()
+            journal = BackupRestoreJournal.open(root)
+            for (key in beforeBytes.keys) {
+                val pending = journal.configs().single { it.key == key }
+                assertEquals(revisions.getValue(key), pending.before.revision)
+                assertNull(pending.confirmedRevision)
+                assertTrue(pending.before.record.sameContent(configurations.getValue(key).record))
+                assertTrue(pending.attemptTarget!!.sameContent(targets.getValue(key)))
+                assertPayloadsEqual(originals.getValue(key), payloads(root, key))
+                journal.confirmConfig(run.id, BackupConfigVersion(revisions.getValue(key) + 1L, targets.getValue(key)))
+            }
+            journal.close()
+            journal = BackupRestoreJournal.open(root)
+            for (key in beforeBytes.keys) {
+                assertEquals(revisions.getValue(key) + 1L, journal.configs().single { it.key == key }.confirmedRevision)
+                assertPayloadsEqual(originals.getValue(key), payloads(root, key))
+            }
+            assertEquals(run.archiveSha256, journal.readRun()!!.archiveSha256)
+        } finally { journal.close() }
+    }
+
     private fun begin(root: BackupPrivateDirectory, journal: BackupRestoreJournal,
         beforeDisplay: BackupConfigVersion): Pair<BackupRestoreRun, Map<String, BackupConfigVersion>> {
         val incoming = root.newGeneration()
@@ -123,9 +176,10 @@ class LyricsDisplayBackupJournalCompatibilityTest {
         return run to configurations
     }
 
-    private fun payloads(root: BackupPrivateDirectory): Map<String, ByteArray> =
+    private fun payloads(root: BackupPrivateDirectory, key: String = "lyrics-display"): Map<String, ByteArray> =
         BundledSQLiteDriver().open(root.child("restore.db").absolutePath).use { connection ->
-            connection.prepare("SELECT beforePayload,forwardPayload,attemptBefore,attemptTarget FROM config_steps WHERE configKey='lyrics-display'").use {
+            connection.prepare("SELECT beforePayload,forwardPayload,attemptBefore,attemptTarget FROM config_steps WHERE configKey=?").use {
+                it.bindText(1, key)
                 check(it.step())
                 mapOf("beforePayload" to it.getBlob(0), "forwardPayload" to it.getBlob(1),
                     "attemptBefore" to it.getBlob(2), "attemptTarget" to it.getBlob(3))
