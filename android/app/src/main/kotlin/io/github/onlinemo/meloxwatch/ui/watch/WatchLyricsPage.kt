@@ -293,7 +293,7 @@ fun WatchLyricsPage(
                             } else null
                             val translation = ready.translation?.line(index, document.documentId, bounded.showTranslation)
                             val romanization = ready.romanization?.line(index, document.documentId, bounded.effects.showRomanization)
-                            val completedPrefix = if (active && bounded.emphasizeWords && position != null && line.wordTimings.isNotEmpty()) {
+                            val completedPrefix = if (active && bounded.emphasizeWords && line.wordTimings.isNotEmpty()) {
                                 lyricsCompletedPrefixEnd(line, position.lyricTimeMs, word)
                             } else null
                             val preview = if (visible && onPreviewPlayFromLine != null) {
