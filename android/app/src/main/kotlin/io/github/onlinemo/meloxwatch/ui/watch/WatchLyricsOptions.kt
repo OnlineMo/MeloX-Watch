@@ -11,6 +11,9 @@ import io.github.onlinemo.meloxwatch.data.lyrics.LyricsEncodingChoice
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsKind
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsUserOffset
 import io.github.onlinemo.meloxwatch.data.lyrics.load.LyricsSourceOrigin
+import io.github.onlinemo.meloxwatch.data.lyrics.online.OnlineLyricsOrigin
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayPreferences
+import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsDisplayOptions
 import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsPageContent
 import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsPageFailure
 import io.github.onlinemo.meloxwatch.ui.lyrics.entry.LyricsDocumentPurpose
@@ -33,21 +36,35 @@ fun WatchLyricsOptions(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onLookup: (() -> Unit)? = null,
+    displayPreferences: LyricsDisplayPreferences? = null,
 ) {
     if (!visible) return
     val enabled = state.canChoose && !state.loading && !state.saving && state.documentRequest == null
-    val timed = (state.content as? LyricsPageContent.Ready)?.document?.kind == LyricsKind.SYNCHRONIZED
+    val ready = state.content as? LyricsPageContent.Ready
+    val timed = ready?.document?.kind == LyricsKind.SYNCHRONIZED
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         WatchSettingTitle(stringResource(R.string.lyrics_settings))
         LyricsEntryStatus(state)
+        ready?.let { content ->
+            if (content.document.kind == LyricsKind.PLAIN_TEXT) WatchText(stringResource(R.string.lyrics_plain_text))
+            if (content.document.kind == LyricsKind.EMPTY) WatchText(stringResource(R.string.lyrics_empty))
+            WatchLyricsDocumentNotes(content,
+                (displayPreferences?.let(::lyricsDisplayOptions) ?: LyricsDisplayOptions()).bounded())
+        }
         WatchText(stringResource(R.string.lyrics_source_title), primary = true)
-        WatchText(stringResource(when (state.sourceOrigin) {
+        val onlineSource = when (state.onlineOrigin) {
+            OnlineLyricsOrigin.NETEASE_LRC -> stringResource(R.string.online_lyrics_native)
+            OnlineLyricsOrigin.OPENED_METING_LRC -> stringResource(R.string.online_lyrics_service)
+            null -> null
+        }?.let { if (state.onlineFromCache) stringResource(R.string.online_lyrics_cached, it) else it }
+        if (onlineSource != null) WatchText(onlineSource) else WatchText(stringResource(when (state.sourceOrigin) {
             LyricsSourceOrigin.EXPLICIT_DOCUMENT -> R.string.lyrics_source_selected
             LyricsSourceOrigin.SAME_NAME_LRC -> R.string.lyrics_source_same_name
             LyricsSourceOrigin.EMBEDDED_SYNCHRONIZED -> R.string.lyrics_source_embedded_timed
             LyricsSourceOrigin.EMBEDDED_PLAIN_TEXT -> R.string.lyrics_source_embedded_text
             null -> R.string.lyrics_source_none
         }))
+        ready?.sourceLabel?.takeIf(String::isNotBlank)?.let { WatchText(it) }
         WatchActionRow(stringResource(R.string.lyrics_choose), enabled, onClick = {
             onChoose(LyricsDocumentPurpose.PRIMARY, encoding)
         })
