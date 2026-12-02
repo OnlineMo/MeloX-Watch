@@ -226,6 +226,37 @@ fun LazyListScope.libraryContent(
     }
 }
 
+/** The unified search uses the same durable view and queue confirmation, with a compact result surface. */
+internal fun LazyListScope.librarySearchResults(
+    state: LibraryUiState,
+    model: LibraryViewModel,
+    commandPending: Boolean,
+    onPlay: (LibraryQueueCommand) -> Unit,
+    onDetail: (LibraryTrack) -> Unit,
+    onSources: () -> Unit,
+) {
+    item(key = "library:state") { LibraryStatus(state, model, showOverview = false, onSources = onSources) }
+    if (state.playPreparing || state.playDraft != null || state.playIssue != null) {
+        item(key = "library:play-confirmation") { LibraryPlayConfirmation(state, model, commandPending, onPlay) }
+    }
+    val page = state.page ?: return
+    if (page.tracks.isEmpty() && !state.loading && state.issue == null) item {
+        LibraryText(stringResource(R.string.library_search_no_results))
+    }
+    items(page.tracks, key = { "track:${it.trackKey.providerId}:${it.trackKey.trackId}" }) { track ->
+        TrackCard(track, state.preferences.artworkReadPath, state.canPlay && !commandPending,
+            artworkRevision = state.artworkRevision, onDetail = { onDetail(track) }) {
+            model.preparePlay(track.trackKey, onCommit = onPlay)
+        }
+    }
+    item(key = "library:page-controls") {
+        if (page.tracks.isNotEmpty()) LibraryText(stringResource(R.string.library_page_range,
+            state.pageStart + 1L, state.pageStart + page.tracks.size, page.view.totalCount))
+        if (state.hasPrevious) LibraryButton(stringResource(R.string.library_previous_page), !state.loading, model::previousPage)
+        if (state.hasNext) LibraryButton(stringResource(R.string.library_next_page), !state.loading, model::nextPage)
+    }
+}
+
 private fun LazyListScope.libraryRootContent(
     state: LibraryUiState,
     model: LibraryViewModel,
@@ -350,7 +381,8 @@ private fun LazyListScope.libraryLocalHomeContent(
 }
 
 @Composable
-private fun LibraryStatus(state: LibraryUiState, model: LibraryViewModel, showOverview: Boolean = true) {
+private fun LibraryStatus(state: LibraryUiState, model: LibraryViewModel, showOverview: Boolean = true,
+    onSources: (() -> Unit)? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.loading) LibraryText(stringResource(R.string.library_loading))
         if (state.screen == LibraryScreen.SEARCH && state.searchIdle && state.issue == null) {
@@ -361,7 +393,9 @@ private fun LibraryStatus(state: LibraryUiState, model: LibraryViewModel, showOv
         else state.issue?.let { LibraryText(stringResource(libraryIssueText(it)), error = true) }
         if (state.importRecoveryIssue != null) {
             LibraryText(stringResource(R.string.library_recover_import_required), error = true)
-            LibraryButton(stringResource(R.string.library_sources)) { model.show(LibraryScreen.SOURCES) }
+            LibraryButton(stringResource(R.string.library_sources)) {
+                if (onSources == null) model.show(LibraryScreen.SOURCES) else onSources()
+            }
         }
         if (showOverview) state.overview?.let { overview ->
             LibraryText(stringResource(R.string.library_overview, overview.visibleTracks, overview.totalTracks))

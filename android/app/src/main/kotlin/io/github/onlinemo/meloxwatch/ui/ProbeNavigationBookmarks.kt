@@ -79,6 +79,7 @@ internal data class ProbeNavigationBookmarks(
         ProbePage.DSP -> dspReturn
         ProbePage.METING -> metingReturn
         ProbePage.PLAYBACK_DETAILS -> detailsReturn
+        ProbePage.LISTEN_NOW, ProbePage.SEARCH -> ProbePage.HOME
         ProbePage.ONLINE -> onlineReturn
         ProbePage.LIBRARY -> libraryReturn
         ProbePage.PLAYLISTS -> playlistsReturn
@@ -108,8 +109,8 @@ internal data class ProbeNavigationBookmarks(
         private val SETTINGS_GROUPS = setOf(ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS_APPEARANCE,
             ProbePage.SETTINGS_LYRICS, ProbePage.SETTINGS_LIBRARY, ProbePage.SETTINGS_WATCH, ProbePage.SETTINGS_DATA, ProbePage.SETTINGS_BATTERY)
         private val LIBRARY_PARENTS = setOf(ProbePage.HOME, ProbePage.PLAYBACK, ProbePage.PLAYBACK_ACTIONS,
-            ProbePage.SETTINGS_LIBRARY, ProbePage.BACKUP)
-        private val ONLINE_PARENTS = setOf(ProbePage.HOME, ProbePage.LIBRARY)
+            ProbePage.SETTINGS_LIBRARY, ProbePage.BACKUP, ProbePage.SEARCH, ProbePage.LISTEN_NOW)
+        private val ONLINE_PARENTS = setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.LISTEN_NOW, ProbePage.SEARCH)
         private val PLAYLISTS_PARENTS = setOf(ProbePage.HOME, ProbePage.PLAYBACK_ACTIONS, ProbePage.LIBRARY, ProbePage.SETTINGS_LIBRARY)
         private val TOOL_PAGES = setOf(ProbePage.TRANSFER, ProbePage.BACKUP, ProbePage.HELP,
             ProbePage.DEVICE, ProbePage.INPUT, ProbePage.MEDIA, ProbePage.TREE)

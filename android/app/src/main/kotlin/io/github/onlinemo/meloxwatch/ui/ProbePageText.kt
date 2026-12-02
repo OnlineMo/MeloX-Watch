@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontIssue
 import io.github.onlinemo.meloxwatch.playback.dsp.DspLimits
 import io.github.onlinemo.meloxwatch.ui.library.LibraryUiState
+import io.github.onlinemo.meloxwatch.ui.library.ListeningUiState
 import io.github.onlinemo.meloxwatch.ui.online.OnlineScreen
 import io.github.onlinemo.meloxwatch.ui.online.OnlineUiState
 import io.github.onlinemo.meloxwatch.ui.meting.MetingSettingsState
@@ -137,6 +138,7 @@ internal fun probePageVisibleText(
     meting: MetingSettingsState? = null,
     about: AboutUiState? = null,
     dspText: DspFontTextSnapshot? = null,
+    listening: ListeningUiState? = null,
 ): List<String> = buildList {
     val keys = visibleKeys.toSet()
     if (page == ProbePage.DSP && "dsp:settings" in keys && dspText != null) addAll(dspText.parts)
@@ -159,7 +161,7 @@ internal fun probePageVisibleText(
     if (page == ProbePage.QUEUE) queue.entries.forEach { row ->
         if ("queue:entry:${row.queueEntryId}" in keys) row.displayName?.let(::add)
     }
-    if (page == ProbePage.ONLINE && online != null) {
+    if (page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH) && online != null) {
         when (online.screen) {
             OnlineScreen.HOME -> if ("online:account" in keys) online.account.account?.displayName?.let(::add)
             OnlineScreen.SEARCH -> {
@@ -212,7 +214,13 @@ internal fun probePageVisibleText(
         }
         // 法律原文由页面的系统字体呈现，不把整份许可喂给主题字体覆盖检查。
     }
-    if (page == ProbePage.LIBRARY) {
+    if (page == ProbePage.LISTEN_NOW && online?.screen == OnlineScreen.HOME) {
+        listening?.history?.items.orEmpty().take(5).forEach { entry ->
+            if ("listen:history:${entry.historyId}" in keys) entry.displayName?.let(::add)
+        }
+    }
+    if (page == ProbePage.SEARCH && "search:input" in keys) add(library.searchDraft)
+    if (page in setOf(ProbePage.LIBRARY, ProbePage.SEARCH)) {
         val tracks = library.page?.tracks.orEmpty()
         for ((index, track) in tracks.withIndex()) {
             val gridKey = "pair:${tracks[index - index % 2].trackKey.trackId}"

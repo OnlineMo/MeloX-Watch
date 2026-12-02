@@ -10,10 +10,39 @@ import androidx.compose.ui.unit.dp
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.listening.ListeningIssue
 import io.github.onlinemo.meloxwatch.model.TrackKey
+import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+/** A bounded recent preview links local entries to detail and other sources to the complete history. */
+internal fun LazyListScope.listenNowRecentContent(
+    state: ListeningUiState,
+    model: ListeningViewModel,
+    openTrack: (TrackKey) -> Unit,
+    openHistory: () -> Unit,
+) {
+    item(key = "listen:history-title") { WatchSectionTitle(stringResource(R.string.watch_discovery_recent)) }
+    if (state.loading || state.issue != null || state.previousData) item(key = "listen:history-state") {
+        if (state.loading) LibraryText(stringResource(R.string.library_loading))
+        if (state.previousData) LibraryText(stringResource(R.string.library_previous_data))
+        state.issue?.let { LibraryText(stringResource(listeningIssueText(it)), error = true) }
+        LibraryButton(stringResource(R.string.library_reload), !state.loading, model::reload)
+    }
+    if (state.history?.items?.isEmpty() == true && !state.loading) item {
+        LibraryText(stringResource(R.string.library_history_empty))
+    }
+    items(state.history?.items.orEmpty().take(5), key = { "listen:history:${it.historyId}" }) { entry ->
+        WatchNavigationRow(entry.displayName?.takeIf(String::isNotBlank) ?: stringResource(R.string.probe_unnamed_audio),
+            WatchGlyph.MUSIC, enabled = !state.loading && !state.previousData) {
+            if (entry.trackKey.providerId == TrackKey.LOCAL_PROVIDER) openTrack(entry.trackKey) else openHistory()
+        }
+    }
+    item { WatchNavigationRow(stringResource(R.string.library_history), WatchGlyph.TIMER, onClick = openHistory) }
+}
 
 internal fun LazyListScope.listeningContent(
     screen: LibraryScreen,

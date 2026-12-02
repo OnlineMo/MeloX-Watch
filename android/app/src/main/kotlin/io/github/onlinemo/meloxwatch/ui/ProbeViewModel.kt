@@ -109,6 +109,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 enum class ProbePage {
     HOME,
+    LISTEN_NOW,
+    SEARCH,
     ONLINE,
     METING,
     MEDIA,
@@ -596,6 +598,9 @@ class ProbeViewModel(
         navigationBookmarks = navigationBookmarks.copy(menuReturn = ProbePage.PLAYBACK)
         changePage(destination, recordEntry = false)
     }
+
+    internal fun libraryReturnsToSearch(): Boolean =
+        navigationBookmarks.parentOf(ProbePage.LIBRARY) == ProbePage.SEARCH
 
     fun returnFromPage() {
         val page = _uiState.value.page

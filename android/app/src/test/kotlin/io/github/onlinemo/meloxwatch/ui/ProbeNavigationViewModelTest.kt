@@ -34,6 +34,31 @@ class ProbeNavigationViewModelTest {
     }
 
     @Test(timeout = 15_000L)
+    fun unifiedSearchDetailAndListenHistoryRetainTheirExactParentsAfterRebuild(): Unit {
+        for (source in listOf(ProbePage.SEARCH, ProbePage.LISTEN_NOW)) {
+            var saved = SavedStateHandle()
+            var model = createModel(saved)
+            model.openMenu()
+            model.showPage(source)
+            model.showPage(ProbePage.LIBRARY)
+            assertEquals(source == ProbePage.SEARCH, model.libraryReturnsToSearch())
+            saved = snapshot(saved)
+            recreateOwner()
+            model = createModel(saved)
+            assertEquals(source == ProbePage.SEARCH, model.libraryReturnsToSearch())
+            model.returnFromPage()
+            assertEquals(source, model.uiState.value.page)
+            model.returnFromPage()
+            assertEquals(ProbePage.HOME, model.uiState.value.page)
+            model.returnFromPage()
+            assertEquals(ProbePage.PLAYBACK, model.uiState.value.page)
+            assertFalse(model.uiState.value.playback.isPlaying)
+            assertFalse(model.uiState.value.playbackCommandPending)
+            recreateOwner()
+        }
+    }
+
+    @Test(timeout = 15_000L)
     fun closingNestedMenuLetsBackReachPlaybackWithoutReplayingItsOrigin(): Unit {
         val saved = SavedStateHandle()
         val model = createModel(saved)

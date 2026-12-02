@@ -116,6 +116,8 @@ import io.github.onlinemo.meloxwatch.ui.library.SourcesViewModel
 import io.github.onlinemo.meloxwatch.ui.library.rememberSourcesEntryLaunchers
 import io.github.onlinemo.meloxwatch.ui.library.TrackArtwork
 import io.github.onlinemo.meloxwatch.ui.library.libraryContent
+import io.github.onlinemo.meloxwatch.ui.library.librarySearchResults
+import io.github.onlinemo.meloxwatch.ui.library.listenNowRecentContent
 import io.github.onlinemo.meloxwatch.ui.library.libraryPageTitle
 import io.github.onlinemo.meloxwatch.ui.library.listeningIssueText
 import io.github.onlinemo.meloxwatch.ui.library.sourcesSettingsContent
@@ -230,6 +232,8 @@ import io.github.onlinemo.meloxwatch.ui.transfer.watchTransferContent
 import io.github.onlinemo.meloxwatch.data.online.OnlineNetworkMonitor
 import io.github.onlinemo.meloxwatch.playback.OnlineQueueAction
 import io.github.onlinemo.meloxwatch.ui.online.OnlineViewModel
+import io.github.onlinemo.meloxwatch.ui.online.OnlineScreen
+import io.github.onlinemo.meloxwatch.ui.online.WatchSearchField
 import io.github.onlinemo.meloxwatch.ui.meting.MetingSettingsViewModel
 import io.github.onlinemo.meloxwatch.ui.watch.WatchMetingSettings
 import io.github.onlinemo.meloxwatch.ui.watch.WatchLocalMetadataLookup
@@ -587,7 +591,8 @@ class MainActivity : ComponentActivity() {
         sourcesViewModel.notePageSelected(page == ProbePage.LIBRARY && libraryViewModel.uiState.value.screen == LibraryScreen.SOURCES ||
             page == ProbePage.SETTINGS_LIBRARY,
             libraryViewModel.navigation.value)
-        onlineViewModel.setVisible(visible && page == ProbePage.ONLINE)
+        if (page == ProbePage.SEARCH && !onlineViewModel.isSharedSearchPage) onlineViewModel.prepareSharedSearch()
+        onlineViewModel.setVisible(visible && page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH))
         if (::metingSettingsViewModel.isInitialized) metingSettingsViewModel.setVisible(visible && page == ProbePage.METING)
         if (::metadataLookupViewModel.isInitialized && (!visible || page !in setOf(ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP))) {
             metadataLookupViewModel.setVisible(false)
@@ -796,8 +801,15 @@ private fun ProbeApp(
         if (state.page.isPreferencesEditorPage() || state.page == ProbePage.SLEEP_TIMER_NOTIFICATIONS) preferencesViewModel.enterEditor()
         else if (preferences.isEditing && !viewModel.keepsPreferencesDraftForAppearance()) preferencesViewModel.clearDraft()
     }
-    LifecycleStartEffect(state.page, backup.targetPickerPending, windowVisibility.visible) {
-        val libraryVisible = (state.page == ProbePage.LIBRARY || state.page == ProbePage.BACKUP && backup.targetPickerPending) &&
+    LaunchedEffect(state.page) {
+        if (activityBinding.isCurrent && state.page == ProbePage.SEARCH && library.screen != LibraryScreen.SEARCH) {
+            libraryViewModel.clearSearch()
+        }
+    }
+    val searchResultsVisible = state.page == ProbePage.SEARCH &&
+        online.screen in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG)
+    LifecycleStartEffect(state.page, searchResultsVisible, backup.targetPickerPending, windowVisibility.visible) {
+        val libraryVisible = (state.page == ProbePage.LIBRARY || searchResultsVisible || state.page == ProbePage.BACKUP && backup.targetPickerPending) &&
             windowVisibility.visible
         if (activityBinding.isCurrent && libraryVisible) libraryViewModel.onVisible()
         onStopOrDispose {
@@ -827,13 +839,16 @@ private fun ProbeApp(
             libraryViewModel.navigation.value)
     }
     SideEffect { synchronizeSourcesRoute() }
-    LifecycleStartEffect(state.page, library.screen, libraryNavigation, windowVisibility.visible) {
+    val listenNowVisible = state.page == ProbePage.LISTEN_NOW && online.screen == OnlineScreen.HOME
+    LifecycleStartEffect(state.page, library.screen, listenNowVisible, libraryNavigation, windowVisibility.visible) {
         val sourcesVisible = windowVisibility.visible && (state.page == ProbePage.LIBRARY && library.screen == LibraryScreen.SOURCES ||
             state.page == ProbePage.SETTINGS_LIBRARY)
-        val listeningVisible = windowVisibility.visible && state.page == ProbePage.LIBRARY &&
-            library.screen in setOf(LibraryScreen.HISTORY, LibraryScreen.STATISTICS)
+        val listeningVisible = windowVisibility.visible && (state.page == ProbePage.LIBRARY &&
+            library.screen in setOf(LibraryScreen.HISTORY, LibraryScreen.STATISTICS) ||
+            state.page == ProbePage.LISTEN_NOW && online.screen == OnlineScreen.HOME)
         if (activityBinding.isCurrent && sourcesVisible) sourcesViewModel.onVisible(libraryNavigation)
-        if (activityBinding.isCurrent && listeningVisible) listeningViewModel.onVisible(library.screen)
+        if (activityBinding.isCurrent && listeningVisible) listeningViewModel.onVisible(
+            if (state.page == ProbePage.LISTEN_NOW) LibraryScreen.HISTORY else library.screen)
         onStopOrDispose {
             if (activityBinding.isCurrent && sourcesVisible) sourcesViewModel.onHidden()
             if (activityBinding.isCurrent && listeningVisible) listeningViewModel.onHidden()
@@ -983,7 +998,14 @@ private fun ProbeApp(
                 lyricsEntryViewModel.cancelOffset()
                 viewModel.showPage(ProbePage.LYRICS_OPTIONS)
             }
-            state.page == ProbePage.ONLINE && onlineViewModel.back() -> Unit
+            state.page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW) && onlineViewModel.back() -> Unit
+            state.page == ProbePage.SEARCH && online.screen in setOf(OnlineScreen.TRACK_ACTION, OnlineScreen.LOGIN,
+                OnlineScreen.LOGOUT_CONFIRM) && onlineViewModel.back() -> Unit
+            state.page == ProbePage.SEARCH && (library.playDraft != null || library.playPreparing) -> libraryViewModel.cancelPlay()
+            state.page == ProbePage.SEARCH -> {
+                libraryViewModel.cancelSearch()
+                viewModel.returnFromPage()
+            }
             state.page == ProbePage.HELP && about.page != HelpPage.OVERVIEW -> {
                 aboutViewModel.show(if (about.page == HelpPage.LICENSE_TEXT) HelpPage.LICENSES else HelpPage.OVERVIEW)
             }
@@ -1020,9 +1042,13 @@ private fun ProbeApp(
             }
             state.page in setOf(ProbePage.SEEK, ProbePage.VOLUME, ProbePage.SLEEP_TIMER,
                 ProbePage.PLAYBACK_ACTIONS, ProbePage.PLAYBACK_DETAILS, ProbePage.QUEUE, ProbePage.HOME) -> viewModel.returnFromPage()
-            state.page == ProbePage.LIBRARY && libraryViewModel.back() -> Unit
+            state.page == ProbePage.LIBRARY && libraryViewModel.back() -> {
+                if (libraryViewModel.uiState.value.screen == LibraryScreen.SEARCH && viewModel.libraryReturnsToSearch()) {
+                    viewModel.returnFromPage()
+                }
+            }
             state.page == ProbePage.LIBRARY || state.page == ProbePage.PLAYLISTS || state.page.isSettingsRoute() -> viewModel.returnFromPage()
-            state.page in setOf(ProbePage.ONLINE, ProbePage.TRANSFER, ProbePage.BACKUP, ProbePage.HELP, ProbePage.DEVICE,
+            state.page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.TRANSFER, ProbePage.BACKUP, ProbePage.HELP, ProbePage.DEVICE,
                 ProbePage.INPUT, ProbePage.MEDIA, ProbePage.TREE) -> viewModel.returnFromPage()
             else -> returnHome()
         }
@@ -1112,7 +1138,7 @@ private fun ProbeApp(
                 { keys: List<Any> ->
                     if (exactPage?.visibleNow == true) {
                         visibleKeys = keys
-                        if (page == ProbePage.LIBRARY) libraryViewModel.setVisibleItemKeys(keys)
+                        if (page in setOf(ProbePage.LIBRARY, ProbePage.SEARCH)) libraryViewModel.setVisibleItemKeys(keys)
                         if (page == ProbePage.QUEUE) queueViewModel.setVisibleItemKeys(queueRowsIdentity, keys)
                     }
                 }
@@ -1132,7 +1158,8 @@ private fun ProbeApp(
                 ProbePage.LIBRARY -> if (library.level != LibraryLevel.BROWSE) library.level.name to 0L
                     else "${library.level}:${library.screen}:${library.page?.view?.viewId}:${library.artworkRefreshPreview?.refreshId}" to library.pageStart
                 ProbePage.APPEARANCE -> appearanceSection.name to 0L
-                ProbePage.ONLINE -> "${online.screen}:${online.snapshot?.id}" to online.pageStart
+                ProbePage.ONLINE, ProbePage.LISTEN_NOW -> "${online.screen}:${online.snapshot?.id}" to online.pageStart
+                ProbePage.SEARCH -> "${online.screen}:${online.snapshot?.id}:${library.page?.view?.viewId}:${online.pageStart}:${library.pageStart}" to 0L
                 ProbePage.HELP -> "${about.page}:${about.guideStep}:${about.licenseId}" to 0L
                 ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP ->
                     "${metadataLookup.kind}:${metadataLookup.preview?.id}:${metadataLookup.candidates.firstOrNull()?.id}" to 0L
@@ -1215,7 +1242,7 @@ private fun ProbeApp(
                             if (page in setOf(ProbePage.HOME, ProbePage.SEEK, ProbePage.VOLUME)) viewModel.setPlaybackInputFocused(page, within, direct)
                         },
                         onVisibleKeys = recordVisibleKeys,
-                        compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE) || page.isSettingsRoute(),
+                        compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE, ProbePage.LISTEN_NOW, ProbePage.SEARCH) || page.isSettingsRoute(),
                         transparent = page == ProbePage.QUEUE,
                         headerTitle = stringResource(when (page) {
                             ProbePage.LIBRARY -> libraryPageTitle(library)
@@ -1266,12 +1293,75 @@ private fun ProbeApp(
                                 }
                                 homeContent(state, viewModel, playlistEntry, playlistEntryViewModel, queue, queueViewModel,
                                     onLibrary = { libraryViewModel.showHub(); viewModel.showPage(ProbePage.LIBRARY) },
-                                    onSearch = { libraryViewModel.show(LibraryScreen.SEARCH); viewModel.showPage(ProbePage.LIBRARY) },
+                                    onListenNow = {
+                                        if (onlineViewModel.prepareListenNow()) viewModel.showPage(ProbePage.LISTEN_NOW)
+                                    },
+                                    onSearch = {
+                                        if (onlineViewModel.prepareSharedSearch()) {
+                                            libraryViewModel.clearSearch()
+                                            viewModel.showPage(ProbePage.SEARCH)
+                                        }
+                                    },
                                     visible = visiblePage, visibleNow = { exactPage?.visibleNow == true })
                             }
                             ProbePage.HELP -> watchHelpContent(about, aboutViewModel, onBack = back,
                                 onLibrary = { viewModel.showPage(ProbePage.LIBRARY) }, onExternal = activity::openProjectPage,
                                 onSettings = { viewModel.showPage(ProbePage.SETTINGS) })
+                            ProbePage.LISTEN_NOW -> {
+                                onlineContent(online, onlineViewModel, visiblePage, visibleKeys = visibleKeys, listenNow = true)
+                                if (online.screen == OnlineScreen.HOME) listenNowRecentContent(listening, listeningViewModel,
+                                    openTrack = { key -> if (exactPage?.visibleNow == true) {
+                                        libraryViewModel.show(LibraryScreen.HISTORY)
+                                        libraryViewModel.openTrackFromHistory(key)
+                                        viewModel.showPage(ProbePage.LIBRARY)
+                                    } }, openHistory = { if (exactPage?.visibleNow == true) {
+                                        libraryViewModel.show(LibraryScreen.HISTORY)
+                                        viewModel.showPage(ProbePage.LIBRARY)
+                                    } })
+                            }
+                            ProbePage.SEARCH -> {
+                                val resultsVisible = online.screen in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG)
+                                val submitSearch = {
+                                    if (exactPage?.visibleNow == true && viewModel.canUsePage(ProbePage.SEARCH) &&
+                                        library.searchInputValid && library.searchDraft.isNotBlank()) {
+                                        libraryViewModel.submitSearch()
+                                        onlineViewModel.searchShared(library.searchDraft)
+                                    }
+                                }
+                                if (resultsVisible) item(key = "search:input") {
+                                    WatchSearchField(library.searchDraft, { value ->
+                                        if (exactPage?.visibleNow == true) {
+                                            libraryViewModel.updateSearch(value)
+                                            onlineViewModel.editSharedSearch(value)
+                                        }
+                                    }, submitSearch, visiblePage, placeholder = R.string.watch_search_placeholder)
+                                    WatchActionRow(stringResource(R.string.library_search),
+                                        enabled = visiblePage && library.searchInputValid && library.searchDraft.isNotBlank(), onClick = submitSearch)
+                                    if (library.searchDraft.isNotEmpty()) WatchActionRow(stringResource(R.string.library_search_clear), enabled = visiblePage) {
+                                        if (exactPage?.visibleNow == true) {
+                                            libraryViewModel.clearSearch()
+                                            onlineViewModel.editSharedSearch("")
+                                        }
+                                    }
+                                }
+                                if (resultsVisible) item(key = "search:online-title") {
+                                    WatchSectionTitle(stringResource(R.string.watch_search_online))
+                                }
+                                onlineContent(online, onlineViewModel, visiblePage, visibleKeys = visibleKeys, sharedSearch = true,
+                                    onSearchHistorySelection = libraryViewModel::updateSearch)
+                                if (resultsVisible) {
+                                    item(key = "search:local-title") { WatchSectionTitle(stringResource(R.string.watch_search_local)) }
+                                    librarySearchResults(library, libraryViewModel, state.playbackCommandPending || !state.playback.isConnected,
+                                        viewModel::playLibraryView, onDetail = { track -> if (exactPage?.visibleNow == true) {
+                                            libraryViewModel.openDetail(track)
+                                            if (libraryViewModel.uiState.value.screen == LibraryScreen.DETAIL) viewModel.showPage(ProbePage.LIBRARY)
+                                        } }, onSources = { if (exactPage?.visibleNow == true) {
+                                            onlineViewModel.editSharedSearch("")
+                                            libraryViewModel.show(LibraryScreen.SOURCES)
+                                            viewModel.showPage(ProbePage.LIBRARY)
+                                        } })
+                                }
+                            }
                             ProbePage.ONLINE -> onlineContent(online, onlineViewModel, visiblePage, visibleKeys = visibleKeys,
                                 onMetingSettings = { viewModel.showPage(ProbePage.METING) })
                             ProbePage.METING -> item(key = "meting:settings") {
@@ -1560,7 +1650,7 @@ private fun ProbeApp(
                                 onSourceTransfer = { viewModel.showPage(ProbePage.TRANSFER) },
                                 onOnline = {
                                     if (exactPage?.visibleNow == true && viewModel.canUsePage(ProbePage.LIBRARY)) {
-                                        viewModel.showPage(ProbePage.ONLINE)
+                                        if (onlineViewModel.prepareListenNow()) viewModel.showPage(ProbePage.ONLINE)
                                     }
                                 })
                             ProbePage.PLAYLISTS -> {
@@ -1612,7 +1702,7 @@ private fun ProbeApp(
             if (page in setOf(ProbePage.LYRICS, ProbePage.LYRICS_FONTS, ProbePage.APPEARANCE)) renderContent()
             else ProbeThemeUiFonts(app, exactPage, appearance.theme,
                 probePageVisibleText(page, state, library, queue, playlists, playlistEntry, visibleKeys,
-                    online = online, meting = meting, about = about, dspText = dspText),
+                    online = online, meting = meting, about = about, dspText = dspText, listening = listening),
                 textIssue = dspText.issue, onRetireText = retireDspText, content = renderContent)
         }
     }
@@ -1854,6 +1944,7 @@ private fun LazyListScope.homeContent(
     queue: QueueViewerState,
     queueModel: QueueViewModel,
     onLibrary: () -> Unit,
+    onListenNow: () -> Unit,
     onSearch: () -> Unit,
     visible: Boolean,
     visibleNow: () -> Boolean,
@@ -1945,13 +2036,11 @@ private fun LazyListScope.homeContent(
     }
     item(key = "menu:playback:timer") { MenuSleepTimer(state, viewModel, visible, visibleNow) }
     homeSection("menu:group:discover", R.string.watch_menu_discover)
-    item { WatchNavigationRow(stringResource(R.string.probe_playback), WatchGlyph.PLAY) { navigate(ProbePage.PLAYBACK) } }
+    item { WatchNavigationRow(stringResource(R.string.watch_listen_now), WatchGlyph.PLAY, enabled = visible) { if (visibleNow()) onListenNow() } }
     item { WatchNavigationRow(stringResource(R.string.library_title), WatchGlyph.LIBRARY, enabled = visible) { if (visibleNow()) onLibrary() } }
-    item { WatchNavigationRow(stringResource(R.string.playlist_heading), WatchGlyph.QUEUE) { navigate(ProbePage.PLAYLISTS) } }
-    item { WatchNavigationRow(stringResource(R.string.online_title), WatchGlyph.MUSIC) { navigate(ProbePage.ONLINE) } }
-    item { WatchNavigationRow(stringResource(R.string.library_search), WatchGlyph.LIBRARY) { if (visibleNow()) onSearch() } }
+    item { WatchNavigationRow(stringResource(R.string.library_search), WatchGlyph.SEARCH) { if (visibleNow()) onSearch() } }
     homeSection("menu:group:device", R.string.watch_menu_device)
-    item { WatchNavigationRow(stringResource(R.string.input_media_volume_title), WatchGlyph.OUTPUT) { navigate(ProbePage.VOLUME) } }
+    item { WatchNavigationRow(stringResource(R.string.input_media_volume_title), WatchGlyph.VOLUME) { navigate(ProbePage.VOLUME) } }
     item { WatchNavigationRow(stringResource(R.string.playback_settings), WatchGlyph.SETTINGS) { navigate(ProbePage.SETTINGS) } }
 }
 
@@ -2773,6 +2862,8 @@ private fun appearancePageTitle(section: AppearanceSection): Int = when (section
 
 private fun pageTitle(page: ProbePage): Int = when (page) {
     ProbePage.HOME -> R.string.watch_music_title
+    ProbePage.LISTEN_NOW -> R.string.watch_listen_now
+    ProbePage.SEARCH -> R.string.library_search
     ProbePage.ONLINE -> R.string.online_title
     ProbePage.METING -> R.string.meting_title
     ProbePage.MEDIA -> R.string.probe_media_title
