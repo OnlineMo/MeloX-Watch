@@ -47,7 +47,7 @@ class MetadataBackupJournalMigrationTest {
             journal.confirmResource(stableUuid("legacy-run"), BackupResourceOwner.METADATA_ARTWORK, id)
         }
         BundledSQLiteDriver().open(root.child("restore.db").absolutePath).use { connection ->
-            connection.prepare("PRAGMA user_version").use { assertTrue(it.step()); assertEquals(2L, it.getLong(0)) }
+            connection.prepare("PRAGMA user_version").use { assertTrue(it.step()); assertEquals(3L, it.getLong(0)) }
             connection.prepare("SELECT metadata FROM resource_plans WHERE owner=?").use { statement ->
                 for ((ordinal, expected) in payloads.withIndex()) {
                     statement.reset(); statement.bindLong(1, ordinal.toLong()); assertTrue(statement.step())
@@ -102,11 +102,11 @@ class MetadataBackupJournalMigrationTest {
             assertThrows(BackupException::class.java) { BackupRestoreJournal.open(corrupt).close() }.issue)
         val foreign = root()
         legacy(foreign, pending = false)
-        BundledSQLiteDriver().open(foreign.child("restore.db").absolutePath).use { it.execute("PRAGMA user_version=3") }
+        BundledSQLiteDriver().open(foreign.child("restore.db").absolutePath).use { it.execute("PRAGMA user_version=4") }
         assertEquals(BackupIssue.RECOVERY_REQUIRED,
             assertThrows(BackupException::class.java) { BackupRestoreJournal.open(foreign).close() }.issue)
         BundledSQLiteDriver().open(foreign.child("restore.db").absolutePath).use { connection ->
-            connection.prepare("PRAGMA user_version").use { assertTrue(it.step()); assertEquals(3L, it.getLong(0)) }
+            connection.prepare("PRAGMA user_version").use { assertTrue(it.step()); assertEquals(4L, it.getLong(0)) }
         }
     }
 

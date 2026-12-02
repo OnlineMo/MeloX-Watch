@@ -69,17 +69,32 @@ class DataStoreLyricsDisplayStore internal constructor(
         LyricsDisplayWriteResult.Failed(lastKnown(), LyricsDisplayIssue.BUSY)
     }
 
-    internal suspend fun readForBackup(): LyricsDisplayPreferences = backupBarrier.withBackupMutation({ BackupException(BackupIssue.BUSY) }) {
+    internal suspend fun readForBackup(): LyricsDisplayPreferences = readForBackupSnapshot().preferences
+
+    /** The empty receipt and values come from the same coordinated physical read. */
+    internal suspend fun readForBackupSnapshot(): LyricsDisplayState.Ready = backupBarrier.withBackupMutation({ BackupException(BackupIssue.BUSY) }) {
         if (!occupied.compareAndSet(false, true)) throw BackupException(BackupIssue.BUSY)
         try {
             val decoded = LyricsDisplayCodec.decode(readActualPreferences())
             val actual = decoded.preferences ?: throw BackupException(BackupIssue.RECOVERY_REQUIRED)
             publishAuthoritative(decoded)
-            actual
+            LyricsDisplayState.Ready(actual, persisted = decoded.persisted)
         } finally { occupied.set(false) }
     }
 
-    private suspend fun saveActual(expectedRevision: Long, next: LyricsDisplayPreferences): LyricsDisplayWriteResult {
+    /** Only the reviewed legacy-empty journal path may materialize this exact compatibility value. */
+    internal suspend fun materializeLegacyEmptyForBackup(): LyricsDisplayWriteResult = try {
+        backupBarrier?.requireExclusiveOwner()
+        backupBarrier.withBackupMutation({ BackupException(BackupIssue.BUSY) }) {
+            saveActual(0L, LyricsDisplayPreferences(), requireEmpty = true)
+        }
+    } catch (error: BackupException) {
+        if (error.issue != BackupIssue.BUSY) throw error
+        LyricsDisplayWriteResult.Failed(lastKnown(), LyricsDisplayIssue.BUSY)
+    }
+
+    private suspend fun saveActual(expectedRevision: Long, next: LyricsDisplayPreferences,
+        requireEmpty: Boolean = false): LyricsDisplayWriteResult {
         if (expectedRevision < 0L || next.revision != expectedRevision) {
             return LyricsDisplayWriteResult.Failed(lastKnown(), LyricsDisplayIssue.INVALID_REVISION)
         }
@@ -103,6 +118,8 @@ class DataStoreLyricsDisplayStore internal constructor(
                             val decoded = LyricsDisplayCodec.decode(stored)
                             readAtWrite = decoded
                             val current = decoded.preferences ?: throw RejectedWrite(checkNotNull(decoded.issue))
+                            // The earlier backup receipt cannot authorize a later nonempty file.
+                            if (requireEmpty && (decoded.persisted || current.revision != 0L)) throw ConflictingWrite(current)
                             if (current.revision != expectedRevision) throw ConflictingWrite(current)
                             changed = current != next || !decoded.persisted
                             if (!changed) {
@@ -167,7 +184,7 @@ class DataStoreLyricsDisplayStore internal constructor(
             return LyricsDisplayWriteResult.Cancelled(lastKnown())
         }
         if (expectedRevision < 0L) return LyricsDisplayWriteResult.Failed(lastKnown(), LyricsDisplayIssue.INVALID_REVISION)
-        return save(expectedRevision, LyricsDisplayPreferences(revision = expectedRevision))
+        return save(expectedRevision, LyricsDisplayPreferences.referenceDefaults(revision = expectedRevision))
     }
 
     override fun retryRead() {

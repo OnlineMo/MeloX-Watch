@@ -26,18 +26,42 @@ internal object LyricsDisplayCodec {
     private val translation = booleanPreferencesKey("show_translation")
     private val words = booleanPreferencesKey("emphasize_words")
     private val keepScreen = booleanPreferencesKey("keep_screen_on")
-    private val canonicalNames = setOf(schema.name, revision.name, textSize.name, blockSpacing.name,
+    private val focusMode = stringPreferencesKey("focus_coordinate_mode")
+    private val windowFocus = floatPreferencesKey("window_focus_fraction")
+    private val romanization = booleanPreferencesKey("show_romanization")
+    private val romanizationScale = floatPreferencesKey("romanization_scale")
+    private val romanizationOpacity = floatPreferencesKey("romanization_opacity")
+    private val wordAnimation = stringPreferencesKey("word_animation_quality")
+    private val glow = booleanPreferencesKey("glow_enabled")
+    private val glowIntensity = floatPreferencesKey("glow_intensity")
+    private val baseBlur = floatPreferencesKey("base_blur_intensity")
+    private val distanceBlur = floatPreferencesKey("distance_blur_intensity")
+    private val nonFocusedDim = floatPreferencesKey("non_focused_dim")
+    private val uniformBrowseDim = booleanPreferencesKey("uniform_browse_dim")
+    private val advance = intPreferencesKey("advance_ms")
+    private val currentLineScale = floatPreferencesKey("current_line_scale")
+    private val longToneThreshold = intPreferencesKey("long_tone_threshold_ms")
+    private val longToneExpansion = floatPreferencesKey("long_tone_expansion")
+    private val legacyNames = setOf(schema.name, revision.name, textSize.name, blockSpacing.name,
         alignment.name, anchor.name, margin.name, translation.name, words.name, keepScreen.name)
+    private val canonicalNames = legacyNames + setOf(focusMode.name, windowFocus.name, romanization.name,
+        romanizationScale.name, romanizationOpacity.name, wordAnimation.name, glow.name, glowIntensity.name,
+        baseBlur.name, distanceBlur.name, nonFocusedDim.name, uniformBrowseDim.name, advance.name,
+        currentLineScale.name, longToneThreshold.name, longToneExpansion.name)
 
     fun decode(stored: Preferences): DecodedLyricsDisplay {
         val entries = stored.asMap()
-        if (entries.isEmpty()) return DecodedLyricsDisplay(LyricsDisplayPreferences(), persisted = false)
+        if (entries.isEmpty()) return DecodedLyricsDisplay(LyricsDisplayPreferences.referenceDefaults(), persisted = false)
         if (entries.size > canonicalNames.size) return rejected(LyricsDisplayIssue.INVALID_FIELDS)
         // Typed getters would cast a corrupt/old value before its type was checked.
         val raw = entries.entries.associate { it.key.name to it.value }
         val storedSchema = raw[schema.name] as? Int ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS)
-        if (storedSchema != LyricsDisplayLimits.SCHEMA_VERSION) return rejected(LyricsDisplayIssue.UNSUPPORTED_SCHEMA)
-        if (raw.keys != canonicalNames) return rejected(LyricsDisplayIssue.INVALID_FIELDS)
+        val acceptedNames = when (storedSchema) {
+            LyricsDisplayLimits.LEGACY_SCHEMA_VERSION -> legacyNames
+            LyricsDisplayLimits.SCHEMA_VERSION -> canonicalNames
+            else -> return rejected(LyricsDisplayIssue.UNSUPPORTED_SCHEMA)
+        }
+        if (entries.size != acceptedNames.size || raw.keys != acceptedNames) return rejected(LyricsDisplayIssue.INVALID_FIELDS)
         val storedRevision = raw[revision.name] as? Long ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS)
         val storedText = raw[textSize.name] as? Float ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS)
         val storedBlock = raw[blockSpacing.name] as? Float ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS)
@@ -49,9 +73,40 @@ internal object LyricsDisplayCodec {
         val storedTranslation = raw[translation.name] as? Boolean ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS)
         val storedWords = raw[words.name] as? Boolean ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS)
         val storedKeepScreen = raw[keepScreen.name] as? Boolean ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS)
+        val legacy = storedSchema == LyricsDisplayLimits.LEGACY_SCHEMA_VERSION
+        val storedFocusMode = if (legacy) LyricsFocusCoordinateMode.CONTENT_AREA else {
+            (raw[focusMode.name] as? String)?.takeIf { it.length <= 12 }?.let { name ->
+                LyricsFocusCoordinateMode.entries.firstOrNull { it.name == name }
+            } ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS)
+        }
+        val storedWindowFocus = if (legacy) LyricsDisplayLimits.DEFAULT_WINDOW_FOCUS_FRACTION else {
+            raw[windowFocus.name] as? Float ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS)
+        }
+        val storedWordAnimation = if (legacy) LyricsWordAnimationQuality.STATIC else {
+            (raw[wordAnimation.name] as? String)?.takeIf { it.length <= 12 }?.let { name ->
+                LyricsWordAnimationQuality.entries.firstOrNull { it.name == name }
+            } ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS)
+        }
         return try {
+            val effects = if (legacy) LyricsDisplayEffects.LEGACY else LyricsDisplayEffects(
+                showRomanization = raw[romanization.name] as? Boolean ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS),
+                romanizationScale = raw[romanizationScale.name] as? Float ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS),
+                romanizationOpacity = raw[romanizationOpacity.name] as? Float ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS),
+                wordAnimationQuality = storedWordAnimation,
+                glowEnabled = raw[glow.name] as? Boolean ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS),
+                glowIntensity = raw[glowIntensity.name] as? Float ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS),
+                baseBlurIntensity = raw[baseBlur.name] as? Float ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS),
+                distanceBlurIntensity = raw[distanceBlur.name] as? Float ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS),
+                nonFocusedDim = raw[nonFocusedDim.name] as? Float ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS),
+                uniformBrowseDim = raw[uniformBrowseDim.name] as? Boolean ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS),
+                advanceMs = raw[advance.name] as? Int ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS),
+                currentLineScale = raw[currentLineScale.name] as? Float ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS),
+                longToneThresholdMs = raw[longToneThreshold.name] as? Int ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS),
+                longToneExpansion = raw[longToneExpansion.name] as? Float ?: return rejected(LyricsDisplayIssue.INVALID_FIELDS),
+            )
             DecodedLyricsDisplay(LyricsDisplayPreferences(storedRevision, storedText, storedBlock, storedAlignment,
-                storedAnchor, storedMargin, storedTranslation, storedWords, storedKeepScreen), persisted = true)
+                storedAnchor, storedMargin, storedTranslation, storedWords, storedKeepScreen,
+                effects, storedFocusMode, storedWindowFocus), persisted = true)
         } catch (_: IllegalArgumentException) { rejected(LyricsDisplayIssue.INVALID_FIELDS) }
     }
 
@@ -66,6 +121,22 @@ internal object LyricsDisplayCodec {
         translation to preferences.showTranslation,
         words to preferences.emphasizeWords,
         keepScreen to preferences.legacyKeepScreenOn,
+        focusMode to preferences.focusCoordinateMode.name,
+        windowFocus to preferences.windowFocusFraction,
+        romanization to preferences.effects.showRomanization,
+        romanizationScale to preferences.effects.romanizationScale,
+        romanizationOpacity to preferences.effects.romanizationOpacity,
+        wordAnimation to preferences.effects.wordAnimationQuality.name,
+        glow to preferences.effects.glowEnabled,
+        glowIntensity to preferences.effects.glowIntensity,
+        baseBlur to preferences.effects.baseBlurIntensity,
+        distanceBlur to preferences.effects.distanceBlurIntensity,
+        nonFocusedDim to preferences.effects.nonFocusedDim,
+        uniformBrowseDim to preferences.effects.uniformBrowseDim,
+        advance to preferences.effects.advanceMs,
+        currentLineScale to preferences.effects.currentLineScale,
+        longToneThreshold to preferences.effects.longToneThresholdMs,
+        longToneExpansion to preferences.effects.longToneExpansion,
     )
 
     private fun rejected(issue: LyricsDisplayIssue) = DecodedLyricsDisplay(null, persisted = true, issue = issue)

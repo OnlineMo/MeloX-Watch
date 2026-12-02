@@ -548,6 +548,15 @@ class BackupCoordinator internal constructor(
         val actual = committedDigest()
         val committed = run.targetMainDigest != null && actual == run.targetMainDigest &&
             (actual != run.beforeMainDigest || run.phase == BackupRestorePhase.FINISHING_FORWARD)
+        val recoveryDirection = if (run.phase == BackupRestorePhase.FINISHING_FORWARD || committed) {
+            BackupConfigDirection.FORWARD
+        } else BackupConfigDirection.ROLLBACK
+        if (recoveryDirection == BackupConfigDirection.FORWARD && actual != run.targetMainDigest ||
+            recoveryDirection == BackupConfigDirection.ROLLBACK && actual != run.beforeMainDigest) {
+            throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+        }
+        // 已接受的归档回执和原主库摘要先核对；兼容动作不重建已退休的归档。
+        val legacyDisplay = recoverLegacyDisplayEmptyCas(saved, configurations, io, recoveryDirection, run.archiveSha256)
         if (run.phase == BackupRestorePhase.FINISHING_FORWARD || committed) {
             if (actual != run.targetMainDigest) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
             finishForward(saved, fonts)
@@ -560,13 +569,20 @@ class BackupCoordinator internal constructor(
                 val step = physical { signal -> signal.throwIfCanceled(); saved.configs().single { it.key == key } }
                 if (key == "theme") resources.verifyThemeEvolution(saved)
                 val current = configurations.read(key, fonts)
+                if (key == "lyrics-display" && legacyDisplay != null) {
+                    if (!legacyDisplay.confirms(current, BackupConfigDirection.ROLLBACK)) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+                    continue
+                }
                 if (key != "theme" && !knownCurrent(step, current)) throw BackupException(BackupIssue.RECOVERY_REQUIRED)
                 physical { signal -> signal.throwIfCanceled(); saved.planConfig(run.id, BackupConfigDirection.ROLLBACK, current, step.before.record) }
                 val actualConfig = configurations.compareAndSet(current, step.before.record, fonts)
                 physical { signal -> signal.throwIfCanceled(); saved.confirmConfig(run.id, actualConfig) }
             }
             val cleanup = resources.cleanupBindings(saved)
-            physical { signal -> signal.throwIfCanceled(); saved.finishDirection(run.id, BackupConfigDirection.ROLLBACK, cleanup) }
+            physical { signal -> signal.throwIfCanceled()
+                if (legacyDisplay == null) saved.finishDirection(run.id, BackupConfigDirection.ROLLBACK, cleanup)
+                else saved.finishDirectionAfterLegacyDisplayEmptyCas(run.id, BackupConfigDirection.ROLLBACK, cleanup)
+            }
         } else verifyConfirmedConfigurations(saved, fonts, BackupConfigDirection.ROLLBACK)
         resources.retirePreparedPreviews(saved)
         resources.cleanup(saved, BackupConfigDirection.ROLLBACK, fonts)
@@ -579,7 +595,10 @@ class BackupCoordinator internal constructor(
         verifyConfirmedConfigurations(saved, fonts, BackupConfigDirection.FORWARD)
         if (run.phase != BackupRestorePhase.FINISHING_FORWARD) {
             val cleanup = resources.cleanupBindings(saved)
-            physical { signal -> signal.throwIfCanceled(); saved.finishDirection(run.id, BackupConfigDirection.FORWARD, cleanup) }
+            physical { signal -> signal.throwIfCanceled()
+                if (saved.legacyDisplayEmptyCas() == null) saved.finishDirection(run.id, BackupConfigDirection.FORWARD, cleanup)
+                else saved.finishDirectionAfterLegacyDisplayEmptyCas(run.id, BackupConfigDirection.FORWARD, cleanup)
+            }
         }
         resources.retirePreparedPreviews(saved)
         resources.cleanup(saved, BackupConfigDirection.FORWARD, fonts)
@@ -614,9 +633,16 @@ class BackupCoordinator internal constructor(
     private suspend fun verifyConfirmedConfigurations(saved: BackupRestoreJournal, fonts: LyricsFontBackupAccess, direction: BackupConfigDirection) {
         resources.verifyThemeEvolution(saved)
         val steps = physical { signal -> signal.throwIfCanceled(); saved.configs() }
+        val legacyDisplay = physical { signal -> signal.throwIfCanceled(); saved.legacyDisplayEmptyCas() }
         for (step in steps) {
             val expected = if (direction == BackupConfigDirection.FORWARD) step.forward else step.before.record
             val actual = configurations.read(step.key, fonts)
+            if (step.key == "lyrics-display" && legacyDisplay != null) {
+                if (expected == null || !actual.record.sameContent(expected) || !legacyDisplay.confirms(actual, direction)) {
+                    throw BackupException(BackupIssue.RECOVERY_REQUIRED)
+                }
+                continue
+            }
             if (expected == null || !actual.record.sameContent(expected) || step.direction != direction || step.confirmedRevision == null ||
                 step.key != "theme" && actual.revision != step.confirmedRevision ||
                 step.key == "player" && !actual.disclosuresDisabled) throw BackupException(BackupIssue.RECOVERY_REQUIRED)

@@ -35,6 +35,8 @@ import io.github.onlinemo.meloxwatch.data.lyrics.online.OnlineLyricsOrigin
 import io.github.onlinemo.meloxwatch.data.lyrics.online.OnlineLyricsPort
 import io.github.onlinemo.meloxwatch.data.lyrics.online.OnlineLyricsRequest
 import io.github.onlinemo.meloxwatch.data.lyrics.online.OnlineLyricsResult
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayLimits
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsWordAnimationQuality
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsTrackCommitResult
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsTrackIssue
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsTrackPreferences
@@ -51,6 +53,7 @@ import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsPageContent
 import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsPageFailure
 import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsPageIdentity
 import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsPlayPreview
+import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsVisualMediaPosition
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -178,6 +181,8 @@ class LyricsEntryViewModel(
     private var sampler: Job? = null
     private var activeReadJob: Job? = null
     private var wordEmphasis = false
+    private var displayQuality = LyricsWordAnimationQuality.STATIC
+    private var displayAdvanceMs = 0
     private var visibleLines: List<Int> = emptyList()
     private var timelinePresented = false
     private var deferredLoad = false
@@ -385,6 +390,9 @@ class LyricsEntryViewModel(
     fun onHidden(preservePicker: Boolean = true) {
         uiVisible = false
         timelinePresented = false
+        displayQuality = LyricsWordAnimationQuality.STATIC
+        displayAdvanceMs = 0
+        visibleLines = emptyList()
         sampler?.cancel()
         sampler = null
         mutableClock.value = null
@@ -610,6 +618,19 @@ class LyricsEntryViewModel(
     fun setWordEmphasis(enabled: Boolean) {
         if (wordEmphasis == enabled) return
         wordEmphasis = enabled
+        updateSampler()
+    }
+
+    /** Requests belong to the current visible body; raw clock and source mappings stay unchanged. */
+    fun setDisplayQuality(quality: LyricsWordAnimationQuality, advanceMs: Int = 0) {
+        if (closed) return
+        require(advanceMs in LyricsDisplayLimits.MIN_ADVANCE_MS..LyricsDisplayLimits.MAX_ADVANCE_MS)
+        val presented = uiVisible && surface == LyricsEntrySurface.PAGE && timelinePresented
+        val requestedQuality = if (presented) quality else LyricsWordAnimationQuality.STATIC
+        val requestedAdvance = if (presented) advanceMs else 0
+        if (displayQuality == requestedQuality && displayAdvanceMs == requestedAdvance) return
+        displayQuality = requestedQuality
+        displayAdvanceMs = requestedAdvance
         updateSampler()
     }
 
@@ -1026,8 +1047,8 @@ class LyricsEntryViewModel(
                 onlineLoaded = result
                 onlineExternalIdentity = Any()
                 mutableState.value = LyricsEntryUiState(identity = identity, documentId = result.document.documentId,
-                    content = LyricsPageContent.Ready(result.document, result.translation), onlineOrigin = fence.origin,
-                    onlineFromCache = result.fromCache, onlineIssue = result.translationIssue)
+                    content = LyricsPageContent.Ready(result.document, result.translation, romanization = result.romanization), onlineOrigin = fence.origin,
+                    onlineFromCache = result.fromCache, onlineIssue = result.translationIssue ?: result.romanizationIssue)
             }
             is OnlineLyricsResult.Unavailable -> publishOnlineUnavailable(result.issue, identity)
         }
@@ -1287,7 +1308,8 @@ class LyricsEntryViewModel(
                 val sample = playback.clock()?.takeIf { it.queueEntryId == latestKey?.entryId } ?: break
                 mutableClock.value = sample
                 if (!sample.isPlaying) break
-                val interval = lyricsNextSampleDelay(document, mutableState.value.mapping, sample, wordEmphasis, visibleLines)
+                val interval = lyricsNextSampleDelay(document, mutableState.value.mapping, sample, wordEmphasis, visibleLines,
+                    displayQuality, displayAdvanceMs)
                 delay(interval)
                 if (wordEmphasis && document.hasWordTimings) awaitDisplayFrame()
             }
@@ -1425,20 +1447,27 @@ class LyricsEntryViewModel(
     }
 }
 
-/** 只遍历实际可见行；真实字边界决定提前采样，普通行采样最多 5Hz。 */
+/** Only visible real words can request dense progress samples; ordinary line sampling stays at most 5Hz. */
 internal fun lyricsNextSampleDelay(
     document: io.github.onlinemo.meloxwatch.data.lyrics.LyricsDocument,
     mapping: LyricsClockMapping,
     clock: LyricsMediaClock,
     wordEmphasis: Boolean,
     visibleLines: List<Int>,
+    quality: LyricsWordAnimationQuality = LyricsWordAnimationQuality.STATIC,
+    advanceMs: Int = 0,
 ): Long {
-    if (!wordEmphasis || !document.hasWordTimings) return 200L
-    val time = mapping.lyricTime(clock.positionMs, document.sourceOffsetMs) ?: return 200L
-    var next = 200L
+    val ordinaryDelay = if (quality == LyricsWordAnimationQuality.POWER_SAVING) 400L else 200L
+    if (!wordEmphasis || !document.hasWordTimings) return ordinaryDelay
+    val visualPosition = lyricsVisualMediaPosition(clock.positionMs, advanceMs)
+    val time = mapping.lyricTime(visualPosition, document.sourceOffsetMs) ?: return ordinaryDelay
+    val position = if (quality == LyricsWordAnimationQuality.SMOOTH) document.timeline.position(visualPosition, mapping) else null
+    var next = ordinaryDelay
     for (index in visibleLines.take(64)) {
         if (index !in 0 until document.timeline.size) continue
         val words = document.timeline.line(index).wordTimings
+        if (words.isEmpty()) continue
+        next = minOf(next, 200L)
         var low = 0
         var high = words.size
         while (low < high) {
@@ -1447,6 +1476,9 @@ internal fun lyricsNextSampleDelay(
         }
         val start = words.getOrNull(low)?.startsAtMs
         val end = words.getOrNull(low - 1)?.endsAtMs?.takeIf { it > time }
+        if (quality == LyricsWordAnimationQuality.SMOOTH && end != null && position?.isActive(index) == true) {
+            next = minOf(next, 50L)
+        }
         val boundary = listOfNotNull(start, end).minOrNull() ?: continue
         val wait = ceil((boundary.toDouble() - time.toDouble()) / clock.speed.toDouble()).toLong().coerceAtLeast(1L)
         next = minOf(next, wait)

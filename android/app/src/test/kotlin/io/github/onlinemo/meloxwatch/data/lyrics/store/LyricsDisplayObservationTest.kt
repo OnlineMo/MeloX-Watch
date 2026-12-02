@@ -29,7 +29,7 @@ internal class LyricsDisplayObservationTest : LyricsDisplayFileFixture() {
         val file = preferencesFile()
         writeDisplayFixture(file, LyricsDisplayCodec.encode(LyricsDisplayPreferences(revision = 3L)))
         val old = LyricsDisplayCodec.encode(LyricsDisplayPreferences(revision = 3L)).toMutablePreferences().apply {
-            this[intPreferencesKey("schema_version")] = 2
+            this[intPreferencesKey("schema_version")] = LyricsDisplayLimits.SCHEMA_VERSION + 1
         }
         val gate = DisplayObservationGate()
         val session = openDisplay(file) { HeldDisplayObservationDataStore(it, gate, oldSnapshot = old) }

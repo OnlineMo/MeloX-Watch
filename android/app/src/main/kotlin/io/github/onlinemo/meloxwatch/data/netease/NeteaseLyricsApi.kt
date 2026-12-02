@@ -22,7 +22,8 @@ import kotlinx.coroutines.withContext
 
 /** The authenticated owner supplies the credential; no lyric text or credential enters diagnostics. */
 internal class NativeLyricsText(val primary: ByteArray?, val translation: ByteArray?,
-    val translationIssue: NeteaseLyricsIssue? = null) {
+    val translationIssue: NeteaseLyricsIssue? = null,
+    val romanization: ByteArray? = null, val romanizationIssue: NeteaseLyricsIssue? = null) {
     override fun toString(): String = "NativeLyricsText(redacted)"
 }
 
@@ -68,9 +69,13 @@ internal class NeteaseLyricsApi(private val eapi: NeteaseEapi) {
         var translationIssue: NeteaseLyricsIssue? = null
         val translation = try { text(response.json["tlyric"]) }
         catch (error: NeteaseLyricsException) { translationIssue = error.issue; null }
-        if ((primary?.size ?: 0).toLong() + (translation?.size ?: 0) > budget.responseBytes) oversized()
         currentCoroutineContext().ensureActive()
-        NativeLyricsText(primary, translation, translationIssue)
+        var romanizationIssue: NeteaseLyricsIssue? = null
+        val romanization = try { text(response.json["romalrc"]) }
+        catch (error: NeteaseLyricsException) { romanizationIssue = error.issue; null }
+        if ((primary?.size ?: 0).toLong() + (translation?.size ?: 0) + (romanization?.size ?: 0) > budget.responseBytes) oversized()
+        currentCoroutineContext().ensureActive()
+        NativeLyricsText(primary, translation, translationIssue, romanization, romanizationIssue)
     }
 
     private fun text(section: JsonValue?): ByteArray? {

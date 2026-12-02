@@ -8,6 +8,8 @@ import io.github.onlinemo.meloxwatch.data.lyrics.LocalLyricsParser
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsLimits
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsParseException
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsParseIssue
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsRomanization
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsRomanizationOrigin
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsTranslation
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsTranslationMatcher
 import io.github.onlinemo.meloxwatch.data.meting.MetingException
@@ -156,7 +158,8 @@ internal class OnlineLyricsRepository(
                 ensureSource(fence, opened, isCurrent, requireVerified = true)
                 if (!sessions.isCurrent(token)) throw CancellationException("Online lyrics account changed")
                 val primary = result.primary ?: return@authenticated null
-                OnlineLyricsText(primary, result.translation, result.translationIssue?.let(::nativeIssue))
+                OnlineLyricsText(primary, result.translation, result.translationIssue?.let(::nativeIssue),
+                    result.romanization, result.romanizationIssue?.let(::nativeIssue))
             }
             OnlineLyricsOrigin.OPENED_METING_LRC -> {
                 val allowed = ((request.maxAccountedBytes - PARSE_ENVELOPE_BYTES) / 6L)
@@ -171,9 +174,10 @@ internal class OnlineLyricsRepository(
             sourceCurrent(fence, opened, requireVerified = true) && isCurrent()
         }
         ensureSource(fence, opened, isCurrent, requireVerified = true)
-        // A failed auxiliary translation keeps the primary visible but cannot replace a good cache;
+        // A failed auxiliary text keeps the primary visible but cannot replace a good cache;
         // the explicit Retry can obtain a corrected response instead of being pinned to the failure.
-        try { if (result.translationIssue == null) cache.write(key, text) { sourceCurrent(fence, opened, requireVerified = true) && isCurrent() } }
+        try { if (result.translationIssue == null && result.romanizationIssue == null)
+            cache.write(key, text) { sourceCurrent(fence, opened, requireVerified = true) && isCurrent() } }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: IOException) { /* The current parsed display remains usable when its owned cache cannot be written. */ }
         ensureSource(fence, opened, isCurrent, requireVerified = true)
@@ -186,36 +190,66 @@ internal class OnlineLyricsRepository(
         val maximum = request.maxAccountedBytes
         val primaryBytes = text.primary.size.toLong()
         val translationBytes = text.translation?.size?.toLong() ?: 0L
-        val primaryAllowance = maximum - PARSE_ENVELOPE_BYTES - translationBytes
+        val romanizationBytes = text.romanization?.size?.toLong() ?: 0L
+        val rawBytes = primaryBytes + translationBytes + romanizationBytes
+        val primaryAllowance = maximum - PARSE_ENVELOPE_BYTES - translationBytes - romanizationBytes
         if (primaryAllowance <= 0L) throw LyricsFetchException(OnlineLyricsIssue.MEMORY_LIMIT)
         val primary = LocalLyricsParser(LyricsLimits(maxAccountedBytes = primaryAllowance), workDispatcher).parse(text.primary)
         checkCurrent(isCurrent)
-        var peak = PARSE_ENVELOPE_BYTES + translationBytes + primaryBytes * 6L + primary.accountedResidentBytes
+        var peak = PARSE_ENVELOPE_BYTES + translationBytes + romanizationBytes + primaryBytes * 6L + primary.accountedResidentBytes
         if (peak > maximum) throw LyricsFetchException(OnlineLyricsIssue.MEMORY_LIMIT)
         var translated: LyricsTranslation? = null
         var translationIssue: OnlineLyricsIssue? = text.translationIssue
         val translation = text.translation
         if (translation != null && translation.isNotEmpty()) {
             try {
-                val allowance = maximum - PARSE_ENVELOPE_BYTES - primaryBytes - primary.accountedResidentBytes
+                val allowance = maximum - PARSE_ENVELOPE_BYTES - primaryBytes - romanizationBytes - primary.accountedResidentBytes
                 if (allowance <= 0L) throw LyricsFetchException(OnlineLyricsIssue.MEMORY_LIMIT)
                 val document = LocalLyricsParser(LyricsLimits(maxAccountedBytes = allowance), workDispatcher).parse(translation)
                 checkCurrent(isCurrent)
-                val candidatePeak = PARSE_ENVELOPE_BYTES + primaryBytes + primary.accountedResidentBytes +
+                val candidatePeak = PARSE_ENVELOPE_BYTES + primaryBytes + romanizationBytes + primary.accountedResidentBytes +
                     translationBytes * 6L + document.accountedResidentBytes
-                val pairingAllowance = maximum - PARSE_ENVELOPE_BYTES - primaryBytes - translationBytes
+                val pairingAllowance = maximum - PARSE_ENVELOPE_BYTES - rawBytes
                 if (candidatePeak > maximum || pairingAllowance <= 0L) throw LyricsFetchException(OnlineLyricsIssue.MEMORY_LIMIT)
                 val matched: LyricsTranslation = LyricsTranslationMatcher(LyricsLimits(maxAccountedBytes = pairingAllowance), workDispatcher)
                     .match(primary, document)
                 translated = matched
-                peak = maxOf(peak, candidatePeak, PARSE_ENVELOPE_BYTES + primaryBytes + translationBytes + matched.accountedResidentBytes)
+                peak = maxOf(peak, candidatePeak, PARSE_ENVELOPE_BYTES + rawBytes + matched.accountedResidentBytes)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: LyricsParseException) { translationIssue = parseIssue(error) }
             catch (error: LyricsFetchException) { translationIssue = error.issue }
         }
+        var romanized: LyricsRomanization? = null
+        var romanizationIssue: OnlineLyricsIssue? = text.romanizationIssue
+        val romanization = text.romanization
+        if (romanization != null && romanization.isNotEmpty()) {
+            try {
+                if (fence.origin != OnlineLyricsOrigin.NETEASE_LRC) throw LyricsFetchException(OnlineLyricsIssue.UNSUPPORTED)
+                // The two matches share the primary document; count it once and retain the full
+                // translation document/index while parsing and matching the pronunciation source.
+                val translationResident = translated?.let { it.accountedResidentBytes - primary.accountedResidentBytes } ?: 0L
+                val retained = primary.accountedResidentBytes + translationResident
+                val wrapper = LyricsRomanization.WRAPPER_ALLOWANCE_BYTES
+                val allowance = maximum - PARSE_ENVELOPE_BYTES - primaryBytes - translationBytes - retained - wrapper
+                if (allowance <= 0L) throw LyricsFetchException(OnlineLyricsIssue.MEMORY_LIMIT)
+                val document = LocalLyricsParser(LyricsLimits(maxAccountedBytes = allowance), workDispatcher).parse(romanization)
+                checkCurrent(isCurrent)
+                val candidatePeak = PARSE_ENVELOPE_BYTES + primaryBytes + translationBytes + retained + wrapper +
+                    romanizationBytes * 6L + document.accountedResidentBytes
+                val pairingAllowance = maximum - PARSE_ENVELOPE_BYTES - rawBytes - translationResident - wrapper
+                if (candidatePeak > maximum || pairingAllowance <= 0L) throw LyricsFetchException(OnlineLyricsIssue.MEMORY_LIMIT)
+                val matched = LyricsTranslationMatcher(LyricsLimits(maxAccountedBytes = pairingAllowance), workDispatcher)
+                    .match(primary, document)
+                romanized = LyricsRomanization(LyricsRomanizationOrigin.NETEASE_ROMALRC, matched)
+                peak = maxOf(peak, candidatePeak,
+                    PARSE_ENVELOPE_BYTES + rawBytes + translationResident + romanized.accountedResidentBytes)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: LyricsParseException) { romanizationIssue = parseIssue(error) }
+            catch (error: LyricsFetchException) { romanizationIssue = error.issue }
+        }
         checkCurrent(isCurrent)
         if (peak > maximum) throw LyricsFetchException(OnlineLyricsIssue.MEMORY_LIMIT)
-        return OnlineLyricsResult.Loaded(fence, primary, translated, peak, fromCache, translationIssue)
+        return OnlineLyricsResult.Loaded(fence, primary, translated, peak, fromCache, translationIssue, romanized, romanizationIssue)
     }
 
     override suspend fun validate(loaded: OnlineLyricsResult.Loaded): Boolean {

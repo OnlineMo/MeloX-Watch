@@ -65,7 +65,7 @@ class LyricsDisplayEditor private constructor(
 
     fun previewDefaults(): Boolean {
         val draft = mutable.value.draft ?: return false
-        return preview(LyricsDisplayPreferences(revision = draft.revision))
+        return preview(LyricsDisplayPreferences.referenceDefaults(revision = draft.revision))
     }
 
     /** A retained proposal is reviewed against verified storage before it can become a new preview. */

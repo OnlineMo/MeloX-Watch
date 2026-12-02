@@ -13,7 +13,7 @@ internal class LyricsDisplayPersistenceTest : LyricsDisplayFileFixture() {
     fun emptyFileIsNotReportedAsAnAlreadySavedDefault() = runBlocking {
         val file = preferencesFile()
         val session = openDisplay(file)
-        assertEquals(LyricsDisplayState.Ready(LyricsDisplayPreferences(), persisted = false), session.ready())
+        assertEquals(LyricsDisplayState.Ready(LyricsDisplayPreferences.referenceDefaults(), persisted = false), session.ready())
         assertFalse(file.exists())
 
         val result = session.store.save(0L, LyricsDisplayPreferences())
@@ -71,7 +71,7 @@ internal class LyricsDisplayPersistenceTest : LyricsDisplayFileFixture() {
         val session = openDisplay(file)
         session.ready()
         for ((expected, next) in listOf(-1L to LyricsDisplayPreferences(), 2L to LyricsDisplayPreferences(revision = 1L))) {
-            assertEquals(LyricsDisplayWriteResult.Failed(LyricsDisplayPreferences(), LyricsDisplayIssue.INVALID_REVISION),
+            assertEquals(LyricsDisplayWriteResult.Failed(LyricsDisplayPreferences.referenceDefaults(), LyricsDisplayIssue.INVALID_REVISION),
                 session.store.save(expected, next))
         }
         assertFalse(file.exists())
@@ -104,10 +104,10 @@ internal class LyricsDisplayPersistenceTest : LyricsDisplayFileFixture() {
         val bytes = file.readBytes()
         assertEquals(LyricsDisplayWriteResult.Cancelled(saved), session.store.reset(1L, LyricsDisplayResetConfirmation.CANCELLED))
         assertArrayEquals(bytes, file.readBytes())
-        assertEquals(LyricsDisplayWriteResult.Saved(LyricsDisplayPreferences(revision = 2L)),
+        assertEquals(LyricsDisplayWriteResult.Saved(LyricsDisplayPreferences.referenceDefaults(revision = 2L)),
             session.store.reset(1L, LyricsDisplayResetConfirmation.CONFIRMED))
         unrelated.forEach { (sentinel, original) -> assertArrayEquals(original, sentinel.readBytes()) }
         session.close()
-        assertEquals(LyricsDisplayPreferences(revision = 2L), openDisplay(file).ready().preferences)
+        assertEquals(LyricsDisplayPreferences.referenceDefaults(revision = 2L), openDisplay(file).ready().preferences)
     }
 }

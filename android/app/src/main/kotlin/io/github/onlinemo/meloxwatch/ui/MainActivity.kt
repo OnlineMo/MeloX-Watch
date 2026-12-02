@@ -1341,7 +1341,12 @@ private fun ProbeApp(
                                 WatchSystemFontControls {
                                     WatchLyricsDisplaySettings(displayState, displaySettings, visiblePage,
                                         onBegin = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.begin() },
-                                        onPreview = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.preview(it) },
+                                        onPreview = {
+                                            if (exactPage?.visibleNow == true &&
+                                                (lyricsDisplayEditor.state.value.draft != null || lyricsDisplayEditor.begin())) {
+                                                lyricsDisplayEditor.preview(it)
+                                            }
+                                        },
                                         onDefaults = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.previewDefaults() },
                                         onSave = { if (exactPage != null) events.launch { lyricsDisplayViewModel.save(exactPage) } },
                                         onReviewRetry = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.reviewRetry() },
