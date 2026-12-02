@@ -319,7 +319,11 @@ class ProbeViewModel(
 
     private var lastObservedMediaVolumeContext: PlaybackVolumeModeContext? = null
 
-    fun togglePlaybackVolumeMode() = volumeMode.toggle()
+    fun togglePlaybackVolumeMode() {
+        if (_uiState.value.page != ProbePage.PLAYBACK || !isForeground || !windowFocused || !windowPresented) return
+        // Scrolling details or an unavailable inline owner keeps the explicit volume controls reachable.
+        if (playbackVolumeModeContext().ownerId == null) showPage(ProbePage.VOLUME) else volumeMode.toggle()
+    }
     fun keepPlaybackVolumeMode() = volumeMode.keep()
 
     /** Lyrics sample this same controller on Main; they never create another player or clock. */

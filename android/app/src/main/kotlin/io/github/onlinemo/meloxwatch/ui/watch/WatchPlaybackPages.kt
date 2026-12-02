@@ -362,6 +362,8 @@ internal fun WatchNowPlayingPage(
                     .distinctUntilChanged().collect { currentPriorityCallback(it) }
             }
             // One focus scope includes the fixed volume controls and the scrolling page.
+            val pageWidth = maxWidth
+            val pageHeight = maxHeight
             Box(Modifier.fillMaxSize().watchRotaryInput(visible, "playback", onInputFocus) { event ->
                 if (!listHasPriority && onRotaryPlayback(event)) true else scrollRotary(event)
             }) {
@@ -370,7 +372,7 @@ internal fun WatchNowPlayingPage(
                     verticalArrangement = Arrangement.spacedBy(gap), horizontalAlignment = AbsoluteAlignment.Left) {
                     item(key = "playback:hero") {
                         if (geometry != null) {
-                            Box(Modifier.fillMaxWidth().height(maxHeight), contentAlignment = AbsoluteAlignment.TopLeft) {
+                            Box(Modifier.fillMaxWidth().height(pageHeight), contentAlignment = AbsoluteAlignment.TopLeft) {
                                 WatchPlaybackProgressTrace(progressFraction, round, geometry, physicalCircle,
                                     windowWidth, windowHeight, leftInset + margins.horizontalDp, topInset + margins.verticalDp,
                                     volumeMode = volumeMode, volumeFraction = volumeFraction)
@@ -431,12 +433,12 @@ internal fun WatchNowPlayingPage(
                     if (round && showVolumeButton) {
                         val icon = if (volumeMode) watchVolumeAccent(colors.accent, colors.text, colors.background) else colors.text
                         WatchCircleButton(volumeLabel, WatchGlyph.VOLUME,
-                            modifier = Modifier.absoluteOffset((maxWidth.value - reference.menuLeft - 48f).dp, reference.menuTop.dp),
+                            modifier = Modifier.absoluteOffset((pageWidth.value - reference.menuLeft - 48f).dp, reference.menuTop.dp),
                             visualSize = 32.dp, visualOffset = androidx.compose.ui.unit.DpOffset(3.5.dp, 6.5.dp),
                             iconColor = icon, onClick = onVolume)
                     } else if (!round) {
                         val railRoom = reference.referenceTransport?.next?.top?.let { it - reference.menuTop - 4f } ?: 48f
-                        volumeRail(Modifier.absoluteOffset((maxWidth.value - reference.menuLeft - 48f).dp, reference.menuTop.dp),
+                        volumeRail(Modifier.absoluteOffset((pageWidth.value - reference.menuLeft - 48f).dp, reference.menuTop.dp),
                             minOf(125f, railRoom).coerceAtLeast(48f).dp)
                     }
                 }
