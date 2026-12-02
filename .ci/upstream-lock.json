@@ -4,10 +4,10 @@
   "repositories": [
     {
       "name": "MeloX-Android",
-      "url": "https://github.com/lladlam/MeloX-Android.git",
+      "url": "https://github.com/MeloX-Third/MeloX-Android.git",
       "commit": "83632b17e1ee857bc428134528e0fd86c5fd4d01",
       "localPath": "research/MeloX-Android",
-      "role": "Android business logic and parsers"
+      "role": "Android business logic, parsers and companion UI reference"
     },
     {
       "name": "MeloX",

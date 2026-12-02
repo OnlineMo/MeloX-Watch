@@ -2,7 +2,9 @@
 
 Android手机伴侣采用固定MeloX-Android UI的静态配色、字阶、圆角和分段导航结构，接入现有配对、传歌、主题、曲库、歌单、显示元数据及蓝牙歌词入口。实际功能仍由原ViewModel和协议所有者裁决；源码采用、云端检查与设备验收分别记录。
 
-来源为[lladlam/MeloX-Android](https://github.com/lladlam/MeloX-Android/tree/83632b17e1ee857bc428134528e0fd86c5fd4d01)，完整提交`83632b17e1ee857bc428134528e0fd86c5fd4d01`，与现用上游锁一致，没有版本升级。已核验的研究快照保持干净detached状态；未执行或编译研究工程。
+来源为[MeloX-Third/MeloX-Android](https://github.com/MeloX-Third/MeloX-Android/tree/83632b17e1ee857bc428134528e0fd86c5fd4d01)，完整提交`83632b17e1ee857bc428134528e0fd86c5fd4d01`，与现用上游锁一致，没有版本升级。已核验的研究快照保持干净detached状态；未执行或编译研究工程。
+
+2026-12-02已核对迁移后仓库中的同一提交与Git tree，来源说明和固定文件链接采用新维护地址。原版权声明、GPL文本散列及`com/lladlam/melox`历史源码路径保持其原始含义，仓库名称变化不作为代码升级或重新验收证据。
 
 ## 固定源码与许可
 
@@ -10,12 +12,12 @@ Android手机伴侣采用固定MeloX-Android UI的静态配色、字阶、圆角
 
 | 源文件 | Git LF SHA-256 |
 | --- | --- |
-| [MeloXTheme.kt](https://github.com/lladlam/MeloX-Android/blob/83632b17e1ee857bc428134528e0fd86c5fd4d01/android/app/src/main/kotlin/com/lladlam/melox/ui/theme/MeloXTheme.kt) | `94aaf190ef179eddd36d306907b5a7a2eb7861720010661c5e8c2e52f6f7af9f` |
-| [MeloXGlassTokens.kt](https://github.com/lladlam/MeloX-Android/blob/83632b17e1ee857bc428134528e0fd86c5fd4d01/android/app/src/main/kotlin/com/lladlam/melox/ui/glass/MeloXGlassTokens.kt) | `57402f3bf8cf15f287dad5e42678da19468882205b3d73345a6711657ff43efc` |
-| [LibraryScreen.kt](https://github.com/lladlam/MeloX-Android/blob/83632b17e1ee857bc428134528e0fd86c5fd4d01/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt) | `61e6f7f8fc867cab6ed0fb2ab268a42a5bcab78ebda7c458ef88caa5824d1689` |
-| [MeloXApp.kt](https://github.com/lladlam/MeloX-Android/blob/83632b17e1ee857bc428134528e0fd86c5fd4d01/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt) | `1809225b0ba934e33b571dce4cede749040a68c4da74b562174e28ab831003e4` |
+| [MeloXTheme.kt](https://github.com/MeloX-Third/MeloX-Android/blob/83632b17e1ee857bc428134528e0fd86c5fd4d01/android/app/src/main/kotlin/com/lladlam/melox/ui/theme/MeloXTheme.kt) | `94aaf190ef179eddd36d306907b5a7a2eb7861720010661c5e8c2e52f6f7af9f` |
+| [MeloXGlassTokens.kt](https://github.com/MeloX-Third/MeloX-Android/blob/83632b17e1ee857bc428134528e0fd86c5fd4d01/android/app/src/main/kotlin/com/lladlam/melox/ui/glass/MeloXGlassTokens.kt) | `57402f3bf8cf15f287dad5e42678da19468882205b3d73345a6711657ff43efc` |
+| [LibraryScreen.kt](https://github.com/MeloX-Third/MeloX-Android/blob/83632b17e1ee857bc428134528e0fd86c5fd4d01/android/app/src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt) | `61e6f7f8fc867cab6ed0fb2ab268a42a5bcab78ebda7c458ef88caa5824d1689` |
+| [MeloXApp.kt](https://github.com/MeloX-Third/MeloX-Android/blob/83632b17e1ee857bc428134528e0fd86c5fd4d01/android/app/src/main/kotlin/com/lladlam/melox/ui/MeloXApp.kt) | `1809225b0ba934e33b571dce4cede749040a68c4da74b562174e28ab831003e4` |
 
-上游[完整LICENSE](https://github.com/lladlam/MeloX-Android/blob/83632b17e1ee857bc428134528e0fd86c5fd4d01/LICENSE)采用GNU GPL v3，Git LF SHA-256为`3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986`，与本项目完整GPL文本一致。新增Style和Navigation文件保留来源、完整提交、GPL许可及修改日期说明；手机包继续提供完整项目许可。
+上游[完整LICENSE](https://github.com/MeloX-Third/MeloX-Android/blob/83632b17e1ee857bc428134528e0fd86c5fd4d01/LICENSE)采用GNU GPL v3，Git LF SHA-256为`3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986`，与本项目完整GPL文本一致。新增Style和Navigation文件保留来源、完整提交、GPL许可及修改日期说明；手机包继续提供完整项目许可。
 
 ## 复用与改造
 

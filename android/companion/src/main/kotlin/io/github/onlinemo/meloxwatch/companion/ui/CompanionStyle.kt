@@ -8,7 +8,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /*
- * Portions adapted from MeloX-Android, commit 83632b17e1ee857bc428134528e0fd86c5fd4d01:
+ * Portions adapted from MeloX-Third/MeloX-Android, commit 83632b17e1ee857bc428134528e0fd86c5fd4d01:
  * ui/theme/MeloXTheme.kt and ui/glass/MeloXGlassTokens.kt.
  * GNU GPL v3, as provided in this repository's LICENSE.
  * Adapted on 2026-11-26; static Foundation surfaces and system fonts replace glass/font runtimes.

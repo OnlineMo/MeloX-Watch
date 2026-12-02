@@ -14,7 +14,7 @@ OPPO Watch X2 作为首个真机测试基准。兼容性按实际 API/ABI、窗�
 
 | 上游 | 本次审阅提交 | 角色 |
 | --- | --- | --- |
-| lladlam/MeloX-Android | `83632b17e1ee857bc428134528e0fd86c5fd4d01` | Kotlin 网络、账号、歌词、播放和下载逻辑的复用依据 |
+| [MeloX-Third/MeloX-Android](https://github.com/MeloX-Third/MeloX-Android) | `83632b17e1ee857bc428134528e0fd86c5fd4d01` | Android 业务与解析逻辑、手机伴侣界面静态参考 |
 | youshen2/MeloX | `09713edb847a0f0a3515a34f779cc630d4fe5985` | Apple Watch 功能边界、分页交互及账号同步设计参考 |
 
 推荐路线：独立的轻量 Android 应用 + Kotlin/Compose 圆屏界面 + Media3 后台播放；先接入网易云，按依赖提取上游代码，不整体移植手机应用。详细依据见研究文档。
