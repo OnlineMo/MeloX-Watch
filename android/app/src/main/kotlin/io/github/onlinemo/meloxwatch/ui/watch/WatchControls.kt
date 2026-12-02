@@ -582,7 +582,7 @@ fun WatchOutputChoiceRow(label: String, glyph: WatchGlyph, selected: Boolean, en
 enum class WatchGlyph {
     MENU, BACK, PLAY, PAUSE, PREVIOUS, NEXT, QUEUE, MUSIC, LIBRARY, ALBUM, ARTIST, FOLDER,
     LYRICS, SETTINGS, VOLUME, TIMER, TRANSFER, BACKUP, SEARCH, HELP, INFO, CHEVRON,
-    HEART, HEART_FILLED, SHUFFLE, REPEAT, REPEAT_ONE, SEQUENCE, MOON, OUTPUT,
+    HEART, HEART_FILLED, SHUFFLE, REPEAT, REPEAT_ONE, SEQUENCE, MOON, OUTPUT, RADIO,
 }
 
 @Composable
@@ -636,6 +636,7 @@ private fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
         WatchGlyph.REPEAT_ONE -> R.drawable.watch_repeat_one
         WatchGlyph.MOON -> R.drawable.watch_moon
         WatchGlyph.OUTPUT -> R.drawable.watch_output
+        WatchGlyph.RADIO -> R.drawable.watch_radio
         else -> null
     }
     if (drawable != null) {
@@ -749,7 +750,7 @@ private fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
             WatchGlyph.PREVIOUS -> { line(0.16f, 0.16f, 0.16f, 0.84f); triangle(0.79f, 0.28f) }
             WatchGlyph.NEXT -> { triangle(0.21f, 0.72f); line(0.84f, 0.16f, 0.84f, 0.84f) }
             WatchGlyph.HEART, WatchGlyph.HEART_FILLED, WatchGlyph.SHUFFLE, WatchGlyph.REPEAT,
-            WatchGlyph.REPEAT_ONE, WatchGlyph.MOON, WatchGlyph.OUTPUT -> Unit
+            WatchGlyph.REPEAT_ONE, WatchGlyph.MOON, WatchGlyph.OUTPUT, WatchGlyph.RADIO -> Unit
         }
     }
 }

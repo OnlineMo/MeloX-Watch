@@ -245,6 +245,7 @@ import io.github.onlinemo.meloxwatch.ui.transfer.watchTransferContent
 import io.github.onlinemo.meloxwatch.data.online.OnlineNetworkMonitor
 import io.github.onlinemo.meloxwatch.playback.OnlineQueueAction
 import io.github.onlinemo.meloxwatch.ui.online.OnlineViewModel
+import io.github.onlinemo.meloxwatch.ui.radio.localRadioContent
 import io.github.onlinemo.meloxwatch.ui.online.OnlineScreen
 import io.github.onlinemo.meloxwatch.ui.online.WatchSearchField
 import io.github.onlinemo.meloxwatch.ui.meting.MetingSettingsViewModel
@@ -309,6 +310,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var appearanceViewModel: AppearanceViewModel
     private lateinit var transferViewModel: WatchTransferViewModel
     private lateinit var onlineViewModel: OnlineViewModel
+    private lateinit var radioViewModel: io.github.onlinemo.meloxwatch.ui.radio.LocalRadioViewModel
     private lateinit var metingSettingsViewModel: MetingSettingsViewModel
     private lateinit var metadataLookupViewModel: LocalMetadataLookupViewModel
     private lateinit var dspViewModel: DspViewModel
@@ -371,6 +373,16 @@ class MainActivity : ComponentActivity() {
                     networkFactory = { OnlineNetworkMonitor(app) })
             }
         })[OnlineViewModel::class.java]
+        val radioPlayback = probeViewModel
+        radioViewModel = ViewModelProvider(this, viewModelFactory {
+            initializer {
+                io.github.onlinemo.meloxwatch.ui.radio.LocalRadioViewModel(app.library, app.queues,
+                    awaitStorage = { app.requireBackupStorageReady(); app.library.initialize() },
+                    closeView = app::closePlaylistView, mayAct = radioPlayback::canStartRadio,
+                    submit = radioPlayback::submitRadioQueue, cancelSubmitted = radioPlayback::pause,
+                    onAccepted = { radioPlayback.showPage(ProbePage.PLAYBACK) })
+            }
+        })[io.github.onlinemo.meloxwatch.ui.radio.LocalRadioViewModel::class.java]
         metingSettingsViewModel = ViewModelProvider(this, viewModelFactory {
             initializer { createMetingSettingsModel(app, playbackModel) }
         })[MetingSettingsViewModel::class.java]
@@ -462,6 +474,7 @@ class MainActivity : ComponentActivity() {
                 }
             },
             retire = {
+                radioViewModel.setVisible(false)
                 metadataLookupViewModel.setVisible(false)
                 try { callbacks.close() }
                 finally {
@@ -521,7 +534,7 @@ class MainActivity : ComponentActivity() {
                     ProbeTheme {
                         ProbeApp(probeViewModel, preferencesViewModel, queueViewModel,
                             libraryViewModel, sourcesViewModel, fileOperationsViewModel, listeningViewModel, playlistsViewModel,
-                            playlistEntryViewModel, appearanceViewModel, transferViewModel, onlineViewModel, metingSettingsViewModel, metadataLookupViewModel, dspViewModel, aboutViewModel, backupViewModel, playbackBackgroundViewModel,
+                            playlistEntryViewModel, appearanceViewModel, transferViewModel, onlineViewModel, radioViewModel, metingSettingsViewModel, metadataLookupViewModel, dspViewModel, aboutViewModel, backupViewModel, playbackBackgroundViewModel,
                             lyricsEntryViewModel, displayEditor, lyricsDisplayViewModel, fontPickerViewModel, lyricsPickerViewModel,
                             appearancePickerViewModel, exactRuntime, exactWindow, exactActivity, this)
                     }
@@ -592,6 +605,7 @@ class MainActivity : ComponentActivity() {
         lyricsUiPlaybackBinding = null
         if (uiPresentationBinding?.isCurrent == true && ::aboutViewModel.isInitialized) aboutViewModel.setVisible(false)
         if (uiPresentationBinding?.isCurrent == true && ::onlineViewModel.isInitialized) onlineViewModel.setVisible(false)
+        if (uiPresentationBinding?.isCurrent == true && ::radioViewModel.isInitialized) radioViewModel.setVisible(false)
         if (uiPresentationBinding?.isCurrent == true && ::metingSettingsViewModel.isInitialized) metingSettingsViewModel.setVisible(false)
         if (uiPresentationBinding?.isCurrent == true && ::metadataLookupViewModel.isInitialized) metadataLookupViewModel.setVisible(false)
         if (uiPresentationBinding?.isCurrent == true && ::dspViewModel.isInitialized) dspViewModel.setVisible(false)
@@ -626,6 +640,7 @@ class MainActivity : ComponentActivity() {
             libraryViewModel.navigation.value)
         if (page == ProbePage.SEARCH && !onlineViewModel.isSharedSearchPage) onlineViewModel.prepareSharedSearch()
         onlineViewModel.setVisible(visible && page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH))
+        radioViewModel.setVisible(visible && page == ProbePage.RADIO)
         if (::metingSettingsViewModel.isInitialized) metingSettingsViewModel.setVisible(visible && page == ProbePage.METING)
         if (::metadataLookupViewModel.isInitialized && (!visible || page !in setOf(ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP))) {
             metadataLookupViewModel.setVisible(false)
@@ -678,7 +693,7 @@ class MainActivity : ComponentActivity() {
         val actual = probeViewModel.uiState.value
         val input = probeViewModel.playbackInput
         if (probeViewModel.pageMotionBlocked || input.busy || probeViewModel.mediaVolume.busy || probeViewModel.mediaOutput.busy ||
-            actual.isReading || actual.playbackCommandPending || actual.sleepTimerCommandPending ||
+            actual.isReading || actual.playbackCommandPending || probeViewModel.playbackCommandBusy || actual.sleepTimerCommandPending || radioViewModel.state.value.working ||
             input.rotaryPending.value || input.mainState.value.phase != PlaybackProgressInputPhase.IDLE ||
             input.independentState.value.phase != PlaybackProgressInputPhase.IDLE || preferencesViewModel.uiState.value.isSaving ||
             lyricsEntryViewModel.uiState.value.saving || lyricsDisplayViewModel.editor.state.value.working ||
@@ -691,6 +706,7 @@ class MainActivity : ComponentActivity() {
         val source = sourcesViewModel.uiState.value
         val lists = playlistsViewModel.uiState.value
         return when (actual.page) {
+            ProbePage.RADIO -> radioViewModel.state.value.confirmation != null || radioViewModel.state.value.cleanupPending
             ProbePage.ONLINE, ProbePage.LISTEN_NOW -> onlineViewModel.state.value.screen != OnlineScreen.HOME
             ProbePage.SEARCH -> onlineViewModel.state.value.screen !in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG) ||
                 local.playDraft != null || local.playPreparing
@@ -863,6 +879,7 @@ private fun ProbeApp(
     appearanceViewModel: AppearanceViewModel,
     transferViewModel: WatchTransferViewModel,
     onlineViewModel: OnlineViewModel,
+    radioViewModel: io.github.onlinemo.meloxwatch.ui.radio.LocalRadioViewModel,
     metingSettingsViewModel: MetingSettingsViewModel,
     metadataLookupViewModel: LocalMetadataLookupViewModel,
     dspViewModel: DspViewModel,
@@ -894,6 +911,7 @@ private fun ProbeApp(
     }
     val transfer by transferViewModel.state.collectAsStateWithLifecycle()
     val online by onlineViewModel.state.collectAsStateWithLifecycle()
+    val radio by radioViewModel.state.collectAsStateWithLifecycle()
     val meting by metingSettingsViewModel.state.collectAsStateWithLifecycle()
     val metadataLookup by metadataLookupViewModel.state.collectAsStateWithLifecycle()
     val dsp by dspViewModel.state.collectAsStateWithLifecycle()
@@ -1141,6 +1159,7 @@ private fun ProbeApp(
         retryStorage = backupViewModel::retryStorage)
     val back: () -> Unit = {
         when {
+            state.page == ProbePage.RADIO && radioViewModel.back() -> Unit
             state.page == ProbePage.BACKUP && backup.targetPickerPending -> {
                 backupViewModel.pendingRelinkTargetRequest?.let { backupViewModel.relinkTargetPicked(it, null) }
             }
@@ -1202,7 +1221,7 @@ private fun ProbeApp(
                 }
             }
             state.page == ProbePage.LIBRARY || state.page == ProbePage.PLAYLISTS || state.page.isSettingsRoute() -> viewModel.returnFromPage()
-            state.page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.TRANSFER, ProbePage.BACKUP, ProbePage.HELP, ProbePage.DEVICE,
+            state.page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.RADIO, ProbePage.TRANSFER, ProbePage.BACKUP, ProbePage.HELP, ProbePage.DEVICE,
                 ProbePage.INPUT, ProbePage.MEDIA, ProbePage.TREE) -> viewModel.returnFromPage()
             else -> returnHome()
         }
@@ -1337,6 +1356,16 @@ private fun ProbeApp(
                 ProbePage.APPEARANCE -> appearanceSection.name to 0L
                 ProbePage.ONLINE, ProbePage.LISTEN_NOW -> "${online.screen}:${online.snapshot?.id}" to online.pageStart
                 ProbePage.SEARCH -> "${online.screen}:${online.snapshot?.id}:${library.page?.view?.viewId}:${online.pageStart}:${library.pageStart}" to 0L
+                ProbePage.RADIO -> {
+                    val stage = when {
+                        radio.cleanupPending -> "cleanup"
+                        radio.submitting -> "submitting"
+                        radio.working -> "preparing"
+                        radio.confirmation != null -> "confirm"
+                        else -> "browse"
+                    }
+                    "radio:$stage:${radio.confirmation?.command?.operationId}" to 0L
+                }
                 ProbePage.HELP -> "${about.page}:${about.guideStep}:${about.licenseId}" to 0L
                 ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP ->
                     "${metadataLookup.kind}:${metadataLookup.preview?.id}:${metadataLookup.candidates.firstOrNull()?.id}" to 0L
@@ -1484,6 +1513,10 @@ private fun ProbeApp(
                             ProbePage.HELP -> watchHelpContent(about, aboutViewModel, onBack = back,
                                 onLibrary = { viewModel.showPage(ProbePage.LIBRARY) }, onExternal = activity::openProjectPage,
                                 onSettings = { viewModel.showPage(ProbePage.SETTINGS) })
+                            ProbePage.RADIO -> localRadioContent(radio, radioViewModel,
+                                visiblePage && !state.playbackCommandPending && state.playback.isConnected,
+                                visibleNow = { exactPage?.visibleNow == true && viewModel.canUsePage(ProbePage.RADIO) },
+                                onLibrary = { if (exactPage?.visibleNow == true) viewModel.showPage(ProbePage.LIBRARY) })
                             ProbePage.LISTEN_NOW -> {
                                 onlineContent(online, onlineViewModel, visiblePage, visibleKeys = visibleKeys, listenNow = true)
                                 if (online.screen == OnlineScreen.HOME) listenNowRecentContent(listening, listeningViewModel,
@@ -2251,6 +2284,7 @@ private fun LazyListScope.homeContent(
     homeSection("menu:group:discover", R.string.watch_menu_discover)
     item { WatchNavigationRow(stringResource(R.string.watch_listen_now), WatchGlyph.PLAY, enabled = visible) { if (visibleNow()) onListenNow() } }
     item { WatchNavigationRow(stringResource(R.string.library_title), WatchGlyph.LIBRARY, enabled = visible) { if (visibleNow()) onLibrary() } }
+    item { WatchNavigationRow(stringResource(R.string.local_radio_title), WatchGlyph.RADIO, enabled = visible) { navigate(ProbePage.RADIO) } }
     item { WatchNavigationRow(stringResource(R.string.library_search), WatchGlyph.SEARCH) { if (visibleNow()) onSearch() } }
     homeSection("menu:group:device", R.string.watch_menu_device)
     item { WatchNavigationRow(stringResource(R.string.output_selection_title), WatchGlyph.OUTPUT) { navigate(ProbePage.OUTPUT) } }
@@ -3115,6 +3149,7 @@ private fun appearancePageTitle(section: AppearanceSection): Int = when (section
 private fun pageTitle(page: ProbePage): Int = when (page) {
     ProbePage.HOME -> R.string.watch_music_title
     ProbePage.LISTEN_NOW -> R.string.watch_listen_now
+    ProbePage.RADIO -> R.string.local_radio_title
     ProbePage.SEARCH -> R.string.library_search
     ProbePage.ONLINE -> R.string.online_title
     ProbePage.METING -> R.string.meting_title

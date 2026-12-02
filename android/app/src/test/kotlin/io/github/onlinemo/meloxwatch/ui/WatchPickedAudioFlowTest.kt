@@ -54,7 +54,11 @@ import io.github.onlinemo.meloxwatch.data.ProbeFileIssue
 import io.github.onlinemo.meloxwatch.data.backup.BackupStartupState
 import io.github.onlinemo.meloxwatch.data.local.FixtureAudioProvider
 import io.github.onlinemo.meloxwatch.data.local.fixtureAudioProvider
+import io.github.onlinemo.meloxwatch.model.QueueMode
+import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
 import io.github.onlinemo.meloxwatch.model.ScreenShape
+import io.github.onlinemo.meloxwatch.playback.LibraryQueueAction
+import io.github.onlinemo.meloxwatch.playback.LibraryQueueCommand
 import io.github.onlinemo.meloxwatch.playback.PlaybackCommands
 import io.github.onlinemo.meloxwatch.playback.QueuePlaybackIssue
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNowPlayingPage
@@ -64,10 +68,13 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -128,14 +135,15 @@ class WatchPickedAudioFlowTest {
             session = MediaSession.Builder(app, player).setCallback(object : MediaSession.Callback {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
                     MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                        .setAvailableSessionCommands(SessionCommands.Builder().add(PlaybackCommands.replaceLocal).build())
+                        .setAvailableSessionCommands(SessionCommands.Builder().add(PlaybackCommands.replaceLocal)
+                            .add(PlaybackCommands.replaceLibraryView).build())
                         .setAvailablePlayerCommands(player.availableCommands).build()
 
                 override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
                     customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
-                    check(customCommand == PlaybackCommands.replaceLocal && pending == null)
+                    check(customCommand in setOf(PlaybackCommands.replaceLocal, PlaybackCommands.replaceLibraryView) && pending == null)
                     commandCount++
-                    return SettableFuture.create<SessionResult>().also { pending = PendingReply(Bundle(args), it) }
+                    return SettableFuture.create<SessionResult>().also { pending = PendingReply(customCommand, Bundle(args), it) }
                 }
             }).build()
             connection = MediaController.Builder(app, session.token).buildAsync()
@@ -536,6 +544,86 @@ class WatchPickedAudioFlowTest {
         assertFalse(model.uiState.value.isReading)
     }
 
+    @Test(timeout = 30_000L)
+    fun aCancelledRadioSubmissionKeepsTheCommonSlotUntilTheOriginalSessionReplySettles() {
+        val requests = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val command = LibraryQueueCommand(
+            viewId = "radio-slot-view", operationId = "radio-slot-first",
+            expectedGenerationId = null, expectedQueueRevision = 0L, selected = null,
+            viewRevision = 1L, viewCount = 205L, selectedOriginalOrder = null,
+            expectedCurrentEntryId = null, mode = QueueMode(shuffle = true, repeat = QueueRepeatMode.LIST),
+            action = LibraryQueueAction.REPLACE_SHUFFLE_POOL,
+        )
+        lateinit var caller: Job
+        var firstResultDelivered = false
+        try {
+            compose.runOnIdle {
+                model.showPage(ProbePage.RADIO)
+                assertTrue(model.canStartRadio())
+                caller = requests.launch {
+                    model.submitRadioQueue(command)
+                    firstResultDelivered = true
+                }
+            }
+            await { pending != null }
+            val originalReply = checkNotNull(pending)
+            val originalSlot = ReflectionHelpers.getField<Job?>(model, "playbackCommandJob")
+            assertNotNull(originalSlot)
+            compose.runOnIdle {
+                assertTrue(model.playbackCommandBusy)
+                model.pause()
+                caller.cancel()
+                assertTrue(caller.isCancelled)
+                assertTrue(model.playbackCommandBusy)
+                assertSame(originalSlot, ReflectionHelpers.getField<Job?>(model, "playbackCommandJob"))
+                assertFalse(originalReply.result.isDone)
+                assertFalse(originalReply.result.isCancelled)
+                assertFalse(model.uiState.value.playbackCommandPending)
+                model.retryQueueRestore()
+                assertEquals(QueuePlaybackIssue.BUSY, model.uiState.value.queueIssue)
+                assertEquals(1, commandCount)
+                assertSame(originalReply, pending)
+                model.setWindowPresented(false)
+                model.showPage(ProbePage.HOME)
+                model.setWindowPresented(true)
+                model.showPage(ProbePage.RADIO)
+                assertFalse(model.canStartRadio())
+                assertTrue(model.playbackCommandBusy)
+            }
+            compose.runOnIdle { reply(accepted = true) }
+            await { caller.isCompleted && !model.playbackCommandBusy }
+            compose.runOnIdle {
+                assertFalse(firstResultDelivered)
+                assertEquals(ProbePage.RADIO, model.uiState.value.page)
+                assertNull(model.uiState.value.nowPlayingScrollRequest)
+                assertEquals(QueuePlaybackIssue.BUSY, model.uiState.value.queueIssue)
+                assertTrue(originalReply.result.isDone)
+                assertFalse(originalReply.result.isCancelled)
+                assertNull(ReflectionHelpers.getField<Job?>(model, "playbackCommandJob"))
+                assertTrue(model.canStartRadio())
+            }
+            lateinit var next: Deferred<QueuePlaybackIssue?>
+            compose.runOnIdle {
+                next = requests.async { model.submitRadioQueue(command.copy(operationId = "radio-slot-next")) }
+            }
+            await { pending != null }
+            compose.runOnIdle {
+                assertEquals(2, commandCount)
+                assertTrue(model.playbackCommandBusy)
+                reply(accepted = true)
+            }
+            await { next.isCompleted && !model.playbackCommandBusy }
+            assertNull(runBlocking { next.await() })
+            assertEquals(ProbePage.RADIO, model.uiState.value.page)
+        } finally {
+            compose.runOnIdle {
+                pending?.result?.set(SessionResult(SessionError.ERROR_BAD_VALUE))
+                pending = null
+            }
+            requests.cancel()
+        }
+    }
+
     private fun browseOrdinaryActions() {
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(if (model.uiState.value.selectedAudio == null) 3 else 4)
         compose.waitForIdle()
@@ -568,6 +656,14 @@ class WatchPickedAudioFlowTest {
 
     private fun reply(accepted: Boolean) {
         val request = checkNotNull(pending)
+        if (request.command == PlaybackCommands.replaceLibraryView) {
+            val command = PlaybackCommands.readLibrary(request.args)
+            val extras = PlaybackCommands.operationReceiptArguments(command.operationId)
+            if (!accepted) extras.putString(PlaybackCommands.FAILURE, "SOURCE_UNAVAILABLE")
+            pending = null
+            request.result.set(SessionResult(if (accepted) SessionResult.RESULT_SUCCESS else SessionError.ERROR_BAD_VALUE, extras))
+            return
+        }
         val command = PlaybackCommands.readLocal(request.args)
         val entry = runBlocking { command.source.read(0L, 1).entries.single() }
         val extras = PlaybackCommands.operationReceiptArguments(command.request.operationId)
@@ -604,7 +700,7 @@ class WatchPickedAudioFlowTest {
     }
 
     private data class Audio(val uri: Uri, val name: String, val provider: FixtureAudioProvider)
-    private data class PendingReply(val args: Bundle, val result: SettableFuture<SessionResult>)
+    private data class PendingReply(val command: SessionCommand, val args: Bundle, val result: SettableFuture<SessionResult>)
 
     private class ReplyPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
         private var item: MediaItem? = null

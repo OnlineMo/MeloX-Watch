@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="local_radio_title">本地电台</string>
+    <string name="local_radio_scope">随机播放真实本地音乐池，无需账号或网络。</string>
+    <string name="local_radio_all">全部本地音乐</string>
+    <string name="local_radio_all_detail">音乐库当前可读且未隐藏的全部音乐</string>
+    <string name="local_radio_recent">最近新增</string>
+    <string name="local_radio_recent_detail">近 30 天首次加入且当前可读的音乐</string>
+    <string name="local_radio_confirm">播放%1$s · 共 %2$d 首？</string>
+    <string name="local_radio_replace_scope">用此音乐池替换完整队列，从随机一首开始，按完整随机顺序列表循环。之后的曲库变化不会改动此队列。</string>
+    <string name="local_radio_confirm_play">替换队列并播放</string>
+    <string name="local_radio_preparing">正在准备音乐池内的全部音乐…</string>
+    <string name="local_radio_submitting">正在准备完整随机队列。“取消并暂停”会停止播放；若队列已提交，则保留完整新队列并暂停。</string>
+    <string name="local_radio_cancel_pause">取消并暂停</string>
+    <string name="local_radio_cancelled">准备已取消，实际队列与播放状态请查看播放页。</string>
+    <string name="local_radio_empty">%1$s暂无当前可读音乐。可在音乐库扫描或重新授权来源。</string>
+    <string name="local_radio_cleanup_failed">清理未完成，请重试后再开始其他音乐池。</string>
+    <string name="local_radio_retry_cleanup">重试清理</string>
+    <string name="local_radio_cleaning">正在清理…</string>
+    <string name="local_radio_busy">播放或存储仍在忙，请结清后重试。</string>
+    <string name="local_radio_changed">队列或冻结来源已变化，请重新选择音乐池。</string>
+    <string name="local_radio_storage_full">存储空间不足，原队列仍保留。</string>
+    <string name="local_radio_recovery">存储需要恢复，暂不能建立队列。</string>
+    <string name="local_radio_permission">本地文件授权已失效，请重新授权来源。</string>
+    <string name="local_radio_missing">所选本地文件已缺失，请刷新音乐库。</string>
+    <string name="local_radio_unsupported">当前后端无法播放所选本地文件。</string>
+    <string name="local_radio_failed">本地音乐池未能播放，实际队列和输出状态请查看播放页。</string>
+</resources>

@@ -891,23 +891,26 @@ class ProbePlaybackService : MediaSessionService() {
                     // Runtime failures travel through sendError and the observed backend extras.
                     SessionResult(SessionResult.RESULT_SUCCESS)
                 }
-                PlaybackCommands.replaceLibraryView.customAction -> commandFuture {
-                    val command = PlaybackCommands.readLibrary(args)
-                    val application = application as MeloXApplication
-                    val producer = LibraryQueueProducer(application.library, command)
-                    var primary: Exception? = null
-                    try {
-                        producer.commit(checkNotNull(coordinator))
-                        SessionResult(SessionResult.RESULT_SUCCESS)
-                    } catch (error: Exception) {
-                        primary = error
-                        throw error
-                    } finally {
-                        try { withContext(NonCancellable) { producer.close() } }
-                        catch (cleanup: Exception) {
-                            val original = primary
-                            if (original != null) original.addSuppressed(cleanup)
-                            else mediaSession?.sendError(SessionError(SessionError.ERROR_INVALID_STATE, "LIBRARY_VIEW_CLEANUP_FAILED"))
+                PlaybackCommands.replaceLibraryView.customAction -> {
+                    val command = try { PlaybackCommands.readLibrary(args) }
+                    catch (_: RuntimeException) { return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE)) }
+                    commandFuture(operationId = command.operationId) {
+                        val application = application as MeloXApplication
+                        val producer = LibraryQueueProducer(application.library, command)
+                        var primary: Exception? = null
+                        try {
+                            producer.commit(checkNotNull(coordinator))
+                            SessionResult(SessionResult.RESULT_SUCCESS)
+                        } catch (error: Exception) {
+                            primary = error
+                            throw error
+                        } finally {
+                            try { withContext(NonCancellable) { producer.close() } }
+                            catch (cleanup: Exception) {
+                                val original = primary
+                                if (original != null) original.addSuppressed(cleanup)
+                                else mediaSession?.sendError(SessionError(SessionError.ERROR_INVALID_STATE, "LIBRARY_VIEW_CLEANUP_FAILED"))
+                            }
                         }
                     }
                 }

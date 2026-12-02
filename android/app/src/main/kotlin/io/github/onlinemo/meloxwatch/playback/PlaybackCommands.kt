@@ -490,7 +490,10 @@ data class LibraryQueueCommand(
         require((selected == null) == (selectedOriginalOrder == null))
         require(selected == null || selected.providerId == TrackKey.LOCAL_PROVIDER)
         require(selectedOriginalOrder == null || selectedOriginalOrder in 0L until viewCount)
+        if (action == LibraryQueueAction.REPLACE_SHUFFLE_POOL) {
+            require(selected == null && mode.shuffle && mode.repeat == QueueRepeatMode.LIST && mode.cycleLimit == null)
+        }
     }
 }
 
-enum class LibraryQueueAction { REPLACE_COMPLETE_LIST, INSERT_NEXT, INSERT_AND_PLAY }
+enum class LibraryQueueAction { REPLACE_COMPLETE_LIST, INSERT_NEXT, INSERT_AND_PLAY, REPLACE_SHUFFLE_POOL }

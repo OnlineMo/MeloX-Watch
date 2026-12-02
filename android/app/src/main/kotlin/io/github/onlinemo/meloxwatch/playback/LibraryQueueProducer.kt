@@ -13,6 +13,7 @@ import io.github.onlinemo.meloxwatch.model.FrozenQueueView
 import io.github.onlinemo.meloxwatch.model.QueueEntry
 import io.github.onlinemo.meloxwatch.model.QueueMutation
 import io.github.onlinemo.meloxwatch.model.QueueMutationRequest
+import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.UUID
@@ -27,7 +28,7 @@ internal class LibraryQueueProducer(
     private val library: LocalLibraryRepository,
     private val command: LibraryQueueCommand,
 ) {
-    private val singleInsertion = command.action != LibraryQueueAction.REPLACE_COMPLETE_LIST && command.selected != null
+    private val singleInsertion = !command.action.replacesCompleteLibrary() && command.selected != null
     private val frozen = FrozenQueueView(
         queueViewId(command),
         command.viewRevision,
@@ -61,7 +62,7 @@ internal class LibraryQueueProducer(
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     suspend fun commit(coordinator: QueuePlaybackCoordinator): QueueCommit =
-        if (command.action == LibraryQueueAction.REPLACE_COMPLETE_LIST) {
+        if (command.action.replacesCompleteLibrary()) {
             coordinator.replace(
                 QueueReplacementRequest(
                     operationId = command.operationId,
@@ -69,7 +70,7 @@ internal class LibraryQueueProducer(
                     expectedQueueRevision = command.expectedQueueRevision,
                     view = frozen,
                     mode = command.mode,
-                    startOriginalOrder = command.selectedOriginalOrder ?: 0L,
+                    startOriginalOrder = libraryReplacementStart(command),
                 ),
                 source,
                 explicitPlay = true,
@@ -131,7 +132,22 @@ internal class LibraryQueueProducer(
         field(input.mode.cycleLimit?.toString())
         field(input.action.name)
         val hex = digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
-        val prefix = if (input.action == LibraryQueueAction.REPLACE_COMPLETE_LIST) "library-replace:" else "library-insert:"
+        val prefix = if (input.action.replacesCompleteLibrary()) "library-replace:" else "library-insert:"
         return "$prefix$hex"
     }
+}
+
+private fun LibraryQueueAction.replacesCompleteLibrary(): Boolean =
+    this == LibraryQueueAction.REPLACE_COMPLETE_LIST || this == LibraryQueueAction.REPLACE_SHUFFLE_POOL
+
+/** 新意图从完整冻结池选择起点；重试复用原起点，旧列表/插入命令的起点契约不变。 */
+internal fun libraryReplacementStart(command: LibraryQueueCommand): Long {
+    if (command.action != LibraryQueueAction.REPLACE_SHUFFLE_POOL) return command.selectedOriginalOrder ?: 0L
+    val digest = MessageDigest.getInstance("SHA-256")
+    listOf(command.operationId, command.viewId, command.viewRevision.toString(), command.viewCount.toString()).forEach { field ->
+        val bytes = field.toByteArray(Charsets.UTF_8)
+        digest.update(ByteBuffer.allocate(Int.SIZE_BYTES).putInt(bytes.size).array())
+        digest.update(bytes)
+    }
+    return BigInteger(1, digest.digest()).mod(BigInteger.valueOf(command.viewCount)).toLong()
 }

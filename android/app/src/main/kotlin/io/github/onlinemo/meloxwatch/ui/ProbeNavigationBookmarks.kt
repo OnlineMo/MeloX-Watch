@@ -79,7 +79,7 @@ internal data class ProbeNavigationBookmarks(
         ProbePage.DSP -> dspReturn
         ProbePage.METING -> metingReturn
         ProbePage.PLAYBACK_DETAILS -> detailsReturn
-        ProbePage.LISTEN_NOW, ProbePage.SEARCH -> ProbePage.HOME
+        ProbePage.LISTEN_NOW, ProbePage.SEARCH, ProbePage.RADIO -> ProbePage.HOME
         ProbePage.ONLINE -> onlineReturn
         ProbePage.LIBRARY -> libraryReturn
         ProbePage.PLAYLISTS -> playlistsReturn

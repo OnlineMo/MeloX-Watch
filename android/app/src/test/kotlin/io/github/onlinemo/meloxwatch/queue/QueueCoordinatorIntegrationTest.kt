@@ -60,6 +60,7 @@ import io.github.onlinemo.meloxwatch.model.UserPreferencesDraft
 import io.github.onlinemo.meloxwatch.playback.LibraryQueueAction
 import io.github.onlinemo.meloxwatch.playback.LibraryQueueCommand
 import io.github.onlinemo.meloxwatch.playback.LibraryQueueProducer
+import io.github.onlinemo.meloxwatch.playback.libraryReplacementStart
 import io.github.onlinemo.meloxwatch.playback.PlaybackBackendOperations
 import io.github.onlinemo.meloxwatch.playback.QueuePlaybackCoordinator
 import io.github.onlinemo.meloxwatch.playback.QueuePlaybackException
@@ -164,6 +165,76 @@ class QueueCoordinatorIntegrationTest {
             }
         }
         for (player in backends) assertEquals("No released Player API may be read", 0, player.lateCalls)
+    }
+
+    @Test
+    fun radioPoolPublishesEveryPageWithItsRandomStartAndReplaysWithoutReopeningTheView() = onMain {
+        seed()
+        val library = libraryWithTracks(205)
+        val visible = library.openView()
+        val before = store.snapshot()!!
+        val command = LibraryQueueCommand(visible.viewId, "radio-full-pool", before.generationId, before.queueRevision,
+            null, visible.revision, visible.totalCount, null, before.currentEntryId,
+            QueueMode(true, QueueRepeatMode.LIST), LibraryQueueAction.REPLACE_SHUFFLE_POOL)
+        val first = commitLibraryQueue(library, command)
+        assertEquals(205L, first.snapshot.entryCount)
+        assertEquals(libraryReplacementStart(command), first.snapshot.currentOriginalOrder)
+        assertEquals(QueueMode(true, QueueRepeatMode.LIST), first.snapshot.mode)
+        val complete = ArrayList<QueueEntry>()
+        var start = 0L
+        while (start < first.snapshot.entryCount) {
+            val page = store.page(first.snapshot.generationId, start)
+            assertTrue(page.size in 1..100)
+            complete.addAll(page)
+            start += page.size
+        }
+        assertEquals((0L until 205L).toSet(), complete.map { it.originalOrder }.toSet())
+        assertEquals((0L until 205L).toList(), complete.map { it.playbackOrder })
+        assertEquals(205, complete.map { it.queueEntryId }.toSet().size)
+        assertTrue(reads.size <= 3)
+        library.closeView(visible.viewId)
+        val counts = library.counts()
+        val prepared = operations.prepares
+        val replay = commitLibraryQueue(library, command)
+        assertTrue(replay.wasReplay)
+        assertEquals(first.appliedGenerationId, replay.appliedGenerationId)
+        assertEquals(counts, library.counts())
+        assertEquals(prepared, operations.prepares)
+        assertEquals(complete, store.page(first.snapshot.generationId, 0L) +
+            store.page(first.snapshot.generationId, 100L) + store.page(first.snapshot.generationId, 200L))
+    }
+
+    @Test
+    fun cancellingRadioDuringPreflightPreservesTheOriginalQueueOrderModeAndBackend() = onMain {
+        seed()
+        coordinator.mutate(edit("prior-shuffle", store.snapshot()!!, QueueMutation.SetMode(QueueMode(true, QueueRepeatMode.SINGLE, 2))))
+        coordinator.sessionPlayer.play()
+        val before = store.snapshot()!!
+        val original = store.page(before.generationId, 0L)
+        val library = libraryWithTracks()
+        val visible = library.openView()
+        val command = LibraryQueueCommand(visible.viewId, "radio-cancel-preflight", before.generationId, before.queueRevision,
+            null, visible.revision, visible.totalCount, null, before.currentEntryId,
+            QueueMode(true, QueueRepeatMode.LIST), LibraryQueueAction.REPLACE_SHUFFLE_POOL)
+        val entered = CompletableDeferred<Unit>()
+        val gate = testGate()
+        resolveHook = { entry -> entered.complete(Unit); gate.await(); entry }
+        val pending = asyncCommand { commitLibraryQueue(library, command) }
+        entered.await()
+        coordinator.sessionPlayer.pause()
+        pending.join()
+        assertTrue(pending.isCancelled)
+        val after = store.snapshot()!!
+        assertEquals(before.generationId, after.generationId)
+        assertEquals(before.queueRevision, after.queueRevision)
+        assertEquals(before.currentEntryId, after.currentEntryId)
+        assertEquals(before.entryCount, after.entryCount)
+        assertEquals(original, store.page(before.generationId, 0L))
+        assertEquals(before.mode, after.mode)
+        assertEquals(before.currentEntryId, backend.currentMediaItem?.mediaId)
+        assertFalse(backend.playWhenReady)
+        library.closeView(visible.viewId)
+        assertTrue(database.libraryDao().views().isEmpty())
     }
 
     @Test
@@ -1596,7 +1667,7 @@ class QueueCoordinatorIntegrationTest {
         coordinator.flush()
     }
 
-    private suspend fun libraryWithTracks(): CountingLibrary {
+    private suspend fun libraryWithTracks(count: Int = 4): CountingLibrary {
         val library = RoomLocalLibraryRepository(database, { 1000L }, { 1_790_000_000_000L })
         library.initialize()
         val source = library.registerSource(LocalSourceSpec("producer", LocalSourceKind.TREE,
@@ -1606,10 +1677,11 @@ class QueueCoordinatorIntegrationTest {
         val token = library.beginScan(source.spec.sourceId, source.authEpoch, library.rules().revision, ScanMode.FULL)
         val root = ObservedCandidate(source.spec.sourceId, "root", source.spec.uri, null, "Root",
             "vnd.android.document/directory", LocalNodeKind.DIRECTORY)
-        val audio = List(4) { ordinal -> ObservedCandidate(source.spec.sourceId, "audio-$ordinal",
+        val audio = List(count) { ordinal -> ObservedCandidate(source.spec.sourceId, "audio-$ordinal",
             "content://producer-fixture/document/audio-$ordinal", "root", "Visible $ordinal.mp3", "audio/mpeg",
             LocalNodeKind.AUDIO, sizeBytes = 128L, providerContentToken = "native:audio-$ordinal:1") }
-        library.commitSeen(token, listOf(root) + audio)
+        library.commitSeen(token, listOf(root))
+        audio.chunked(100).forEach { library.commitSeen(token, it) }
         while (true) {
             val directory = library.nextDirectory(token) ?: break
             library.completeDirectory(token, directory.objectId, true)
