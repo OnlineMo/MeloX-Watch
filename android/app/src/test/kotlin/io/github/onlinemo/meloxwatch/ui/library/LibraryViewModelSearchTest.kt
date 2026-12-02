@@ -76,6 +76,7 @@ class LibraryViewModelSearchTest {
     private lateinit var database: MeloXDatabase
     private lateinit var library: RoomLocalLibraryRepository
     private lateinit var controlled: ControlledLibrary
+    private var fixtureEpochMs = 1_790_000_000_000L
     private val models = mutableListOf<LibraryViewModel>()
     private val stores = mutableListOf<ViewModelStore>()
 
@@ -85,7 +86,7 @@ class LibraryViewModelSearchTest {
         assertTrue(app.backups.startup.value is BackupStartupState.Ready)
         database = Room.databaseBuilder(app, MeloXDatabase::class.java, File(temporaryFolder.root, "search.db").absolutePath)
             .setDriver(BundledSQLiteDriver()).addMigrations(MeloXDatabase.MIGRATION_1_2).build()
-        library = RoomLocalLibraryRepository(database, { 1_000L }, { 1_790_000_000_000L })
+        library = RoomLocalLibraryRepository(database, { 1_000L }, { fixtureEpochMs })
         library.initialize()
         controlled = ControlledLibrary(library)
     }
@@ -97,6 +98,109 @@ class LibraryViewModelSearchTest {
             stores.forEach { it.clear() }
             if (::controlled.isInitialized) awaitCondition { controlled.activeCount == 0 }
         } finally { if (::database.isInitialized) database.close() }
+    }
+
+    @Test(timeout = 30_000L)
+    fun rootAndLocalHomeRetireDistinctOwnersAndReuseTheCompleteBrowseView() = runBlocking {
+        index((0..100).map { Fixture("song-$it.mp3", "Song $it") })
+        val saved = SavedStateHandle()
+        val first = model(saved)
+        first.onVisible()
+        awaitState(first) { !it.loading && it.overview != null }
+        assertEquals(LibraryLevel.ROOT, first.uiState.value.level)
+        assertNull(first.uiState.value.page)
+        assertEquals(0, controlled.activeCount)
+        val rootOwner = first.navigation.value
+
+        first.showLocalHome()
+        val home = awaitState(first) { !it.loading && it.level == LibraryLevel.LOCAL_HOME && it.page != null }
+        assertFalse(rootOwner.isCurrent)
+        val homeOwner = first.navigation.value
+        first.show(LibraryScreen.ALL)
+        assertFalse(homeOwner.isCurrent)
+        assertEquals(home.page?.view, first.uiState.value.page?.view)
+        first.nextPage()
+        val lastPage = awaitState(first) { !it.loading && it.pageStart == 100L }
+        assertTrue(first.back())
+        assertEquals(LibraryLevel.LOCAL_HOME, first.uiState.value.level)
+        assertEquals(lastPage.page?.view, first.uiState.value.page?.view)
+        assertEquals(lastPage.page?.tracks, first.uiState.value.page?.tracks)
+        assertEquals(100L, first.uiState.value.pageStart)
+        assertEquals(101L, first.uiState.value.page?.view?.totalCount)
+
+        first.onHidden()
+        awaitCondition { controlled.activeCount == 0 }
+        val restored = model(SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) }))
+        assertEquals(LibraryLevel.LOCAL_HOME, restored.uiState.value.level)
+        restored.onVisible()
+        awaitState(restored) { !it.loading && it.page != null }
+        assertTrue(restored.back())
+        awaitCondition { controlled.activeCount == 0 }
+        assertEquals(LibraryLevel.ROOT, restored.uiState.value.level)
+        assertNull(restored.uiState.value.page)
+        assertFalse(restored.uiState.value.canPlay)
+        assertFalse(restored.back())
+        assertEquals(1, controlled.maximumActiveCount)
+    }
+
+    @Test(timeout = 30_000L)
+    fun recentAndSearchReturnToTheHomeThatOpenedThemAfterRestoration() = runBlocking {
+        val old = Fixture("old.mp3", "Old")
+        fixtureEpochMs = System.currentTimeMillis() - 31L * 24 * 60 * 60 * 1_000
+        index(listOf(old))
+        fixtureEpochMs = System.currentTimeMillis()
+        index(listOf(old, Fixture("new.mp3", "New")))
+        val saved = SavedStateHandle()
+        val first = model(saved)
+        first.onVisible()
+        awaitState(first) { !it.loading && it.overview != null }
+        first.show(LibraryScreen.RECENT)
+        val recent = awaitState(first) { !it.loading && it.screen == LibraryScreen.RECENT && it.page != null }
+        assertEquals(LibraryLevel.ROOT, first.uiState.value.browseParent)
+        assertEquals(2L, recent.overview?.visibleTracks)
+        assertEquals(listOf("New"), recent.page?.tracks?.map { it.title })
+        first.openDetail(checkNotNull(recent.page).tracks.single())
+        assertEquals(LibraryScreen.DETAIL, first.uiState.value.screen)
+        assertEquals(LibraryListContext.RECENT, first.uiState.value.context)
+        first.onHidden()
+        awaitCondition { controlled.activeCount == 0 }
+
+        val restored = model(SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) }))
+        assertEquals(LibraryScreen.DETAIL, restored.uiState.value.screen)
+        assertEquals(LibraryLevel.BROWSE, restored.uiState.value.level)
+        assertEquals(LibraryLevel.ROOT, restored.uiState.value.browseParent)
+        assertEquals(LibraryListContext.RECENT, restored.uiState.value.context)
+        assertNotNull(restored.uiState.value.query.addedSinceEpochMs)
+        restored.onVisible()
+        val detail = awaitState(restored) { !it.loading && it.page != null && it.detail != null }
+        assertEquals("New", detail.detail?.title)
+        assertEquals(listOf("New"), detail.page?.tracks?.map { it.title })
+        assertEquals(detail.query, detail.page?.view?.query)
+        assertTrue(restored.back())
+        assertEquals(LibraryScreen.RECENT, restored.uiState.value.screen)
+        assertEquals(detail.query, restored.uiState.value.query)
+        assertEquals(detail.page?.view, restored.uiState.value.page?.view)
+        assertEquals(listOf("New"), restored.uiState.value.page?.tracks?.map { it.title })
+        assertTrue(restored.back())
+        assertEquals(LibraryLevel.ROOT, restored.uiState.value.level)
+        restored.show(LibraryScreen.SEARCH)
+        restored.updateSearch("root draft")
+        assertTrue(restored.back())
+        assertEquals(LibraryLevel.ROOT, restored.uiState.value.level)
+        assertEquals("", restored.uiState.value.searchDraft)
+
+        restored.showLocalHome()
+        awaitState(restored) { !it.loading && it.page != null }
+        restored.show(LibraryScreen.RECENT)
+        awaitState(restored) { !it.loading && it.screen == LibraryScreen.RECENT && it.page != null }
+        assertTrue(restored.back())
+        awaitState(restored) { !it.loading && it.level == LibraryLevel.LOCAL_HOME && it.page != null }
+        restored.show(LibraryScreen.SEARCH)
+        restored.updateSearch("local draft")
+        assertTrue(restored.back())
+        awaitState(restored) { !it.loading && it.level == LibraryLevel.LOCAL_HOME && it.page != null }
+        assertEquals("", restored.uiState.value.searchDraft)
+        assertEquals(1, controlled.maximumActiveCount)
     }
 
     @Test(timeout = 30_000L)
@@ -286,6 +390,7 @@ class LibraryViewModelSearchTest {
     }
 
     private suspend fun visibleModel(saved: SavedStateHandle = SavedStateHandle()): LibraryViewModel = model(saved).also {
+        if (it.uiState.value.level == LibraryLevel.ROOT) it.showLocalHome()
         it.onVisible()
         awaitState(it) { state -> !state.loading && state.page != null }
     }

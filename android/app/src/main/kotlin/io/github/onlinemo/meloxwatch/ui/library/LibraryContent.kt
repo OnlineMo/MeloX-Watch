@@ -1,6 +1,7 @@
 package io.github.onlinemo.meloxwatch.ui.library
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -73,6 +77,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
+import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsControls
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileSelectionTrackChoice
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileTrackActions
@@ -107,8 +112,12 @@ fun LazyListScope.libraryContent(
     onSourceTransfer: () -> Unit,
     onOnline: () -> Unit,
 ) {
-    if (state.showingHub) {
-        libraryHubContent(state, model, commandPending, onPlay, onPlaylists, onOnline)
+    if (state.level == LibraryLevel.ROOT) {
+        libraryRootContent(state, model, onOnline)
+        return
+    }
+    if (state.level == LibraryLevel.LOCAL_HOME) {
+        libraryLocalHomeContent(state, model, commandPending, onPlay, onPlaylists, onSourceHelp)
         return
     }
     item(key = "library:navigation") {
@@ -217,25 +226,99 @@ fun LazyListScope.libraryContent(
     }
 }
 
-private fun LazyListScope.libraryHubContent(
+private fun LazyListScope.libraryRootContent(
+    state: LibraryUiState,
+    model: LibraryViewModel,
+    onOnline: () -> Unit,
+) {
+    item(key = "library:root:local") {
+        WatchSectionTitle(stringResource(R.string.library_hub_device))
+        LibraryLocalRootRow(state, model::showLocalHome)
+    }
+    if (state.loading || state.issue != null || state.importRecoveryIssue != null) {
+        item(key = "library:state") { LibraryStatus(state, model, showOverview = false) }
+    }
+    item(key = "library:root:online") {
+        WatchSectionTitle(stringResource(R.string.library_hub_online))
+        WatchNavigationRow(stringResource(R.string.online_title), WatchGlyph.MUSIC, onClick = onOnline)
+    }
+    item(key = "library:root:recent") {
+        WatchSectionTitle(stringResource(R.string.library_recent))
+        WatchNavigationRow(stringResource(R.string.library_recent), libraryNavigationGlyph(LibraryScreen.RECENT)) {
+            model.show(LibraryScreen.RECENT)
+        }
+    }
+}
+
+@Composable
+private fun LibraryLocalRootRow(state: LibraryUiState, onClick: () -> Unit) {
+    val colors = LocalWatchThemeColors.current
+    val iconSize = watchSpacing(24.dp)
+    val disclosureSize = watchSpacing(12.dp)
+    val gap = watchSpacing(9.dp)
+    val folder: @Composable () -> Unit = {
+        Canvas(Modifier.size(iconSize)) {
+            val path = Path().apply {
+                moveTo(size.width * 0.12f, size.height * 0.3f)
+                lineTo(size.width * 0.12f, size.height * 0.18f)
+                lineTo(size.width * 0.4f, size.height * 0.18f)
+                lineTo(size.width * 0.5f, size.height * 0.3f)
+                lineTo(size.width * 0.88f, size.height * 0.3f)
+                lineTo(size.width * 0.88f, size.height * 0.82f)
+                lineTo(size.width * 0.12f, size.height * 0.82f)
+                close()
+            }
+            drawPath(path, colors.accent, style = Stroke(2.dp.toPx()))
+        }
+    }
+    val label: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LibraryText(stringResource(R.string.library_title), primary = true)
+            state.overview?.let { overview ->
+                LibraryText(stringResource(R.string.library_hub_counts, overview.visibleTracks, overview.sourceCount))
+            }
+        }
+    }
+    WatchContentRow(onClick = onClick) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // 装饰列让出窄窗宽度，标题与真实数量不截断或缩字。
+            if (maxWidth >= iconSize + disclosureSize + gap * 2f + 48.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    folder()
+                    label(Modifier.weight(1f))
+                    Canvas(Modifier.size(disclosureSize)) {
+                        val color = colors.text.copy(alpha = 0.36f)
+                        val middle = Offset(size.width * 0.65f, size.height * 0.5f)
+                        drawLine(color, Offset(size.width * 0.35f, size.height * 0.2f), middle, strokeWidth = 2.dp.toPx())
+                        drawLine(color, middle, Offset(size.width * 0.35f, size.height * 0.8f), strokeWidth = 2.dp.toPx())
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                    folder()
+                    label(Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.libraryLocalHomeContent(
     state: LibraryUiState,
     model: LibraryViewModel,
     commandPending: Boolean,
     onPlay: (LibraryQueueCommand) -> Unit,
     onPlaylists: () -> Unit,
-    onOnline: () -> Unit,
+    onSourceHelp: () -> Unit,
 ) {
     item(key = "library:hub:summary") {
-        WatchSectionTitle(stringResource(R.string.library_hub_device))
-        WatchContentRow(onClick = { model.show(LibraryScreen.ALL) }) {
-            LibraryText(stringResource(R.string.library_title), primary = true)
-            state.overview?.let { overview ->
-                LibraryText(stringResource(R.string.library_hub_counts, overview.visibleTracks, overview.sourceCount))
-                if (overview.visibleTracks != overview.totalTracks) {
-                    LibraryText(stringResource(R.string.library_overview, overview.visibleTracks, overview.totalTracks))
-                }
+        state.overview?.let { overview ->
+            LibraryText(stringResource(R.string.library_hub_counts, overview.visibleTracks, overview.sourceCount), primary = true)
+            if (overview.visibleTracks != overview.totalTracks) {
+                LibraryText(stringResource(R.string.library_overview, overview.visibleTracks, overview.totalTracks))
             }
         }
+        WatchNavigationRow(stringResource(R.string.library_all), WatchGlyph.MUSIC) { model.show(LibraryScreen.ALL) }
     }
     item(key = "library:state") { LibraryStatus(state, model, showOverview = false) }
     state.page?.let { page -> item(key = "library:hub:play-all") {
@@ -247,26 +330,22 @@ private fun LazyListScope.libraryHubContent(
         item(key = "library:play-confirmation") { LibraryPlayConfirmation(state, model, commandPending, onPlay) }
     }
     item(key = "library:hub:browse") { WatchSectionTitle(stringResource(R.string.library_hub_browse)) }
-    val browsers = listOf(LibraryScreen.ALL, LibraryScreen.ALBUMS, LibraryScreen.ARTISTS,
-        LibraryScreen.FOLDERS, LibraryScreen.SEARCH)
+    val browsers = listOf(LibraryScreen.FOLDERS, LibraryScreen.RECENT)
     items(browsers, key = { "library:hub:$it" }) { screen ->
         WatchNavigationRow(stringResource(libraryScreenTitle(screen)), libraryNavigationGlyph(screen)) { model.show(screen) }
     }
     item(key = "library:hub:playlists") {
         WatchNavigationRow(stringResource(R.string.playlist_entry_browse), WatchGlyph.QUEUE, onClick = onPlaylists)
     }
+    items(listOf(LibraryScreen.ALBUMS, LibraryScreen.ARTISTS, LibraryScreen.SEARCH), key = { "library:hub:$it" }) { screen ->
+        WatchNavigationRow(stringResource(libraryScreenTitle(screen)), libraryNavigationGlyph(screen)) { model.show(screen) }
+    }
     item(key = "library:hub:sources") {
+        WatchSectionTitle(stringResource(R.string.library_sources))
         WatchNavigationRow(stringResource(R.string.library_sources), WatchGlyph.FOLDER) { model.show(LibraryScreen.SOURCES) }
     }
-    item(key = "library:hub:online") {
-        WatchSectionTitle(stringResource(R.string.library_hub_online))
-        WatchNavigationRow(stringResource(R.string.online_title), WatchGlyph.MUSIC, onClick = onOnline)
-    }
-    item(key = "library:hub:recent") {
-        WatchSectionTitle(stringResource(R.string.library_recent))
-        WatchNavigationRow(stringResource(R.string.library_recent), libraryNavigationGlyph(LibraryScreen.RECENT)) {
-            model.show(LibraryScreen.RECENT)
-        }
+    item(key = "library:hub:source-help") {
+        WatchNavigationRow(stringResource(R.string.help_title), WatchGlyph.INFO, onClick = onSourceHelp)
     }
 }
 
@@ -329,7 +408,8 @@ private fun LibraryPlayConfirmation(
 internal fun LibraryNavigation(state: LibraryUiState, model: LibraryViewModel) {
     val keyboard = LocalSoftwareKeyboardController.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        WatchNavigationRow(stringResource(R.string.library_hub_back), WatchGlyph.LIBRARY, onClick = model::showHub)
+        WatchNavigationRow(stringResource(if (state.browseParent == LibraryLevel.ROOT)
+            R.string.watch_settings_library else R.string.library_hub_back), WatchGlyph.LIBRARY, onClick = model::showBrowseHome)
         WatchSectionTitle(stringResource(libraryScreenTitle(state.screen)))
         if (state.screen == LibraryScreen.SEARCH) {
             OutlinedTextField(
@@ -572,6 +652,12 @@ internal fun libraryPluralQuantity(count: Long): Int = count.coerceIn(0L, Int.MA
 @Composable
 internal fun LibraryButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     WatchActionRow(label, enabled, onClick = onClick)
+}
+
+internal fun libraryPageTitle(state: LibraryUiState): Int = when (state.level) {
+    LibraryLevel.ROOT -> R.string.watch_settings_library
+    LibraryLevel.LOCAL_HOME -> R.string.library_title
+    LibraryLevel.BROWSE -> libraryScreenTitle(state.screen)
 }
 
 internal fun libraryScreenTitle(screen: LibraryScreen): Int = when (screen) {

@@ -108,12 +108,14 @@ import io.github.onlinemo.meloxwatch.data.lyrics.LyricsEncodingChoice
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
 import io.github.onlinemo.meloxwatch.data.local.LocalSourceKind
 import io.github.onlinemo.meloxwatch.ui.library.LibraryScreen
+import io.github.onlinemo.meloxwatch.ui.library.LibraryLevel
 import io.github.onlinemo.meloxwatch.ui.library.LibraryViewModel
 import io.github.onlinemo.meloxwatch.ui.library.ListeningViewModel
 import io.github.onlinemo.meloxwatch.ui.library.SourcesViewModel
 import io.github.onlinemo.meloxwatch.ui.library.rememberSourcesEntryLaunchers
 import io.github.onlinemo.meloxwatch.ui.library.TrackArtwork
 import io.github.onlinemo.meloxwatch.ui.library.libraryContent
+import io.github.onlinemo.meloxwatch.ui.library.libraryPageTitle
 import io.github.onlinemo.meloxwatch.ui.library.listeningIssueText
 import io.github.onlinemo.meloxwatch.ui.library.sourcesSettingsContent
 import io.github.onlinemo.meloxwatch.ui.storage.StorageControls
@@ -167,6 +169,8 @@ import io.github.onlinemo.meloxwatch.ui.playlists.playlistPickerContent
 import io.github.onlinemo.meloxwatch.ui.playlists.playlistReference
 import io.github.onlinemo.meloxwatch.ui.playlists.playlistsContent
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchRowEdgeContext
+import io.github.onlinemo.meloxwatch.ui.watch.WatchRowEdgeContext
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPageTitle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
@@ -732,7 +736,8 @@ private fun ProbeApp(
     val launchHelpExportPicker = rememberHelpExportPickerLauncher(aboutViewModel)
     val backupInputPicker = rememberLauncherForActivityResult(BackupInputContract(), backupViewModel::inputPicked)
     val backupDestinationPicker = rememberLauncherForActivityResult(BackupDestinationContract(), backupViewModel::destinationPicked)
-    val physicalCircle = physicalRoundClipInWindow(activity)
+    val fullWindowCircle = completeRoundClipInWindow(activity)
+    val physicalCircle = fullWindowCircle.takeIf { LocalConfiguration.current.isScreenRound }
     val presented = activityBinding.isCurrent && windowVisibility.visible
     LaunchedEffect(about.pickerRequest, state.page, presented) {
         if (presented && state.page == ProbePage.HELP) about.pickerRequest?.let(launchHelpExportPicker)
@@ -1075,6 +1080,7 @@ private fun ProbeApp(
         val entryPresentation = rememberProbeLyricsEntry(exactPage, page, lyricsEntryViewModel, viewModel)
         savedPages.SaveableStateProvider(page.name) {
             val queuePanels = rememberSaveableStateHolder()
+            val libraryPanels = rememberSaveableStateHolder()
             var visibleKeys by remember(page) { mutableStateOf<List<Any>>(emptyList()) }
             val queueRowsIdentity = queue.rowsIdentity
             val recordVisibleKeys = remember(exactPage, page, libraryViewModel, queueViewModel, queueRowsIdentity) {
@@ -1098,7 +1104,8 @@ private fun ProbeApp(
                         else "$generation:${draft.action}:${draft.operationId}"
                     lane to queue.pageStart
                 }
-                ProbePage.LIBRARY -> "${library.showingHub}:${library.screen}:${library.page?.view?.viewId}:${library.artworkRefreshPreview?.refreshId}" to library.pageStart
+                ProbePage.LIBRARY -> if (library.level != LibraryLevel.BROWSE) library.level.name to 0L
+                    else "${library.level}:${library.screen}:${library.page?.view?.viewId}:${library.artworkRefreshPreview?.refreshId}" to library.pageStart
                 ProbePage.ONLINE -> "${online.screen}:${online.snapshot?.id}" to online.pageStart
                 ProbePage.HELP -> "${about.page}:${about.guideStep}:${about.licenseId}" to 0L
                 ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP ->
@@ -1108,6 +1115,13 @@ private fun ProbeApp(
                 else -> null
             }
             val renderContent: @Composable () -> Unit = {
+            val protectsRoundRows = screenShape == ScreenShape.ROUND || LocalConfiguration.current.isScreenRound
+            val rowEdges = remember(exactPage, fullWindowCircle, protectsRoundRows) {
+                fullWindowCircle?.takeIf { protectsRoundRows }?.let { circle ->
+                    WatchRowEdgeContext(circle) { exactPage?.visibleNow == true }
+                }
+            }
+            CompositionLocalProvider(LocalWatchRowEdgeContext provides rowEdges) {
             if (page == ProbePage.BACKUP) {
                 val targetRequest = backupViewModel.pendingRelinkTargetRequest
                 if (targetRequest != null) {
@@ -1176,7 +1190,7 @@ private fun ProbeApp(
                         onVisibleKeys = recordVisibleKeys,
                         compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE) || page.isSettingsRoute(),
                         transparent = page == ProbePage.QUEUE,
-                        headerTitle = stringResource(pageTitle(page)),
+                        headerTitle = stringResource(if (page == ProbePage.LIBRARY) libraryPageTitle(library) else pageTitle(page)),
                         showHeaderTitle = page != ProbePage.QUEUE,
                         headerLeftLabel = stringResource(if (page == ProbePage.QUEUE) R.string.watch_open_menu else R.string.probe_back),
                         headerLeftGlyph = if (page == ProbePage.QUEUE) WatchGlyph.QUEUE else WatchGlyph.BACK,
@@ -1523,7 +1537,11 @@ private fun ProbeApp(
                     val draft = queue.editor
                     val lane = if (draft == null || draft.action == QueueEditAction.CHOOSE_ENTRY) "rows" else "editor"
                     queuePanels.SaveableStateProvider(lane, listContent)
+                } else if (page == ProbePage.LIBRARY) {
+                    // 固定三层各留一份滚动状态；搜索、视图换代仍按原分页围栏重置浏览层。
+                    libraryPanels.SaveableStateProvider(library.level.name, listContent)
                 } else listContent()
+            }
             }
             }
             if (page in setOf(ProbePage.LYRICS, ProbePage.LYRICS_FONTS, ProbePage.APPEARANCE)) renderContent()
@@ -2635,11 +2653,10 @@ private fun pageTitle(page: ProbePage): Int = when (page) {
 
 /** Window metrics keep the physical circle fixed while IME/insets reduce the scrolling viewport. */
 @Composable
-private fun physicalRoundClipInWindow(activity: MainActivity): BackgroundRoundClip? {
+private fun completeRoundClipInWindow(activity: MainActivity): BackgroundRoundClip? {
     val configuration = LocalConfiguration.current
     val composedWindow = LocalWindowInfo.current.containerSize
     return remember(activity, configuration, composedWindow) {
-        if (!configuration.isScreenRound) return@remember null
         try {
             val dimensions = if (Build.VERSION.SDK_INT >= 30) {
                 val bounds = activity.windowManager.currentWindowMetrics.bounds

@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -47,7 +48,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -60,6 +71,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.onlinemo.meloxwatch.data.themes.themeContrast
@@ -77,6 +89,112 @@ object WatchPalette {
     val Accent = Color(0xffff3b4e)
     val Focus = Color(0xff8a8a8a)
     val Outline = Color.White.copy(alpha = 0.14f)
+}
+
+@Composable
+private fun Modifier.watchRowSurface(color: Color, cornerRadius: Dp, outline: Color? = null): Modifier {
+    val context = LocalWatchRowEdgeContext.current
+    if (context == null || LocalDensity.current.fontScale > 1f) {
+        return background(color).then(if (outline == null) Modifier
+            else Modifier.border(1.dp, outline, RoundedCornerShape(cornerRadius)))
+    }
+    return then(WatchRowSurfaceElement(
+        context = context,
+        color = color,
+        backdrop = LocalWatchThemeColors.current.background,
+        cornerRadius = cornerRadius,
+        outline = outline,
+        verticalSample = watchSpacing(15.dp),
+        horizontalInset = watchSpacing(8.dp),
+    ))
+}
+
+private data class WatchRowSurfaceElement(
+    val context: WatchRowEdgeContext,
+    val color: Color,
+    val backdrop: Color,
+    val cornerRadius: Dp,
+    val outline: Color?,
+    val verticalSample: Dp,
+    val horizontalInset: Dp,
+) : ModifierNodeElement<WatchRowSurfaceNode>() {
+    override fun create() = WatchRowSurfaceNode(this)
+
+    override fun update(node: WatchRowSurfaceNode) {
+        node.surface = this
+        if (context.isPresentedNow()) node.invalidateDraw()
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "watchRowSurface"
+        properties["color"] = color
+        properties["cornerRadius"] = cornerRadius
+    }
+}
+
+/** 行的实测位置直接驱动材质绘制，不增加滚动订阅或整行变换。 */
+private class WatchRowSurfaceNode(var surface: WatchRowSurfaceElement) : Modifier.Node(),
+    DrawModifierNode, GlobalPositionAwareModifierNode {
+    override val shouldAutoInvalidate = false
+    private var rowPosition = Offset.Zero
+    private var rowSize = IntSize.Zero
+    private var hasPosition = false
+    private var rowVisible = false
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        if (!surface.context.isPresentedNow() || !coordinates.isAttached) return
+        val position = coordinates.positionInWindow()
+        val measuredSize = coordinates.size
+        val visibleBounds = coordinates.boundsInWindow()
+        val visible = visibleBounds.width > 0f && visibleBounds.height > 0f
+        if (!hasPosition || rowPosition != position || rowSize != measuredSize || rowVisible != visible) {
+            rowPosition = position
+            rowSize = measuredSize
+            hasPosition = true
+            rowVisible = visible
+            invalidateDraw()
+        }
+    }
+
+    override fun onReset() {
+        rowSize = IntSize.Zero
+        hasPosition = false
+        rowVisible = false
+    }
+
+    override fun onDetach() {
+        rowSize = IntSize.Zero
+        hasPosition = false
+        rowVisible = false
+    }
+
+    override fun ContentDrawScope.draw() {
+        if (!surface.context.isPresentedNow()) {
+            drawContent()
+            return
+        }
+        val bounds = if (hasPosition && rowVisible) {
+            watchRowSurfaceBounds(
+                circle = surface.context.circleInWindow,
+                rowInWindow = Rect(rowPosition, size),
+                verticalSamplePx = surface.verticalSample.toPx(),
+                horizontalInsetPx = surface.horizontalInset.toPx(),
+            )
+        } else Rect(Offset.Zero, size)
+        // 不透明主题底色保证收窄材质之外、仍保持原尺寸的字形可读。
+        if (bounds.width < size.width) drawRect(surface.backdrop)
+        val corner = minOf(surface.cornerRadius.toPx(), bounds.width / 2f, size.height / 2f)
+        drawRoundRect(surface.color, bounds.topLeft, bounds.size, CornerRadius(corner))
+        surface.outline?.let { color ->
+            val stroke = 1.dp.toPx()
+            if (bounds.width > stroke && size.height > stroke) {
+                drawRoundRect(color, bounds.topLeft + Offset(stroke / 2f, stroke / 2f),
+                    Size(bounds.width - stroke, size.height - stroke),
+                    CornerRadius((corner - stroke / 2f).coerceAtLeast(0f)), style = Stroke(stroke))
+            }
+        }
+        drawContent()
+    }
 }
 
 @Composable
@@ -198,11 +316,12 @@ fun WatchNavigationRow(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(watchSpacing(19.dp))
+    val cornerRadius = watchSpacing(19.dp)
+    val shape = RoundedCornerShape(cornerRadius)
     val selection = if (selected == null) Modifier else Modifier.semantics { this.selected = selected }
     BoxWithConstraints(
         Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
-            .background(if (pressed) colors.pressed else colors.surface)
+            .watchRowSurface(if (pressed) colors.pressed else colors.surface, cornerRadius)
             .then(if (focused || selected == true) Modifier.border(2.dp,
                 if (focused) colors.focus else colors.accent, shape) else Modifier)
             .then(selection)
@@ -250,7 +369,8 @@ fun WatchSectionTitle(title: String) {
         style = TextStyle(color = LocalWatchThemeColors.current.secondary,
             fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight,
             fontSynthesis = FontSynthesis.None, fontSize = 14.sp, lineHeight = 18.sp,
-            textAlign = if (LocalConfiguration.current.isScreenRound) TextAlign.Center else TextAlign.Start))
+            textAlign = if (LocalConfiguration.current.isScreenRound || LocalWatchRowEdgeContext.current != null)
+                TextAlign.Center else TextAlign.Start))
 }
 
 @Composable
@@ -279,11 +399,12 @@ fun WatchContentRow(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(watchSpacing(19.dp))
+    val cornerRadius = watchSpacing(19.dp)
+    val shape = RoundedCornerShape(cornerRadius)
     val selection = if (selected == null) Modifier else Modifier.semantics { this.selected = selected }
     BoxWithConstraints(
         modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
-            .background(if (pressed) colors.pressed else if (primary) colors.raised else colors.surface)
+            .watchRowSurface(if (pressed) colors.pressed else if (primary) colors.raised else colors.surface, cornerRadius)
             .then(if (focused || selected == true) Modifier.border(2.dp,
                 if (focused) colors.focus else colors.accent, shape) else Modifier).then(selection)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
@@ -311,11 +432,13 @@ private fun WatchToggleRow(label: String, checked: Boolean, enabled: Boolean, ro
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(watchSpacing(14.dp))
+    val cornerRadius = watchSpacing(14.dp)
+    val shape = RoundedCornerShape(cornerRadius)
     BoxWithConstraints(
         Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
-            .background(if (pressed) colors.pressed else colors.surface)
-            .border(if (focused) 2.dp else 1.dp, if (focused) colors.focus else colors.outline, shape)
+            .watchRowSurface(if (pressed) colors.pressed else colors.surface, cornerRadius,
+                outline = if (focused) null else colors.outline)
+            .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier)
             .toggleable(value = checked, interactionSource = interaction, indication = null,
                 enabled = enabled, role = role, onValueChange = onChange),
         contentAlignment = Alignment.CenterStart,
@@ -369,11 +492,13 @@ fun WatchChoiceRow(label: String, selected: Boolean, enabled: Boolean = true, on
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(watchSpacing(14.dp))
+    val cornerRadius = watchSpacing(14.dp)
+    val shape = RoundedCornerShape(cornerRadius)
     BoxWithConstraints(
         Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
-            .background(if (pressed) colors.pressed else colors.surface)
-            .border(if (focused) 2.dp else 1.dp, if (focused) colors.focus else colors.outline, shape)
+            .watchRowSurface(if (pressed) colors.pressed else colors.surface, cornerRadius,
+                outline = if (focused) null else colors.outline)
+            .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier)
             .selectable(selected = selected, interactionSource = interaction, indication = null,
                 enabled = enabled, role = Role.RadioButton, onClick = onSelect),
         contentAlignment = Alignment.CenterStart,
