@@ -41,17 +41,19 @@ data class PlaybackPageInputContext(
     val settingsRevision: Long,
     val listHasPriority: Boolean = false,
     val rotaryFocused: Boolean = true,
+    val navigationOwnerId: String? = null,
 ) {
     init {
         require(serviceOwnerId == null || serviceOwnerId.isNotBlank())
         require(focusToken == null || focusToken.isNotBlank())
+        require(navigationOwnerId == null || navigationOwnerId.isNotBlank())
         require(positionMs >= 0L && (durationMs == null || durationMs >= 0L))
         require(controlsStateKey.isNotBlank() && settingsRevision >= 0L)
     }
 }
 
 /**
- * A single input slot covers both permanent progress helpers and either rotary target. Cancellation
+ * A single input slot covers both permanent progress helpers and every rotary target. Cancellation
  * keeps that slot occupied until the original callback finishes; changing pages cannot create
  * a replacement helper and admit overlapping work. The service remains the final authority.
  */
@@ -64,6 +66,7 @@ class PlaybackPageInput(
     private val dispatchSeek: suspend (QueueSeekRequest) -> Boolean,
     private val applyVolumeStep: suspend (RotaryStep) -> Boolean,
     private val onRotaryApplied: (RotaryAppliedStep, RotaryInputContext) -> Unit,
+    private val applyTrackStep: suspend (RotaryStep, PlaybackPageInputContext) -> Boolean = { _, _ -> false },
 ) {
     private var inputEpoch = UUID.randomUUID().toString()
     private var closed = false
@@ -146,7 +149,7 @@ class PlaybackPageInput(
 
     private fun isRotarySnapshotCurrent(snapshot: PlaybackPageInputContext, captured: RotaryInputContext): Boolean {
         val live = currentContext()
-        // A context callback can change settings or focus synchronously. Both targets must
+        // A context callback can change settings or focus synchronously. All targets must
         // validate the same saved mapping immediately before entering the output operation.
         return !closed && scope.isActive && !busy && live.controls == snapshot.controls &&
             live.controlsStateKey == snapshot.controlsStateKey && rotaryContext(live) == captured
@@ -191,7 +194,9 @@ class PlaybackPageInput(
 
     private fun startRotary(step: RotaryStep, context: PlaybackPageInputContext, capturedRotary: RotaryInputContext) {
         if (busy || step.target == RotaryTarget.SEEK && (context.serviceOwnerId == null || context.durationMs == null)) return
-        val owner = RotaryOwner(context.serviceOwnerId, context.controlsStateKey, context.controls, capturedRotary, step.target)
+        if (step.target == RotaryTarget.TRACK && context.navigationOwnerId == null) return
+        val serviceOwner = if (step.target == RotaryTarget.TRACK) context.navigationOwnerId else context.serviceOwnerId
+        val owner = RotaryOwner(serviceOwner, context.controlsStateKey, context.controls, capturedRotary, step.target)
         rotaryOwner = owner
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -213,6 +218,11 @@ class PlaybackPageInput(
                         // must be observed before even entering a dispatcher that may issue IPC.
                         currentCoroutineContext().ensureActive()
                         dispatchSeek(request)
+                    }
+                    RotaryTarget.TRACK -> {
+                        if (!matches(owner, currentContext(), rotaryContext())) return@launch
+                        currentCoroutineContext().ensureActive()
+                        applyTrackStep(step, context)
                     }
                 }
                 currentCoroutineContext().ensureActive()
@@ -244,7 +254,8 @@ class PlaybackPageInput(
     private fun matches(owner: RotaryOwner, context: PlaybackPageInputContext, rotary: RotaryInputContext): Boolean =
         !closed && scope.isActive && context.foreground && context.mainVisible && context.rotaryFocused &&
             !context.listHasPriority && !context.commandPending &&
-            context.serviceOwnerId == owner.serviceOwnerId && context.controlsStateKey == owner.controlsStateKey &&
+            (if (owner.target == RotaryTarget.TRACK) context.navigationOwnerId else context.serviceOwnerId) == owner.serviceOwnerId &&
+            context.controlsStateKey == owner.controlsStateKey &&
             context.controls == owner.controls && rotary.focusToken == owner.context.focusToken &&
             rotary.settingsRevision == owner.context.settingsRevision
 

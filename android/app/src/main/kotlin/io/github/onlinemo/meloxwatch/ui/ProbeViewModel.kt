@@ -62,6 +62,10 @@ import io.github.onlinemo.meloxwatch.playback.PlaylistQueueCommand
 import io.github.onlinemo.meloxwatch.playback.ProbePlaybackService
 import io.github.onlinemo.meloxwatch.playback.QueuePlaybackIssue
 import io.github.onlinemo.meloxwatch.playback.QueueSeekSessionState
+import io.github.onlinemo.meloxwatch.model.RotaryAction
+import io.github.onlinemo.meloxwatch.playback.QueueNavigationSessionState
+import io.github.onlinemo.meloxwatch.ui.playback.QueueNavigationClientContext
+import io.github.onlinemo.meloxwatch.ui.playback.ServiceQueueNavigationClient
 import io.github.onlinemo.meloxwatch.playback.input.RotaryAppliedStep
 import io.github.onlinemo.meloxwatch.playback.input.RotaryHapticGate
 import io.github.onlinemo.meloxwatch.playback.input.RotaryHapticState
@@ -291,8 +295,14 @@ class ProbeViewModel(
     private val volumeHost = ServiceMediaVolumeHost(::mediaVolumeContext)
     val mediaVolume = ServiceMediaVolumeClient(viewModelScope, ::mediaVolumeContext,
         volumeHost::dispatch, ::onUnsettledVolumeReply)
+    private val trackInput = ServiceQueueNavigationClient(::queueNavigationContext,
+        { expected, command, arguments ->
+            val active = controller
+            if (active?.isConnected == true && queueNavigationContext() == expected) active.sendCustomCommand(command, arguments)
+            else null
+        }, ::onUnsettledVolumeReply)
     val playbackInput = PlaybackPageInput(viewModelScope, ::playbackInputContext, ::acquireSeekBinding,
-        ::isSeekBindingCurrent, ::dispatchSeek, ::applyRotaryVolume, ::onRotaryApplied)
+        ::isSeekBindingCurrent, ::dispatchSeek, ::applyRotaryVolume, ::onRotaryApplied, trackInput::rotary)
 
     /** Lyrics sample this same controller on Main; they never create another player or clock. */
     val lyricsPlayback = object : io.github.onlinemo.meloxwatch.ui.lyrics.entry.LyricsPlaybackPort {
@@ -1179,7 +1189,23 @@ class ProbeViewModel(
             state.page == ProbePage.SEEK || state.page == ProbePage.HOME && windowPresented,
             playbackPendingForMediaVolume(state.playbackCommandPending, mediaVolume.busy, playbackInput.ownsRotaryVolume),
             state.playback.positionMs, state.playback.durationMs,
-            state.inputControls, state.controlsStateKey, state.settingsRevision, playbackListHasPriority, rotaryInputFocused)
+            state.inputControls, state.controlsStateKey, state.settingsRevision, playbackListHasPriority, rotaryInputFocused,
+            if (state.inputControls.rotaryAction == RotaryAction.TRACK) queueNavigationContext().serviceOwnerId else null)
+    }
+
+    private fun queueNavigationContext(): QueueNavigationClientContext {
+        val state = _uiState.value
+        val active = controller
+        val navigation = active?.sessionExtras?.let(QueueNavigationSessionState::fromSessionExtras)
+        val backend = active?.sessionExtras?.let(PlaybackBackendState::fromSessionExtras)
+        val eligible = isForeground && windowFocused && playbackInputFocused && rotaryInputFocused &&
+            state.page == ProbePage.PLAYBACK && !playbackListHasPriority && active?.isConnected == true &&
+            backend?.switching != true && backend?.generation == navigation?.backendGeneration &&
+            !state.playbackCommandPending && !mediaVolume.busy
+        val inputOwner = inputFocusToken.takeIf { eligible }
+            ?.let { "$it:${state.controlsStateKey}:${state.settingsRevision}" }
+        return QueueNavigationClientContext(connectionGeneration, navigation?.sessionId, navigation?.backendGeneration,
+            inputOwner, eligible, state.inputControls)
     }
 
     private suspend fun acquireSeekBinding(): QueueSeekBinding? {

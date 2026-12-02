@@ -314,6 +314,7 @@ private fun onOffLabel(enabled: Boolean): String = stringResource(if (enabled) R
 private fun rotaryActionLabel(action: RotaryAction): String = stringResource(when (action) {
     RotaryAction.MEDIA_VOLUME -> R.string.prefs_rotary_volume
     RotaryAction.SEEK -> R.string.prefs_rotary_seek
+    RotaryAction.TRACK -> R.string.prefs_rotary_track
 })
 
 @Composable

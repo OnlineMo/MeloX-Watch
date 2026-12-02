@@ -562,7 +562,10 @@ class ProbePlaybackService : MediaSessionService() {
     private fun sessionExtras(): Bundle = Bundle(playbackOwner?.sessionExtras() ?: Bundle.EMPTY).apply {
         // An error event can precede controller connection; retain recovery availability in the snapshot.
         putBoolean(PlaybackCommands.STARTUP_RECOVERY_REQUIRED, initializationRecoveryRequired)
-        coordinator?.let { putAll(it.seekSessionState().toSessionExtras()) }
+        coordinator?.let {
+            putAll(it.seekSessionState().toSessionExtras())
+            putAll(it.navigationSessionState().toSessionExtras())
+        }
         coordinator?.state?.value?.resourceStatus?.let { putAll(it.toSessionExtras()) }
         sleepTimer?.let { putAll(SleepTimerSessionState.fromService(it.state.value).toSessionExtras()) }
     }
@@ -748,6 +751,7 @@ class ProbePlaybackService : MediaSessionService() {
                 .add(PlaybackCommands.playlistQueue)
                 .add(PlaybackCommands.selectEntry).add(PlaybackCommands.retryRestore).add(PlaybackCommands.mutateQueue)
                 .add(PlaybackCommands.beginSeek).add(PlaybackCommands.seekQueue)
+                .add(QueueNavigationCommands.read).add(QueueNavigationCommands.navigate)
                 .add(PlaybackOutputSafetyCommands.confirmAndPlay)
                 .add(SleepTimerCommands.arm).add(SleepTimerCommands.cancel)
                 .add(SleepTimerCommands.retrySave).add(SleepTimerCommands.refresh)
@@ -934,6 +938,34 @@ class ProbePlaybackService : MediaSessionService() {
                     } catch (_: Exception) {
                         Futures.immediateFuture(failureResult("OUTPUT_ERROR"))
                     }
+                }
+                QueueNavigationCommands.read.customAction -> {
+                    // A pure read may observe the completed after-image while its original Job
+                    // still settles the ACK. New writes keep commandFuture's actual-completion slot.
+                    if (destroyed || quiescing || initializing || !initializationComplete ||
+                        (application as MeloXApplication).filePlaybackHost.isReadBlocked() ||
+                        playbackOwner?.state?.value?.switching == true) {
+                        Futures.immediateFuture(failureResult(if (destroyed) "CLOSED" else "BUSY"))
+                    } else try {
+                        val expectedAfter = QueueNavigationCommands.validateReadArguments(args)
+                        val queues = checkNotNull(coordinator)
+                        val binding = if (expectedAfter == null) queues.navigationBinding()
+                            else queues.completedNavigationBinding(expectedAfter)
+                        Futures.immediateFuture(if (binding == null) failureResult("NOT_READY") else SessionResult(
+                            SessionResult.RESULT_SUCCESS, QueueNavigationCommands.bindingArguments(binding)))
+                    } catch (_: IllegalArgumentException) {
+                        Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                    } catch (error: QueuePlaybackException) {
+                        Futures.immediateFuture(failureResult(error.failure.issue.name, error.failure.queueStoreIssue?.name))
+                    } catch (_: Exception) {
+                        Futures.immediateFuture(failureResult("OUTPUT_ERROR"))
+                    }
+                }
+                QueueNavigationCommands.navigate.customAction -> commandFuture {
+                    val receipt = checkNotNull(coordinator).navigate(QueueNavigationCommands.readRequest(args))
+                    val completed = playbackResult()
+                    if (completed.resultCode == SessionResult.RESULT_SUCCESS) SessionResult(
+                        SessionResult.RESULT_SUCCESS, QueueNavigationCommands.receiptArguments(receipt)) else completed
                 }
                 PlaybackCommands.seekQueue.customAction -> commandFuture {
                     checkNotNull(coordinator).seek(PlaybackCommands.readSeek(args))

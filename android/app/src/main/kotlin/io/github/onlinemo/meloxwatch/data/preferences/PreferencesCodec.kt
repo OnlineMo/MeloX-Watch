@@ -92,7 +92,7 @@ internal object PreferencesCodec {
         val legacyHelp = legacyControls || schemaVersion == 4
         val legacyBluetooth = legacyHelp || schemaVersion == 5
         val legacyMetadata = legacyBluetooth || schemaVersion == 6
-        if (!legacyMetadata && schemaVersion != UserPreferences.CURRENT_SCHEMA_VERSION) {
+        if (!legacyMetadata && schemaVersion != 7 && schemaVersion != UserPreferences.CURRENT_SCHEMA_VERSION) {
             val isNewer = schemaVersion != null && schemaVersion > UserPreferences.CURRENT_SCHEMA_VERSION
             val reason = if (isNewer) {
                 PreferencesRecoveryReason.NEWER_SCHEMA
@@ -177,7 +177,10 @@ internal object PreferencesCodec {
             if (legacyControls) default else {
                 (raw[key.name] as? Boolean).also { if (it == null) invalidFields.add(field) } ?: default
             }
-        val rotaryAction = if (legacyControls) RotaryAction.MEDIA_VOLUME else {
+        // TRACK first belongs to native schema 8; older files retain every other valid field.
+        val prematureTrack = schemaVersion != null && schemaVersion < 8 && raw[rotaryActionKey.name] == RotaryAction.TRACK.name
+        if (prematureTrack) invalidFields.add(PreferencesField.ROTARY_TARGET)
+        val rotaryAction = if (legacyControls || prematureTrack) RotaryAction.MEDIA_VOLUME else {
             RotaryAction.entries.firstOrNull { it.name == raw[rotaryActionKey.name] }.also {
                 if (it == null) invalidFields.add(PreferencesField.ROTARY_TARGET)
             } ?: RotaryAction.MEDIA_VOLUME

@@ -4,7 +4,7 @@ import io.github.onlinemo.meloxwatch.model.QueueSeekBinding
 import io.github.onlinemo.meloxwatch.model.QueueSeekRequest
 import kotlin.math.abs
 
-enum class RotaryTarget { MEDIA_VOLUME, SEEK }
+enum class RotaryTarget { MEDIA_VOLUME, SEEK, TRACK }
 enum class RotaryDirection { NORMAL, REVERSED }
 
 data class RotaryInputSettings(
