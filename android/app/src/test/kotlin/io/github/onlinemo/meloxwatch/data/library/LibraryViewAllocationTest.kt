@@ -22,6 +22,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -68,6 +69,8 @@ class LibraryViewAllocationTest {
     @After fun close() = runBlocking {
         driver.releaseCount.countDown()
         driver.blockCount.set(false)
+        driver.releaseViewInsert.countDown()
+        driver.blockNextViewInsert.set(false)
         try {
             if (::scope.isInitialized) {
                 scope.cancel()
@@ -84,7 +87,7 @@ class LibraryViewAllocationTest {
         val other = library.openView()
         val dispatcher = returnDispatcher()
         val delivered = AtomicReference<LibraryViewToken?>(null)
-        val call = scope.async(dispatcher, CoroutineStart.UNDISPATCHED) { library.openView().also(delivered::set) }
+        val call = launchAllocation(dispatcher) { library.openView().also(delivered::set) }
         withTimeout(5_000L) { dispatcher.returnQueued.await() }
         assertEquals(2, database.libraryDao().views().size)
         assertEquals(null, delivered.get())
@@ -99,7 +102,7 @@ class LibraryViewAllocationTest {
     @Test(timeout = 30_000L) fun aQueueCopyRejectedBeforeDeliveryPreservesItsSourceUiView() = runBlocking {
         val original = library.openView()
         val dispatcher = returnDispatcher()
-        val call = scope.async(dispatcher, CoroutineStart.UNDISPATCHED) { library.openQueueView(original.viewId) }
+        val call = launchAllocation(dispatcher) { library.openQueueView(original.viewId) }
         withTimeout(5_000L) { dispatcher.returnQueued.await() }
         assertEquals(2, database.libraryDao().views().size)
         call.cancel(CancellationException("Cancel before queue view delivery"))
@@ -112,7 +115,7 @@ class LibraryViewAllocationTest {
     @Test(timeout = 30_000L) fun aFailedExactRetirementIsRetriedBeforeTheNextAllocation() = runBlocking {
         val other = library.openView()
         val dispatcher = returnDispatcher()
-        val call = scope.async(dispatcher, CoroutineStart.UNDISPATCHED) { library.openView() }
+        val call = launchAllocation(dispatcher) { library.openView() }
         withTimeout(5_000L) { dispatcher.returnQueued.await() }
         val orphan = database.libraryDao().views().single { it.viewId != other.viewId }.viewId
         driver.failNextDelete.set(true)
@@ -145,7 +148,7 @@ class LibraryViewAllocationTest {
 
     @Test(timeout = 30_000L) fun normalDeliveryRetainsAUsableViewUntilItsOwnerClosesIt() = runBlocking {
         val dispatcher = returnDispatcher()
-        val call = scope.async(dispatcher, CoroutineStart.UNDISPATCHED) { library.openView() }
+        val call = launchAllocation(dispatcher) { library.openView() }
         withTimeout(5_000L) { dispatcher.returnQueued.await() }
         drain(call, dispatcher)
         assertFalse(call.isCancelled)
@@ -154,6 +157,18 @@ class LibraryViewAllocationTest {
         library.page(view)
         library.closeView(view.viewId)
         assertTrue(database.libraryDao().views().isEmpty())
+    }
+
+    private fun launchAllocation(
+        dispatcher: PausedReturnDispatcher, action: suspend () -> LibraryViewToken,
+    ): Deferred<LibraryViewToken> {
+        // IO may finish before withContext decides to suspend. Hold its INSERT until async has returned the Deferred.
+        driver.blockNextViewInsert.set(true)
+        val call = scope.async(dispatcher, CoroutineStart.UNDISPATCHED) { action() }
+        try {
+            assertTrue(driver.viewInsertEntered.await(5L, TimeUnit.SECONDS))
+        } finally { driver.releaseViewInsert.countDown() }
+        return call
     }
 
     private suspend fun drain(job: Job, dispatcher: PausedReturnDispatcher) = withTimeout(10_000L) {
@@ -177,6 +192,9 @@ class LibraryViewAllocationTest {
         val blockCount = AtomicBoolean(false)
         val countEntered = CountDownLatch(1)
         val releaseCount = CountDownLatch(1)
+        val blockNextViewInsert = AtomicBoolean(false)
+        val viewInsertEntered = CountDownLatch(1)
+        val releaseViewInsert = CountDownLatch(1)
         val viewInserts = AtomicInteger(0)
         override fun open(fileName: String): SQLiteConnection {
             val connection = delegate.open(fileName)
@@ -186,7 +204,12 @@ class LibraryViewAllocationTest {
                     val text = sql.lowercase(Locale.ROOT).replace("`", "")
                     return object : SQLiteStatement by statement {
                         override fun step(): Boolean {
-                            if (text.startsWith("insert") && "library_views" in text) viewInserts.incrementAndGet()
+                            if (text.startsWith("insert") && "library_views" in text) {
+                                viewInserts.incrementAndGet()
+                                if (blockNextViewInsert.compareAndSet(true, false)) {
+                                    viewInsertEntered.countDown(); check(releaseViewInsert.await(5L, TimeUnit.SECONDS))
+                                }
+                            }
                             if (text.startsWith("delete from library_views") && failNextDelete.compareAndSet(true, false)) {
                                 throw SQLiteException("Injected exact-view retirement failure")
                             }
