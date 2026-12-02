@@ -154,6 +154,7 @@ class PackageStageTests(unittest.TestCase):
                 package_build.run_stage('seal', digest, self.root, self.legacy)
         commands = [call.args[0] for call in self.legacy.run_gradle.call_args_list]
         self.assertEqual(len(commands), 2)
+        self.assertTrue(all('--parallel' not in command for command in commands))
         self.assertEqual(commands[0].count('--continue'), 1)
         self.assertNotIn('--continue', commands[1])
         self.assertTrue(all(':companion:prepareRobolectricSdk' in command for command in commands))
@@ -416,6 +417,7 @@ class PackageStageTests(unittest.TestCase):
                           ('package-test-debug', [':app:testWatchAndroidDebugUnitTest', ':companion:testPhoneAndroidDebugUnitTest']),
                           ('package-assemble', [':app:assembleWatchAndroidDebug', ':companion:assemblePhoneAndroidDebug'])])
         for call in calls:
+            self.assertEqual(call.args[0].count('--parallel'), 1)
             self.assertEqual(call.kwargs['total_deadline'], state['deadline_monotonic_seconds'])
             self.assertEqual(call.kwargs['overall_limit_seconds'], 1200)
             self.assertNotIn('GH_TOKEN', call.kwargs['env'])
@@ -482,6 +484,7 @@ class PackageStageTests(unittest.TestCase):
                 export.assert_called_once()
         calls = self.legacy.run_gradle.call_args_list
         self.assertEqual([call.kwargs['phase'] for call in calls], ['package-test-debug', 'package-lint-build'])
+        self.assertTrue(all(call.args[0].count('--parallel') == 1 for call in calls))
         self.assertEqual([item for item in calls[1].args[0] if item.startswith(':')],
                          [':app:lintWatchAndroidDebug', ':app:assembleWatchAndroidDebug',
                           ':companion:lintPhoneAndroidDebug', ':companion:assemblePhoneAndroidDebug'])

@@ -254,6 +254,9 @@ def execute_stage(root, state, stage, before, legacy):
         if stage == 'test-debug':
             environment['CI_PACKAGE_DEBUG_BINDING'] = json.dumps(state['binding'], sort_keys=True, separators=(',', ':'), allow_nan=False)
         command = legacy.gradle_command(tasks)
+        # App modules own separate outputs; the existing worker cap still bounds parallel work.
+        if state['mode'] == 'debug' and state['collection'] is None:
+            command.append('--parallel')
         if stage == 'test-debug':
             # Keep independent application scopes in one invocation; its failure still gates later stages.
             command.append('--continue')
