@@ -29,7 +29,7 @@ data class WatchRowEdgeContext(
 
 val LocalWatchRowEdgeContext = staticCompositionLocalOf<WatchRowEdgeContext?> { null }
 
-/** 只收窄卡片材质并返回行内局部像素边界，布局、文字和独立触区仍保留原尺寸。 */
+/** 返回边缘预览的行内宽度与中心；绘制据此等比缩放，布局和独立触区保持原尺寸。 */
 internal fun watchRowSurfaceBounds(
     circle: BackgroundRoundClip,
     rowInWindow: Rect,
@@ -54,7 +54,7 @@ internal fun watchRowSurfaceBounds(
     val right = (circleCenter + halfWidth).coerceIn(0f, width)
     val available = right - left
     if (available >= width * 0.985f) return full
-    // 边缘预览保留材质，必要文字和控件不跟随卡片淡出。
+    // 边缘预览至少保留半宽；完整内容滚到中央恢复原比例，并保持不透明材质。
     val visualWidth = maxOf(width * 0.5f, available)
     val visualCenter = circleCenter.coerceIn(visualWidth / 2f, width - visualWidth / 2f)
     return Rect(visualCenter - visualWidth / 2f, 0f, visualCenter + visualWidth / 2f, height)

@@ -33,7 +33,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -84,8 +87,12 @@ internal fun MeloXBack(label: String, onClick: () -> Unit, modifier: Modifier = 
         Canvas(Modifier.size(22.dp).clearAndSetSemantics { }) {
             val near = if (reverse) .72f else .28f
             val far = if (reverse) .28f else .72f
-            drawLine(CompanionInk.focus, Offset(size.width * far, size.height * .18f), Offset(size.width * near, size.height * .5f), 2.dp.toPx(), StrokeCap.Round)
-            drawLine(CompanionInk.focus, Offset(size.width * near, size.height * .5f), Offset(size.width * far, size.height * .82f), 2.dp.toPx(), StrokeCap.Round)
+            val path = Path().apply {
+                moveTo(size.width * far, size.height * .18f)
+                lineTo(size.width * near, size.height * .5f)
+                lineTo(size.width * far, size.height * .82f)
+            }
+            drawPath(path, CompanionInk.focus, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         BasicText(label, style = CompanionTypography.body.copy(color = CompanionInk.primary, fontFamily = FontFamily.SansSerif))
     }
