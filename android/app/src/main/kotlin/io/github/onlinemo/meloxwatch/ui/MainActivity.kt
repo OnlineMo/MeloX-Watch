@@ -2060,7 +2060,7 @@ private fun ProbePageContent(
             else watchSpacing(if (protectsRoundBounds) 72.dp else 30.dp) + appearance.verticalMarginDp.dp
         // Forms and opaque hosts retain full-size input; ordinary card menus share one transform.
         val transformRows = fixedHeader && protectsRoundBounds && appearance.scale == 1f && ownerKey in setOf(
-            ProbePage.HOME, ProbePage.DISCOVERY, ProbePage.RADIO, ProbePage.SETTINGS,
+            ProbePage.HOME, ProbePage.RADIO, ProbePage.SETTINGS,
             ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS_APPEARANCE, ProbePage.SETTINGS_LYRICS,
             ProbePage.SETTINGS_LIBRARY, ProbePage.SETTINGS_WATCH, ProbePage.SETTINGS_DATA,
             ProbePage.SETTINGS_BATTERY, ProbePage.QUEUE, ProbePage.OUTPUT, ProbePage.MEDIA,
