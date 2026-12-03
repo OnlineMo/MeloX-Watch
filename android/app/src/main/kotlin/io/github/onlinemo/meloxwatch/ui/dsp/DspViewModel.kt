@@ -80,6 +80,8 @@ class DspViewModel private constructor(
     private var runtimeObservation: Job? = null
     private var operation: Job? = null
     private var operationTicket: Any? = null
+    private data class SaveIntent(val revision: Long, val settings: DspSettings, val presets: List<DspPreset>)
+    private var pendingSave: SaveIntent? = null
     private var readTicket: Any? = null
     private var recoveredReadEpoch: Any? = null
 
@@ -331,6 +333,7 @@ class DspViewModel private constructor(
         val revision = actual.baseRevision ?: return
         val settings = actual.draft?.immutableCopy() ?: return
         val presets = actual.presets.map { it.copy(bandGainTenthsDb = it.bandGainTenthsDb.toList()) }
+        pendingSave = SaveIntent(revision, settings, presets)
         begin {
             val result = withContext(Dispatchers.IO) { store.compareAndSet(revision, settings, presets) }
             runtime.endPreview(previewOwner)
@@ -379,7 +382,12 @@ class DspViewModel private constructor(
         val preserve = preserveDraft && valid && same && previous.draft != null
         if (saved != null) runtime.setSaved(saved)
         if (!same || !valid) runtime.endPreview(previewOwner)
-        val recovered = previous.recoveredDraft ?: if (preserveDraft && !preserve) proposal(previous) else null
+        val submitted = pendingSave
+        // 完整已存后像可以先于命令应答发布；不同外部值仍保留未提交提案，不借运行状态推断成功。
+        val submittedIsSaved = submitted != null && saved != null && actual.issue == null &&
+            saved.revision >= submitted.revision && saved.settings == submitted.settings && saved.presets == submitted.presets
+        val recovered = previous.recoveredDraft ?:
+            if (preserveDraft && !preserve && !submittedIsSaved) proposal(previous) else null
         if (recovered != null && preserveDraft) {
             val fresh = readCompleted && previous.visible && !previous.backupBusy && snapshot == published && valid &&
                 backupBarrier.matchesReadyEpoch(recoveredReadEpoch)
@@ -430,6 +438,7 @@ class DspViewModel private constructor(
                 if (operationTicket === ticket) {
                     operation = null
                     operationTicket = null
+                    pendingSave = null
                     publish(state.value.copy(working = false))
                 }
             }
