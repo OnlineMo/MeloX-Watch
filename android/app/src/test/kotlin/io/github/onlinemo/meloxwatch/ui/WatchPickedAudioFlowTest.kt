@@ -12,11 +12,14 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotDisplayed
@@ -171,16 +174,20 @@ class WatchPickedAudioFlowTest {
                                 Column { repeat(24) { WatchText("Ordinary action $it") } }
                             }
                         } else if (state.page == ProbePage.PLAYBACK) {
-                            WatchNowPlayingPage(ScreenShape.ROUND,
-                                state.playback.title ?: app.getString(R.string.watch_choose_music), null,
-                                app.getString(R.string.watch_open_menu), model::openMenu,
-                                volumeLabel = app.getString(R.string.input_media_volume_title),
-                                onVolume = { model.showPage(ProbePage.VOLUME) },
-                                artwork = { size -> Box(Modifier.size(size)) },
-                                transport = { size, horizontal, reference -> WatchTransport(state, model, size, horizontal, reference) },
-                                visible = visible, scrollRequest = state.nowPlayingScrollRequest,
-                                isScrollRequestCurrent = model::isNowPlayingScrollRequestCurrent) {
-                                repeat(24) { WatchText("Ordinary hero action $it") }
+                            val density = LocalDensity.current
+                            // Retained hero scrolling belongs to the large-font fallback; the regular reference has one page.
+                            CompositionLocalProvider(LocalDensity provides Density(density.density, 1.3f)) {
+                                WatchNowPlayingPage(ScreenShape.ROUND,
+                                    state.playback.title ?: app.getString(R.string.watch_choose_music), null,
+                                    app.getString(R.string.watch_open_menu), model::openMenu,
+                                    volumeLabel = app.getString(R.string.input_media_volume_title),
+                                    onVolume = { model.showPage(ProbePage.VOLUME) },
+                                    artwork = { size -> Box(Modifier.size(size)) },
+                                    transport = { size, horizontal, reference -> WatchTransport(state, model, size, horizontal, reference) },
+                                    visible = visible, scrollRequest = state.nowPlayingScrollRequest,
+                                    isScrollRequestCurrent = model::isNowPlayingScrollRequestCurrent) {
+                                    repeat(24) { WatchText("Ordinary hero action $it") }
+                                }
                             }
                         } else WatchText(state.page.name)
                     }

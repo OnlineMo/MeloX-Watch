@@ -46,7 +46,6 @@
     <string name="probe_pause">Pause</string>
     <string name="probe_choose_another">Choose another file</string>
     <string name="probe_connecting">Connecting to playback service…</string>
-    <string name="probe_no_audio">Choose audio to begin.</string>
     <string name="probe_playback_failed">Playback failed.</string>
     <string name="probe_playback_error">The audio could not be played. Check its read permission and format, or choose another file.</string>
     <string name="probe_buffering">Preparing audio…</string>

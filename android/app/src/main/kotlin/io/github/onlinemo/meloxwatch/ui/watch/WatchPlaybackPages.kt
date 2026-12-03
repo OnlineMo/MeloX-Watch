@@ -370,7 +370,8 @@ internal fun WatchNowPlayingPage(
                 if (!listHasPriority && onRotaryPlayback(event)) true else scrollRotary(event)
             }) {
                 LazyColumn(Modifier.fillMaxSize(), state = listState,
-                    contentPadding = PaddingValues(top = if (geometry == null) before else 0.dp, bottom = after),
+                    contentPadding = PaddingValues(top = if (geometry == null) before else 0.dp,
+                        bottom = if (reference != null) 0.dp else after),
                     verticalArrangement = Arrangement.spacedBy(gap), horizontalAlignment = AbsoluteAlignment.Left) {
                     item(key = "playback:hero") {
                         if (geometry != null) {
@@ -420,9 +421,8 @@ internal fun WatchNowPlayingPage(
                             }
                         }
                     }
-                    item(key = "playback:details-and-actions") {
+                    if (reference == null) item(key = "playback:details-and-actions") {
                         Column(Modifier.absoluteOffset(x = contentLeft.dp).width(contentWidth.dp)
-                            .clip(RoundedCornerShape(watchSpacing(12.dp))).background(colors.surface)
                             .padding(horizontal = detailsHorizontal, vertical = detailsPadding),
                             verticalArrangement = Arrangement.spacedBy(gap), content = content)
                     }

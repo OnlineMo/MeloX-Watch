@@ -13,7 +13,6 @@
     <string name="watch_listening_lyrics">Lyrics</string>
     <string name="watch_playback_actions">Playback actions</string>
     <string name="watch_choose_music">Choose music</string>
-    <string name="watch_playback_empty">Choose music from your library or sources. Playback controls need a current track.</string>
     <string name="watch_seek_unavailable">Seeking is unavailable for the current session. Media volume, the queue and settings remain available.</string>
     <string name="watch_settings_general">General, playback and controls</string>
     <string name="watch_menu_favorite_scope">Local favorites use the current library track. Account likes are in Online music.</string>

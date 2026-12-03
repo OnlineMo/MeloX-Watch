@@ -1,0 +1,183 @@
+package io.github.onlinemo.meloxwatch.ui.watch
+
+import android.app.Application
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.wear.compose.foundation.LocalReduceMotion
+import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+
+/** Real list placement and physical input share the same transformed item root. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30], application = Application::class,
+    qualifiers = "en-rUS-w192dp-h192dp-round-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class WatchTransformingListTest {
+    @get:Rule val compose = createEmptyComposeRule()
+    private var controller: ActivityController<ComponentActivity>? = null
+    private lateinit var state: WatchListState
+    private lateinit var viewport: LayoutCoordinates
+    private val rows = mutableMapOf<Int, LayoutCoordinates>()
+    private val actions = mutableListOf<Int>()
+    private var allowTransform by mutableStateOf(true)
+
+    @Before
+    fun createHost() {
+        compose.runOnUiThread {
+            val host = Robolectric.buildActivity(ComponentActivity::class.java)
+            controller = host
+            host.setup()
+            WindowCompat.setDecorFitsSystemWindows(host.get().window, false)
+        }
+    }
+
+    @After
+    fun retireHost() {
+        compose.runOnUiThread {
+            try { controller?.close() }
+            finally { controller = null }
+        }
+    }
+
+    @Test
+    fun roundRowsStartAtTopKeepFourDpVisualGapsAndActivateOnlyAtFullSize() {
+        compose.runOnUiThread {
+            checkNotNull(controller).get().setContent {
+                CompositionLocalProvider(LocalDensity provides Density(1f, 1f), LocalReduceMotion provides false) {
+                    var origin by remember { mutableStateOf<Offset?>(null) }
+                    Box(Modifier.size(192.dp).testTag("viewport").onGloballyPositioned {
+                        viewport = it
+                        val next = it.positionInWindow()
+                        if (origin != next) origin = next
+                    }, contentAlignment = Alignment.TopCenter) {
+                        val edge = origin?.let { position -> WatchRowEdgeContext(
+                            BackgroundRoundClip(position.x + 96f, position.y + 96f, 96f), { true }) }
+                        val listState = rememberWatchListState()
+                        SideEffect { state = listState }
+                        CompositionLocalProvider(LocalWatchRowEdgeContext provides edge) {
+                            WatchTransformingList(listState, Modifier.width(160.dp).fillMaxHeight(),
+                                allowTransform = allowTransform, visible = true, ownerKey = "round-gap-test",
+                                contentPadding = PaddingValues(vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                items(12, key = { "row:$it" }) { index ->
+                                    WatchContentRow(Modifier.onGloballyPositioned { rows[index] = it },
+                                        onClick = { actions += index }) { WatchText("Row $index") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertTrue(state.transforms)
+            assertEquals("row:0", state.visibleKeys.first())
+            val root = viewport.boundsInWindow()
+            val first = bounds(0)
+            assertEquals(root.top + 12f, first.top, 1.1f)
+            assertTrue(first.height >= 26f && first.height < 48f)
+            assertVisibleGaps(root)
+        }
+        clickVisualCenter(0)
+        compose.runOnIdle { assertTrue(actions.isEmpty()) }
+
+        // The library's accessibility scroll-to-index brings the item into its full-size center.
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
+        compose.waitForIdle()
+        compose.runOnIdle {
+            val center = bounds(4)
+            assertTrue(center.width >= 48f && center.height >= 48f)
+            assertEquals(52f, center.height, 0.1f)
+            assertVisibleGaps(viewport.boundsInWindow())
+        }
+        clickVisualCenter(4)
+        compose.runOnIdle { assertEquals(listOf(4), actions) }
+
+        var handoffIndex = 0
+        compose.runOnIdle {
+            handoffIndex = state.transformed.layoutInfo.visibleItems.first { it.offset >= 0 }.index
+            allowTransform = false
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertTrue(!state.transforms)
+            assertEquals(handoffIndex, state.plain.firstVisibleItemIndex)
+        }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(7)
+        compose.runOnIdle { allowTransform = true }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertTrue(state.transforms)
+            assertTrue("row:7" in state.visibleKeys)
+        }
+
+        compose.runOnUiThread { state.requestScrollToItem(0) }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertEquals("row:0", state.visibleKeys.first())
+            assertEquals(viewport.boundsInWindow().top + 12f, bounds(0).top, 1.1f)
+        }
+    }
+
+    private fun bounds(index: Int): Rect = checkNotNull(rows[index]).boundsInWindow()
+
+    private fun assertVisibleGaps(root: Rect) {
+        val visible = state.transformed.layoutInfo.visibleItems.mapNotNull { item ->
+            rows[item.index]?.takeIf { it.isAttached }?.boundsInWindow()
+                ?.takeIf { it.top >= root.top && it.bottom <= root.bottom && it.height > 0f }
+        }
+        assertTrue(visible.size >= 3)
+        visible.zipWithNext().forEach { (above, below) -> assertEquals(4f, below.top - above.bottom, 0.1f) }
+    }
+
+    private fun clickVisualCenter(index: Int) {
+        var point = Offset.Zero
+        compose.runOnIdle { point = bounds(index).center - viewport.positionInWindow() }
+        compose.onNodeWithTag("viewport").performTouchInput { click(point) }
+    }
+}

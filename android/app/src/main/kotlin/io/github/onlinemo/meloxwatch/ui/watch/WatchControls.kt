@@ -40,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -50,18 +49,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.ContentDrawScope
-import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.node.DrawModifierNode
-import androidx.compose.ui.node.GlobalPositionAwareModifierNode
-import androidx.compose.ui.node.ModifierNodeElement
-import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -74,7 +63,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.onlinemo.meloxwatch.data.themes.themeContrast
@@ -96,115 +84,8 @@ object WatchPalette {
 
 @Composable
 private fun Modifier.watchRowSurface(color: Color, cornerRadius: Dp, outline: Color? = null): Modifier {
-    val context = LocalWatchRowEdgeContext.current
-    if (context == null || LocalDensity.current.fontScale > 1f) {
-        return background(color).then(if (outline == null) Modifier
-            else Modifier.border(1.dp, outline, RoundedCornerShape(cornerRadius)))
-    }
-    return then(WatchRowSurfaceElement(
-        context = context,
-        color = color,
-        backdrop = LocalWatchThemeColors.current.background,
-        cornerRadius = cornerRadius,
-        outline = outline,
-        verticalSample = watchSpacing(15.dp),
-        horizontalInset = watchSpacing(8.dp),
-    ))
-}
-
-private data class WatchRowSurfaceElement(
-    val context: WatchRowEdgeContext,
-    val color: Color,
-    val backdrop: Color,
-    val cornerRadius: Dp,
-    val outline: Color?,
-    val verticalSample: Dp,
-    val horizontalInset: Dp,
-) : ModifierNodeElement<WatchRowSurfaceNode>() {
-    override fun create() = WatchRowSurfaceNode(this)
-
-    override fun update(node: WatchRowSurfaceNode) {
-        node.surface = this
-        if (context.isPresentedNow()) node.invalidateDraw()
-    }
-
-    override fun InspectorInfo.inspectableProperties() {
-        name = "watchRowSurface"
-        properties["color"] = color
-        properties["cornerRadius"] = cornerRadius
-    }
-}
-
-/** 行的实测位置驱动材质与内容在同一轮等比绘制，原布局和独立触区保持。 */
-private class WatchRowSurfaceNode(var surface: WatchRowSurfaceElement) : Modifier.Node(),
-    DrawModifierNode, GlobalPositionAwareModifierNode {
-    override val shouldAutoInvalidate = false
-    private var rowPosition = Offset.Zero
-    private var rowSize = IntSize.Zero
-    private var hasPosition = false
-    private var rowVisible = false
-
-    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
-        if (!surface.context.isPresentedNow() || !coordinates.isAttached) return
-        val position = coordinates.positionInWindow()
-        val measuredSize = coordinates.size
-        val visibleBounds = coordinates.boundsInWindow()
-        val visible = visibleBounds.width > 0f && visibleBounds.height > 0f
-        if (!hasPosition || rowPosition != position || rowSize != measuredSize || rowVisible != visible) {
-            rowPosition = position
-            rowSize = measuredSize
-            hasPosition = true
-            rowVisible = visible
-            invalidateDraw()
-        }
-    }
-
-    override fun onReset() {
-        rowSize = IntSize.Zero
-        hasPosition = false
-        rowVisible = false
-    }
-
-    override fun onDetach() {
-        rowSize = IntSize.Zero
-        hasPosition = false
-        rowVisible = false
-    }
-
-    override fun ContentDrawScope.draw() {
-        if (!surface.context.isPresentedNow()) {
-            drawContent()
-            return
-        }
-        val bounds = if (hasPosition && rowVisible) {
-            watchRowSurfaceBounds(
-                circle = surface.context.circleInWindow,
-                rowInWindow = Rect(rowPosition, size),
-                verticalSamplePx = surface.verticalSample.toPx(),
-                horizontalInsetPx = surface.horizontalInset.toPx(),
-            )
-        } else Rect(Offset.Zero, size)
-        val rowScale = if (size.width > 0f) (bounds.width / size.width).coerceIn(0.5f, 1f) else 1f
-        if (rowScale < 1f) drawRect(surface.backdrop)
-        val contentScope = this
-        withTransform({
-            translate(bounds.center.x - size.width * rowScale / 2f, bounds.center.y - size.height * rowScale / 2f)
-            scale(scaleX = rowScale, scaleY = rowScale, pivot = Offset.Zero)
-        }) {
-            val corner = minOf(surface.cornerRadius.toPx(), size.width / 2f, size.height / 2f)
-            drawRoundRect(surface.color, cornerRadius = CornerRadius(corner))
-            surface.outline?.let { color ->
-                val stroke = 1.dp.toPx()
-                if (size.width > stroke && size.height > stroke) {
-                    drawRoundRect(color, Offset(stroke / 2f, stroke / 2f),
-                        Size(size.width - stroke, size.height - stroke),
-                        CornerRadius((corner - stroke / 2f).coerceAtLeast(0f)), style = Stroke(stroke))
-                }
-            }
-            // 保留当前ContentDrawScope，在同一canvas变换内绘制后继内容。
-            contentScope.drawContent()
-        }
-    }
+    val shape = RoundedCornerShape(cornerRadius)
+    return background(color).then(if (outline == null) Modifier else Modifier.border(1.dp, outline, shape))
 }
 
 @Composable
@@ -323,6 +204,7 @@ fun WatchNavigationRow(
     onClick: () -> Unit,
 ) {
     val colors = LocalWatchThemeColors.current
+    val itemInteraction = LocalWatchItemInteraction.current
     val fonts = LocalWatchThemeFonts.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -336,8 +218,9 @@ fun WatchNavigationRow(
             .then(if (focused || selected == true) Modifier.border(2.dp,
                 if (focused) colors.focus else colors.accent, shape) else Modifier)
             .then(selection)
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled,
-                role = Role.Button, onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null,
+                enabled = enabled && itemInteraction?.enabled != false, role = Role.Button,
+                onClick = { if (enabled && itemInteraction?.allowsInput() != false) onClick() }),
         contentAlignment = Alignment.CenterStart,
     ) {
         val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
@@ -413,6 +296,7 @@ fun WatchContentRow(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalWatchThemeColors.current
+    val itemInteraction = LocalWatchItemInteraction.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
@@ -424,7 +308,9 @@ fun WatchContentRow(
             .watchRowSurface(if (pressed) colors.pressed else if (primary) colors.raised else colors.surface, cornerRadius)
             .then(if (focused || selected == true) Modifier.border(2.dp,
                 if (focused) colors.focus else colors.accent, shape) else Modifier).then(selection)
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null,
+                enabled = enabled && itemInteraction?.enabled != false, role = Role.Button,
+                onClick = { if (enabled && itemInteraction?.allowsInput() != false) onClick() }),
     ) {
         // 窄列先让出装饰留白，正文保留与完整触区相同的最小可用宽度。
         val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
@@ -446,6 +332,7 @@ fun WatchSwitchRow(label: String, checked: Boolean, enabled: Boolean = true, onC
 @Composable
 private fun WatchToggleRow(label: String, checked: Boolean, enabled: Boolean, role: Role, onChange: (Boolean) -> Unit) {
     val colors = LocalWatchThemeColors.current
+    val itemInteraction = LocalWatchItemInteraction.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
@@ -457,7 +344,8 @@ private fun WatchToggleRow(label: String, checked: Boolean, enabled: Boolean, ro
                 outline = if (focused) null else colors.outline)
             .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier)
             .toggleable(value = checked, interactionSource = interaction, indication = null,
-                enabled = enabled, role = role, onValueChange = onChange),
+                enabled = enabled && itemInteraction?.enabled != false, role = role,
+                onValueChange = { if (enabled && itemInteraction?.allowsInput() != false) onChange(it) }),
         contentAlignment = Alignment.CenterStart,
     ) {
         val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
@@ -506,6 +394,7 @@ private fun WatchToggleRow(label: String, checked: Boolean, enabled: Boolean, ro
 @Composable
 fun WatchChoiceRow(label: String, selected: Boolean, enabled: Boolean = true, onSelect: () -> Unit) {
     val colors = LocalWatchThemeColors.current
+    val itemInteraction = LocalWatchItemInteraction.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
@@ -517,7 +406,8 @@ fun WatchChoiceRow(label: String, selected: Boolean, enabled: Boolean = true, on
                 outline = if (focused) null else colors.outline)
             .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier)
             .selectable(selected = selected, interactionSource = interaction, indication = null,
-                enabled = enabled, role = Role.RadioButton, onClick = onSelect),
+                enabled = enabled && itemInteraction?.enabled != false, role = Role.RadioButton,
+                onClick = { if (enabled && itemInteraction?.allowsInput() != false) onSelect() }),
         contentAlignment = Alignment.CenterStart,
     ) {
         val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
@@ -549,6 +439,7 @@ fun WatchChoiceRow(label: String, selected: Boolean, enabled: Boolean = true, on
 @Composable
 fun WatchOutputChoiceRow(label: String, glyph: WatchGlyph, selected: Boolean, enabled: Boolean = true, onSelect: () -> Unit) {
     val colors = LocalWatchThemeColors.current
+    val itemInteraction = LocalWatchItemInteraction.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
@@ -558,7 +449,8 @@ fun WatchOutputChoiceRow(label: String, glyph: WatchGlyph, selected: Boolean, en
         .watchRowSurface(if (pressed) colors.pressed else colors.surface, cornerRadius)
         .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier)
         .selectable(selected = selected, interactionSource = interaction, indication = null,
-            enabled = enabled, role = Role.RadioButton, onClick = onSelect)) {
+            enabled = enabled && itemInteraction?.enabled != false, role = Role.RadioButton,
+            onClick = { if (enabled && itemInteraction?.allowsInput() != false) onSelect() })) {
         val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
         val gap = watchSpacing(9.dp)
         val contentModifier = Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = watchSpacing(8.dp))
@@ -609,6 +501,7 @@ fun WatchCircleButton(
     onClick: () -> Unit,
 ) {
     val colors = LocalWatchThemeColors.current
+    val itemInteraction = LocalWatchItemInteraction.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
@@ -621,7 +514,9 @@ fun WatchCircleButton(
     Box(
         modifier.size(maxOf(48.dp, size, diameter)).clip(CircleShape)
             .semantics { contentDescription = label }
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null,
+                enabled = enabled && itemInteraction?.enabled != false, role = Role.Button,
+                onClick = { if (enabled && itemInteraction?.allowsInput() != false) onClick() }),
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.absoluteOffset(visualOffset.x, visualOffset.y).size(diameter).clip(CircleShape)

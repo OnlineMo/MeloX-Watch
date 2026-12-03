@@ -56,6 +56,7 @@ import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
 import io.github.onlinemo.meloxwatch.model.QueueSnapshot
 import io.github.onlinemo.meloxwatch.model.TrackKey
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchItemInteraction
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
@@ -351,6 +352,7 @@ private fun QueueEntryButton(
 ) {
     val colors = LocalWatchThemeColors.current
     val fonts = LocalWatchThemeFonts.current
+    val itemInteraction = LocalWatchItemInteraction.current
     // 当前项用独立符号和语义标识；正文不把强调图形的3:1当作照片背景上的文字对比度。
     val titleColor = colors.text
     val largeText = LocalDensity.current.fontScale >= 1.5f
@@ -379,9 +381,10 @@ private fun QueueEntryButton(
                 selected = isCurrent
                 if (currentLabel != null) stateDescription = currentLabel
             }
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button,
+            .clickable(interactionSource = interaction, indication = null,
+                enabled = enabled && itemInteraction?.enabled != false, role = Role.Button,
                 onClickLabel = stringResource(if (managing) R.string.queue_open_management else R.string.queue_open_item),
-                onClick = onClick)
+                onClick = { if (enabled && itemInteraction?.allowsInput() != false) onClick() })
             .padding(horizontal = watchSpacing(8.dp), vertical = watchSpacing(8.dp)),
         verticalArrangement = Arrangement.spacedBy(watchSpacing(2.dp)),
     ) {

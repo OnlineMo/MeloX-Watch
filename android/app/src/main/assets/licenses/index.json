@@ -688,6 +688,14 @@
       "license": "Public domain",
       "notice_asset": "licenses/sqlite-NOTICE.txt",
       "notice_sha256": "b0dc7055279a4bfcf0c4a702434ec494e4466583f3974d12e1173a538d13af70"
+    },
+    {
+      "id": "androidx.wear.compose.compose-foundation.1.5.0",
+      "name": "Android Wear Compose Foundation",
+      "version": "1.5.0",
+      "license": "Apache-2.0",
+      "notice_asset": "licenses/androidx.wear.compose.compose-foundation.1.5.0.txt",
+      "notice_sha256": "fda7a53bc3db04ba3a12813bb8f94e550029f0f6318b219818b0c4ac40cae953"
     }
   ]
 }
