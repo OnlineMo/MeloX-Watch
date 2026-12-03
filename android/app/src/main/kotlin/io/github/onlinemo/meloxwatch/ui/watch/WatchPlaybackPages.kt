@@ -30,6 +30,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -107,6 +108,8 @@ internal fun WatchPlaybackPages(
     onPresentationBound: (ProbePageRuntime.SelectionBinding) -> Unit = {},
     onPresentationRetired: (ProbePageRuntime.SelectionBinding) -> Unit = {},
     isExternalMotion: () -> Boolean = { false },
+    onMotionStarted: () -> Unit = {},
+    onMotionSettled: (ProbePage) -> Unit = {},
     content: @Composable (ProbePage, Boolean) -> Unit,
 ) {
     val pages = remember { listOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS) }
@@ -115,6 +118,8 @@ internal fun WatchPlaybackPages(
     val currentPresented by rememberUpdatedState(presented)
     val currentEnabled by rememberUpdatedState(enabled)
     val currentExternalMotion by rememberUpdatedState(isExternalMotion)
+    val currentMotionStarted by rememberUpdatedState(onMotionStarted)
+    val currentMotionSettled by rememberUpdatedState(onMotionSettled)
     val currentBindPresentation by rememberUpdatedState(bindPresentation)
     val currentOnBound by rememberUpdatedState(onPresentationBound)
     val currentOnRetired by rememberUpdatedState(onPresentationRetired)
@@ -149,7 +154,14 @@ internal fun WatchPlaybackPages(
         }
     }
     val motion = remember(pager, selectionBinding) {
-        WatchPagerMotionRetirement(selectionBinding) { currentPresented && currentEnabled && !currentExternalMotion() }
+        WatchPagerMotionRetirement(selectionBinding,
+            canSwipe = { currentPresented && currentEnabled && !currentExternalMotion() },
+            onMotionStarted = { currentMotionStarted() },
+            onMotionFinished = {
+                if (!pager.isScrollInProgress && !currentExternalMotion()) {
+                    pages.getOrNull(pager.settledPage)?.let(currentMotionSettled)
+                }
+            })
     }
     LaunchedEffect(page, pager, selectionBinding) {
         val exactSelection = selectionBinding
@@ -158,6 +170,7 @@ internal fun WatchPlaybackPages(
         try {
             if (pager.settledPage != target || pager.currentPage != target || pager.isScrollInProgress) {
                 // This exact pager request retires memory before stopping/jumping the old motion.
+                currentMotionStarted()
                 exactSelection?.invalidate()
                 // External navigation retires a gesture that started under the old route.
                 // A later gesture may still interrupt the following programmatic scroll.
@@ -187,6 +200,7 @@ internal fun WatchPlaybackPages(
                     return@collect
                 }
                 val settled = pages.getOrNull(position.settled) ?: return@collect
+                currentMotionSettled(settled)
                 if (settled != currentRoute) currentOnPage(settled)
             }
     }
@@ -195,7 +209,8 @@ internal fun WatchPlaybackPages(
         val current = pages[index]
         val active = presented && current == page && pager.settledPage == index && pager.currentPage == index &&
             !pager.isScrollInProgress && !currentExternalMotion()
-        content(current, active)
+        val drawing = presented && !currentExternalMotion()
+        CompositionLocalProvider(LocalWatchPlaybackDrawing provides drawing) { content(current, active) }
     }
 }
 
@@ -203,6 +218,8 @@ internal fun WatchPlaybackPages(
 private class WatchPagerMotionRetirement(
     private val exact: ProbePageRuntime.SelectionBinding?,
     private val canSwipe: () -> Boolean,
+    private val onMotionStarted: () -> Unit,
+    private val onMotionFinished: () -> Unit,
 ) : NestedScrollConnection {
     private var retiringMotion = false
 
@@ -218,6 +235,7 @@ private class WatchPagerMotionRetirement(
 
     override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
         retiringMotion = false
+        onMotionFinished()
         exact?.refresh()
         return Velocity.Zero
     }
@@ -229,6 +247,7 @@ private class WatchPagerMotionRetirement(
     private fun beginMotion() {
         if (retiringMotion || !canSwipe()) return
         retiringMotion = true
+        onMotionStarted()
         exact?.invalidate()
     }
 }
@@ -269,7 +288,7 @@ internal fun WatchNowPlayingPage(
 ) {
     val listState = rememberLazyListState()
     var appliedScrollRequest by rememberSaveable { mutableStateOf<String?>(null) }
-    if (!visible) {
+    if (!visible && !LocalWatchPlaybackDrawing.current) {
         // Keep scroll position, not text measurement, image content, focus or progress observers.
         Box(Modifier.fillMaxSize().clearAndSetSemantics { })
         return
@@ -277,7 +296,7 @@ internal fun WatchNowPlayingPage(
     // The exact accepted request may override the old key once; ordinary returns keep their position.
     SideEffect {
         val request = scrollRequest
-        if (request != null && request != appliedScrollRequest && isScrollRequestCurrent(request)) {
+        if (visible && request != null && request != appliedScrollRequest && isScrollRequestCurrent(request)) {
             listState.requestScrollToItem(0)
             appliedScrollRequest = request
         }
@@ -359,7 +378,8 @@ internal fun WatchNowPlayingPage(
                     geometry == null || listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0
                 }
             }
-            LaunchedEffect(listState, geometry != null) {
+            LaunchedEffect(listState, geometry != null, visible) {
+                if (!visible) return@LaunchedEffect
                 snapshotFlow { geometry == null || listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0 }
                     .distinctUntilChanged().collect { currentPriorityCallback(it) }
             }
@@ -408,7 +428,8 @@ internal fun WatchNowPlayingPage(
                                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(gap)) {
                                 val topLabel = stringResource(R.string.watch_scroll_to_top)
                                 WatchScrollingHeader(null, menuLabel, WatchGlyph.QUEUE, onMenu,
-                                    clockDescription = { "$it, $topLabel" }, onScrollToTop = { if (isPresentedNow()) listState.requestScrollToItem(0) })
+                                    clockDescription = { "$it, $topLabel" }, onScrollToTop = { if (isPresentedNow()) listState.requestScrollToItem(0) },
+                                    visible = visible)
                                 WatchNavigationRow(volumeControlsLabel, WatchGlyph.VOLUME, onClick = onVolumeControls)
                                 transport(maxOf(48.dp, watchSpacing(56.dp)), false, null)
                                 BasicText(displayTitle, Modifier.fillMaxWidth().clip(captionShape).background(colors.surface)

@@ -24,6 +24,7 @@ import io.github.onlinemo.meloxwatch.data.themes.PlaybackBackgroundOptions
 import io.github.onlinemo.meloxwatch.data.themes.ThemeSnapshot
 import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
 import io.github.onlinemo.meloxwatch.ui.ProbePageRuntime
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackVisualMemory
 
 /** The actual Page/Window identity owns work; this surface has no independent lifecycle owner. */
 @Composable
@@ -37,6 +38,7 @@ internal fun PlaybackBackgroundSurface(
     artworkRevision: Long,
     pageBinding: ProbePageRuntime.PageBinding?,
     physicalRoundClipInWindow: BackgroundRoundClip?,
+    visualMemory: WatchPlaybackVisualMemory? = null,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -83,9 +85,19 @@ internal fun PlaybackBackgroundSurface(
         if (measured != position) position = measured
     }) {
         WatchPlaybackBackground(shown, Modifier.matchParentSize().drawWithContent {
+            if (visualMemory != null && !visualMemory.canDraw()) {
+                drawWatchPlaybackBackground(base, readingMask)
+                return@drawWithContent
+            }
             // A synchronous producer can revoke this exact binding after composition and before
             // draw. Decoration drops to the static base while text and controls remain visible.
-            if (shown === base || position == composedPosition && exact?.isPresented(shown, viewport) == true) drawContent()
+            val current = position == composedPosition && exact?.isPresented(shown, viewport) == true
+            val retained = visualMemory?.backgroundFor(viewport)
+            if (current && shown.frame != null) {
+                drawContent()
+                visualMemory?.noteBackground(shown)
+            } else if (retained != null) drawWatchPlaybackBackground(retained, readingMask)
+            else if (shown === base || current) drawContent()
             else drawWatchPlaybackBackground(base, readingMask)
         }, minimumReadingMask = readingMask, content = {})
         content()

@@ -29,6 +29,7 @@ import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -166,6 +167,62 @@ class AppearanceVolumeButtonPersistenceTest {
         reopenFixture()
         assertEquals(hidden, fixture.appearance.read().effective)
         assertEquals(3, nativePreferences()[intPreferencesKey("schema")])
+    }
+
+    @Test(timeout = 60_000L)
+    fun dynamicBlurOffSurvivesDraftRecreationRealSaveAndPortableRestoreWithoutChangingBackground() = runBlocking {
+        val original = AppearanceBackgroundLegacyFixtures.appearance.options.copy(shrinkPaused = true,
+            showArtist = false, showVolumeButton = false)
+        val initial = checkNotNull(fixture.appearance.read().settings)
+        val seeded = fixture.appearance.compareAndSet(initial.revision, original) as AppearanceSaveResult.Saved
+        val revision = checkNotNull(seeded.snapshot.settings).revision
+        val originalBytes = appearanceFile.readBytes()
+        val background = fixture.background.read()
+        var saved = SavedStateHandle()
+        var model = createModel(saved)
+        activate(model)
+        val disabled = original.copy(dynamicBlurEnabled = false)
+        assertTrue(model.changeAppearance(disabled))
+        val proposal = checkNotNull(saved.get<List<String>>(DRAFT_KEY))
+        assertEquals(12, proposal.size)
+        assertEquals("4", proposal[0])
+        assertEquals("false", proposal[11])
+        assertArrayEquals(originalBytes, appearanceFile.readBytes())
+        saved = SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) })
+        models.clear()
+        model = createModel(saved)
+        activate(model)
+        assertEquals(disabled, model.state.value.draftAppearance)
+        assertEquals(revision, model.state.value.appearanceBaseRevision)
+        assertTrue(model.state.value.appearance.effective.dynamicBlurEnabled)
+        assertArrayEquals(originalBytes, appearanceFile.readBytes())
+        assertTrue(model.saveAppearance())
+        withTimeout(10_000L) { model.state.first { !it.busy && it.savedFeedback == AppearanceOperation.SAVE_APPEARANCE } }
+        assertEquals(disabled, fixture.appearance.read().effective)
+        assertEquals(4, nativePreferences()[intPreferencesKey("schema")])
+        assertEquals(false, nativePreferences()[booleanPreferencesKey("dynamic_blur_enabled")])
+        assertNull(saved.get<Any>(DRAFT_KEY))
+        models.clear()
+        reopenFixture()
+        assertFalse(fixture.appearance.read().effective.dynamicBlurEnabled)
+
+        withNative { fonts ->
+            val before = fixture.configurations.read("appearance", fonts)
+            val enabledRecord = BackupPreferencesCodec.appearance(original)
+            val enabled = fixture.configurations.compareAndSet(before, enabledRecord, fonts)
+            assertTrue(enabled.record.sameContent(enabledRecord))
+            assertEquals(original, fixture.appearance.read().effective)
+            assertEquals(3, nativePreferences()[intPreferencesKey("schema")])
+            val disabledRecord = BackupPreferencesCodec.appearance(disabled)
+            val restored = fixture.configurations.compareAndSet(enabled, disabledRecord, fonts)
+            assertTrue(restored.record.sameContent(disabledRecord))
+            val bytes = appearanceFile.readBytes()
+            assertEquals(restored.revision, fixture.configurations.compareAndSet(restored, disabledRecord, fonts).revision)
+            assertArrayEquals(bytes, appearanceFile.readBytes())
+        }
+        reopenFixture()
+        assertEquals(disabled, fixture.appearance.read().effective)
+        assertEquals(background, fixture.background.read())
     }
 
     private fun createModel(saved: SavedStateHandle): AppearanceViewModel = ViewModelProvider(models, viewModelFactory {

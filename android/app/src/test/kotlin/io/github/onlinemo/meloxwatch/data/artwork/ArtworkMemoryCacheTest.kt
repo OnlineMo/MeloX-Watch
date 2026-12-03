@@ -13,6 +13,25 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26], manifest = Config.NONE)
 class ArtworkMemoryCacheTest {
+    @Test fun motionPinKeepsTheOriginalCacheBudgetAfterItsPageLeaseCloses() {
+        val cache = ArtworkMemoryCache(limitBytes = 16, limitEntries = 1)
+        val lease = cache.putAndAcquire("outgoing", bitmap())
+        val pin = checkNotNull(lease.retain())
+        lease.close()
+        assertNull(lease.retain())
+        cache.trimUnused()
+        assertEquals(16L, cache.occupiedBytes())
+        val candidate = bitmap()
+        try { cache.putAndAcquire("incoming", candidate); throw AssertionError("Expected held-budget rejection") }
+        catch (error: ArtworkException) { assertEquals(ArtworkIssue.BUSY, error.issue) }
+        finally { candidate.recycle() }
+        pin.close()
+        pin.close()
+        cache.trimUnused()
+        assertEquals(0L, cache.occupiedBytes())
+        assertFalse(lease.bitmap.isRecycled)
+    }
+
     @Test fun pinnedAndRetiredDisplayFramesShareTheSameBudgetAndAreNotRecycled() {
         val cache = ArtworkMemoryCache(limitBytes = 32, limitEntries = 2)
         val old = cache.putAndAcquire("a", bitmap())

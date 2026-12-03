@@ -1,8 +1,9 @@
 package io.github.onlinemo.meloxwatch.data.themes
 
+import io.github.onlinemo.meloxwatch.data.local.MemoryLeasePins
+
 import android.graphics.Bitmap
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkLimits
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** One injected owner accounts for source, work buffers, cache, display and retired leases. */
 class ThemeBitmapOwner(
@@ -151,8 +152,9 @@ class ThemeBitmapLease internal constructor(
     internal val owner: ThemeBitmapOwner,
     private val release: () -> Unit,
 ) : AutoCloseable {
-    private val closed = AtomicBoolean(false)
-    override fun close() { if (closed.compareAndSet(false, true)) release() }
+    private val pins = MemoryLeasePins(release)
+    internal fun retain(): AutoCloseable? = pins.retain()
+    override fun close() = pins.close()
 }
 
 data class ThemeBitmapUsage(val occupiedBytes: Long, val cachedBytes: Long, val retiredBytes: Long, val entries: Int, val leases: Int)

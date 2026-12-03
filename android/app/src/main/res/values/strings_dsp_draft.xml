@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dsp_recovered_draft">Unsaved sound changes were retained. Read saved values, then review to continue editing.</string>
+    <string name="dsp_review_draft">Review recovered changes</string>
+    <string name="dsp_discard_draft">Discard recovered changes</string>
+    <string name="dsp_recovered_conflict">Saved values changed. The earlier draft is kept for review; discard it to edit current values.</string>
+</resources>

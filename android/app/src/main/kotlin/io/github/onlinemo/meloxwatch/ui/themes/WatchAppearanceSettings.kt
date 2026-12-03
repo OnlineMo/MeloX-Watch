@@ -384,6 +384,8 @@ private fun LayoutSettings(state: AppearanceEditorState, model: AppearanceViewMo
 @Composable
 private fun PlaybackDisplaySettings(state: AppearanceEditorState, model: AppearanceViewModel) {
     val options = state.draftAppearance
+    WatchSwitchRow(stringResource(R.string.appearance_dynamic_blur), options.dynamicBlurEnabled, state.editable,
+        onChange = { model.changeAppearance(options.copy(dynamicBlurEnabled = it)) })
     WatchSwitchRow(stringResource(R.string.appearance_show_volume_button), options.showVolumeButton, state.editable,
         onChange = { model.changeAppearance(options.copy(showVolumeButton = it)) })
     WatchText(stringResource(R.string.appearance_volume_button_help))

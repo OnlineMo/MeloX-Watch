@@ -60,19 +60,22 @@ internal fun supportsWatchReferenceHeader(width: Float, height: Float, round: Bo
 
 @Composable
 internal fun WatchScrollingHeader(title: String?, leftLabel: String, leftGlyph: WatchGlyph = WatchGlyph.BACK,
-    onLeft: () -> Unit, clockDescription: (String) -> String, onScrollToTop: () -> Unit) {
-    WatchNavigationRow(leftLabel, leftGlyph, onClick = onLeft)
-    val clock = watchReferenceClock()
+    onLeft: () -> Unit, clockDescription: (String) -> String, onScrollToTop: () -> Unit,
+    visible: Boolean = true) {
+    WatchNavigationRow(leftLabel, leftGlyph, onClick = { if (visible) onLeft() })
+    val clock = watchReferenceClock(visible)
     val powerStatus = watchPowerSaveStatusText(LocalWatchPowerSnapshot.current)
-    WatchActionRow(stringResource(R.string.watch_power_clock_status, clockDescription(clock), powerStatus), onClick = onScrollToTop)
+    WatchActionRow(stringResource(R.string.watch_power_clock_status, clockDescription(clock), powerStatus),
+        onClick = { if (visible) onScrollToTop() })
     if (title != null) WatchSectionTitle(title)
 }
 
 @Composable
-private fun watchReferenceClock(): String {
+private fun watchReferenceClock(visible: Boolean = true): String {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val format = remember { DateTimeFormatter.ofPattern("H:mm", Locale.ROOT) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
         while (isActive) {
             now = System.currentTimeMillis()
             delay(60_000L - Math.floorMod(now, 60_000L))
@@ -98,11 +101,11 @@ internal fun WatchReferenceHeader(
     onRight: (() -> Unit)? = null,
     centeredClock: Boolean = onRight != null,
 ) {
-    if (!visible) return
+    if (!visible && !LocalWatchPlaybackDrawing.current) return
     val colors = LocalWatchThemeColors.current
     val fonts = LocalWatchThemeFonts.current
     val titleColor = if (themeContrast(colors.accent.toArgb(), colors.background.toArgb()) >= 4.5) colors.accent else colors.text
-    val clock = watchReferenceClock()
+    val clock = watchReferenceClock(visible)
     val powerSnapshot = LocalWatchPowerSnapshot.current
     val clockStatus = stringResource(R.string.watch_power_clock_status, clockDescription(clock), watchPowerSaveStatusText(powerSnapshot))
     val clockInteraction = remember { MutableInteractionSource() }
@@ -120,10 +123,10 @@ internal fun WatchReferenceHeader(
         val upward = if (round) 6.5.dp else 0.dp
         WatchCircleButton(leftLabel, leftGlyph,
             modifier = Modifier.absoluteOffset(left - targetInset + inward, top - targetInset - upward),
-            visualSize = disc, visualOffset = DpOffset(-inward, upward), onClick = onLeft)
+            visualSize = disc, visualOffset = DpOffset(-inward, upward), onClick = { if (visible) onLeft() })
         if (rightLabel != null && onRight != null) WatchCircleButton(rightLabel, rightGlyph,
             modifier = Modifier.absoluteOffset(screenWidth - left - disc - targetInset - inward, top - targetInset - upward),
-            enabled = rightEnabled, visualSize = disc, visualOffset = DpOffset(inward, upward), onClick = onRight)
+            enabled = rightEnabled, visualSize = disc, visualOffset = DpOffset(inward, upward), onClick = { if (visible) onRight() })
 
         val clockWidth = maxOf(48.dp, minOf(48.dp * maxOf(1f, LocalDensity.current.fontScale), screenWidth * 0.45f))
         val clockLeft = if (round || centeredClock) (screenWidth - clockWidth) / 2f else screenWidth - 16.dp - clockWidth
@@ -133,7 +136,7 @@ internal fun WatchReferenceHeader(
             .then(if (clockFocused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier)
             .semantics { contentDescription = clockStatus }
             .clickable(interactionSource = clockInteraction, indication = null, role = Role.Button,
-                onClick = onScrollToTop), contentAlignment = Alignment.TopCenter) {
+                onClick = { if (visible) onScrollToTop() }), contentAlignment = Alignment.TopCenter) {
             BasicText(clock, Modifier.absoluteOffset(y = if (round) 10.dp else 14.dp), style = TextStyle(
                 color = colors.text, fontFamily = fonts.originalFamily, fontWeight = FontWeight.SemiBold,
                 fontSynthesis = FontSynthesis.None, fontSize = if (round) 15.sp else 16.sp, lineHeight = 18.sp))

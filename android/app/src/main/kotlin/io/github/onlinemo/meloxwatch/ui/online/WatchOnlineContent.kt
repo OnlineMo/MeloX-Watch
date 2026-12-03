@@ -4,6 +4,7 @@
 package io.github.onlinemo.meloxwatch.ui.online
 
 import io.github.onlinemo.meloxwatch.ui.watch.watchHeaderBackdropChanges
+import io.github.onlinemo.meloxwatch.ui.watch.watchPlaybackArtwork
 
 import androidx.compose.foundation.Canvas
 import androidx.annotation.PluralsRes
@@ -78,6 +79,8 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 internal fun LazyListScope.onlineContent(state: OnlineUiState, model: OnlineViewModel, visible: Boolean,
     visibleKeys: List<Any> = emptyList(),
@@ -280,15 +283,21 @@ internal fun WatchBoundedArtwork(identity: Any?, edge: Dp, visible: Boolean,
     LaunchedEffect(holder, visible) {
         holder.close()
         bitmapRevision += 1L
+        var acquired: ThemeBitmapLease? = null
         if (visible && identity != null) try {
-            holder.lease = acquire(targetPx)
+            acquired = acquire(targetPx)
+            currentCoroutineContext().ensureActive()
+            holder.lease = acquired
+            acquired = null
             bitmapRevision += 1L
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { }
+        finally { acquired?.close() }
     }
     DisposableEffect(holder) { onDispose { holder.close() } }
     val colors = LocalWatchThemeColors.current
-    Box(Modifier.size(edge).clip(RoundedCornerShape(8.dp)).watchHeaderBackdropChanges().background(colors.surface), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(edge).clip(RoundedCornerShape(8.dp)).watchPlaybackArtwork(holder.lease, visible)
+        .watchHeaderBackdropChanges().background(colors.surface), contentAlignment = Alignment.Center) {
         val image = remember(holder, bitmapRevision) { holder.lease?.bitmap }
         if (image != null && !image.isRecycled) Image(image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Canvas(Modifier.size(minOf(edge * .4f, 36.dp))) {

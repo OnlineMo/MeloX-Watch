@@ -26,6 +26,7 @@ enum class ListeningClear { HISTORY, STATISTICS }
 
 data class ListeningUiState(
     val summary: ListeningSummary? = null,
+    val currentSummary: Boolean = false,
     val today: ListeningTodaySummary? = null,
     val history: ListeningHistoryPage? = null,
     val tracks: ListeningTrackPage? = null,
@@ -43,6 +44,7 @@ class ListeningViewModel(application: Application) : AndroidViewModel(applicatio
     private val mutableState = MutableStateFlow(ListeningUiState())
     val uiState = mutableState.asStateFlow()
     private var visibleScreen: LibraryScreen? = null
+    private var summaryOnly = false
     private var observer: Job? = null
     private var query: Job? = null
     private var todayQuery: Job? = null
@@ -51,10 +53,24 @@ class ListeningViewModel(application: Application) : AndroidViewModel(applicatio
     private var generation = 0L
     private var summaryObservationRevision = 0L
 
-    fun onVisible(screen: LibraryScreen) {
-        if (visibleScreen == screen) return
+    fun onVisible(screen: LibraryScreen) = startVisible(screen, summary = false)
+
+    /** The home tile observes only the cumulative summary; it never pages history or statistics. */
+    fun onSummaryVisible() = startVisible(LibraryScreen.ALL, summary = true)
+
+    fun retrySummary() {
+        if (!summaryOnly || visibleScreen == null) return
+        onHidden()
+        onSummaryVisible()
+    }
+
+    private fun startVisible(screen: LibraryScreen, summary: Boolean) {
+        if (visibleScreen == screen && summaryOnly == summary) return
         onHidden()
         visibleScreen = screen
+        summaryOnly = summary
+        if (summary) mutableState.update { it.copy(summary = null, currentSummary = false, today = null, loading = true,
+            issue = null, previousData = false, clear = null, expectedClearEpoch = null) }
         val token = generation
         observer = viewModelScope.launch {
             try { repository.observeSummary().collect { summary ->
@@ -62,13 +78,19 @@ class ListeningViewModel(application: Application) : AndroidViewModel(applicatio
                 if (isOlderSummary(summary, mutableState.value.summary)) return@collect
                 summaryObservationRevision += 1L
                 mutableState.update { state ->
-                    mergeSummary(state, summary)
+                    val merged = mergeSummary(state, summary)
+                    if (summaryOnly) merged.copy(currentSummary = true, loading = false, issue = null, previousData = false) else merged
                 }
-                refreshToday()
+                if (!summaryOnly) refreshToday()
             } } catch (error: CancellationException) { throw error }
-            catch (error: Exception) { if (token == generation) failure(error) }
+            catch (error: Exception) {
+                if (token == generation) {
+                    failure(error)
+                    if (summaryOnly) mutableState.update { it.copy(loading = false) }
+                }
+            }
         }
-        if (screen == LibraryScreen.STATISTICS) {
+        if (!summary && screen == LibraryScreen.STATISTICS) {
             dateObserver = viewModelScope.launch {
                 while (isActive) {
                     delay(60_000L)
@@ -79,24 +101,32 @@ class ListeningViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
-        reload()
+        if (!summary) reload()
     }
 
     fun onHidden() {
+        val hadSummary = summaryOnly
         generation += 1L
         visibleScreen = null
+        summaryOnly = false
         observer?.cancel(); observer = null
         query?.cancel(); query = null
         todayQuery?.cancel(); todayQuery = null
         dateObserver?.cancel(); dateObserver = null
         todayRequested = false
-        mutableState.update { it.copy(loading = false, clear = null, expectedClearEpoch = null) }
+        mutableState.update {
+            if (hadSummary) it.copy(summary = null, currentSummary = false, today = null, loading = false, issue = null,
+                previousData = false, clear = null, expectedClearEpoch = null)
+            else it.copy(loading = false, clear = null, expectedClearEpoch = null)
+        }
     }
 
     fun reload() = read { token, screen ->
         val observedRevision = summaryObservationRevision
         val summary = repository.summary()
-        if (screen == LibraryScreen.HISTORY) {
+        if (summaryOnly) {
+            publishRead(token, observedRevision, summary) { it.copy(currentSummary = true, previousData = false) }
+        } else if (screen == LibraryScreen.HISTORY) {
             val history = repository.historyPage()
             publishRead(token, observedRevision, summary) { it.copy(history = history) }
         } else {

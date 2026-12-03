@@ -28,6 +28,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Exact synthetic v1 envelopes remain independent of the extended encoder. */
@@ -37,6 +38,7 @@ class AppearanceBackgroundCodecCompatibilityTest {
         val restoredAppearance = AppearancePreferencesCodec.decode(PreferencesSerializer.readFrom(Buffer().write(nativeAppearance)))
         assertNull(restoredAppearance.issue)
         assertEquals(AppearanceBackgroundLegacyFixtures.appearance, restoredAppearance.settings)
+        assertTrue(restoredAppearance.effective.dynamicBlurEnabled)
         assertArrayEquals(nativeAppearance, nativeBytes(AppearancePreferencesCodec.encode(checkNotNull(restoredAppearance.settings))))
 
         val nativeBackground = AppearanceBackgroundLegacyFixtures.backgroundNative()
@@ -104,6 +106,7 @@ class AppearanceBackgroundCodecCompatibilityTest {
         assertNull(read.issue)
         assertEquals(expected, read.settings)
         assertEquals(true, read.effective.showVolumeButton)
+        assertTrue(read.effective.dynamicBlurEnabled)
         assertArrayEquals(originalNative, nativeBytes(AppearancePreferencesCodec.encode(checkNotNull(read.settings))))
 
         val originalPortable = """{"key":"appearance","kind":"PREFERENCE","values":{"appearanceVersion":2,"compactPlaybackTitle":true,"horizontalMarginDp":4,"language":"ENGLISH","lyricsKeepBright":false,"scalePercent":110,"showArtist":false,"shrinkPaused":true,"verticalMarginDp":7}}""".toByteArray(Charsets.UTF_8)
@@ -145,8 +148,47 @@ class AppearanceBackgroundCodecCompatibilityTest {
         }
         expectBackupIssue(BackupIssue.UNSUPPORTED_VERSION) {
             BackupPreferencesCodec.validate(BackupRecord(portable.kind, portable.key,
-                portable.values + ("appearanceVersion" to BackupCell.Integer(4L))))
+                portable.values + ("appearanceVersion" to BackupCell.Integer(5L))))
         }
+    }
+
+    @Test fun disabledDynamicBlurUsesCompleteVersionFourAndEnablingItKeepsPriorCanonicalBytes(): Unit = runBlocking {
+        val enabled = AppearanceBackgroundLegacyFixtures.appearance.copy(options =
+            AppearanceBackgroundLegacyFixtures.appearance.options.copy(shrinkPaused = true, showArtist = false, showVolumeButton = false))
+        val originalNative = nativeBytes(AppearancePreferencesCodec.encode(enabled))
+        val originalPortable = BackupJsonCodec.record(BackupPreferencesCodec.appearance(enabled.options))
+        val disabled = enabled.copy(options = enabled.options.copy(dynamicBlurEnabled = false))
+        val stored = AppearancePreferencesCodec.encode(disabled)
+        assertEquals(4, stored[intPreferencesKey("schema")])
+        assertEquals(false, stored[booleanPreferencesKey("dynamic_blur_enabled")])
+        val decoded = AppearancePreferencesCodec.decode(PreferencesSerializer.readFrom(Buffer().write(nativeBytes(stored))))
+        assertNull(decoded.issue)
+        assertEquals(disabled, decoded.settings)
+        assertEquals(AppearanceIssue.INVALID_SETTINGS, AppearancePreferencesCodec.decode(stored.toMutablePreferences().apply {
+            remove(booleanPreferencesKey("dynamic_blur_enabled"))
+        }).issue)
+
+        val portable = BackupPreferencesCodec.appearance(disabled.options)
+        assertEquals(BackupCell.Integer(4L), portable.values["appearanceVersion"])
+        val encodedPortable = BackupJsonCodec.record(portable)
+        val parsed = BackupJsonCodec.readRecord(encodedPortable)
+        assertEquals(disabled.options, BackupPreferencesCodec.appearance(parsed))
+        assertArrayEquals(encodedPortable, BackupJsonCodec.record(canonicalConfigPreference(parsed)))
+        expectBackupIssue(BackupIssue.INVALID_INPUT) {
+            BackupPreferencesCodec.appearance(BackupRecord(portable.kind, portable.key, portable.values - "showVolumeButton"))
+        }
+        expectBackupIssue(BackupIssue.INVALID_INPUT) {
+            BackupPreferencesCodec.appearance(BackupRecord(portable.kind, portable.key,
+                portable.values + ("dynamicBlurEnabled" to BackupCell.Flag(true))))
+        }
+        assertArrayEquals(originalNative, nativeBytes(AppearancePreferencesCodec.encode(disabled.copy(
+            options = disabled.options.copy(dynamicBlurEnabled = true)))))
+        assertArrayEquals(originalPortable, BackupJsonCodec.record(BackupPreferencesCodec.appearance(disabled.options.copy(dynamicBlurEnabled = true))))
+
+        val defaultsOff = AppearanceSettings(options = AppearanceOptions(dynamicBlurEnabled = false))
+        val defaultsNative = AppearancePreferencesCodec.encode(defaultsOff)
+        assertEquals(true, defaultsNative[booleanPreferencesKey("show_volume_button")])
+        assertEquals(defaultsOff, AppearancePreferencesCodec.decode(defaultsNative).settings)
     }
 
     private suspend fun nativeBytes(value: Preferences): ByteArray = Buffer().let {

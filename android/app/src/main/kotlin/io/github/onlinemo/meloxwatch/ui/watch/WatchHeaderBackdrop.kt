@@ -187,7 +187,8 @@ internal fun rememberWatchHeaderBackdrop(topInset: Dp, list: WatchListState,
     enabled: Boolean): WatchHeaderBackdrop? {
     val host = LocalWatchHeaderBackdropHost.current
     val powerSave = LocalWatchPowerSnapshot.current.powerSaveMode == true
-    if (!enabled || powerSave || WatchHeaderBackdropFailure.disabled || Build.VERSION.SDK_INT < 28 ||
+    val appearance = LocalWatchAppearance.current
+    if (!enabled || !appearance.dynamicBlurEnabled || powerSave || WatchHeaderBackdropFailure.disabled || Build.VERSION.SDK_INT < 28 ||
         host == null || host.page?.visibleNow != true) return null
     val app = LocalContext.current.applicationContext as? MeloXApplication ?: return null
     val graphics = LocalGraphicsContext.current
@@ -197,7 +198,6 @@ internal fun rememberWatchHeaderBackdrop(topInset: Dp, list: WatchListState,
     val window = LocalWindowInfo.current.containerSize
     val colors = LocalWatchThemeColors.current
     val fonts = LocalWatchThemeFonts.current
-    val appearance = LocalWatchAppearance.current
     val parentScope = rememberCoroutineScope()
     val height = topInset + watchSpacing(8.dp)
     val sigma = with(density) { watchSpacing(7.dp).toPx() }
