@@ -523,8 +523,11 @@ class MainActivity : ComponentActivity() {
                     ProbeEdgeBackScope(actual.page, exactActivity, exactRuntime.sourceEpoch.value, exactRuntime.windowEpoch.value)
                 } else null
             }, blocked = ::edgeBackUiBlocked, hideUi = ::hideEdgeBackUi, restoreUi = ::restoreEdgeBackUi,
-            dispatchBack = { onBackPressedDispatcher.onBackPressed() },
-            releaseInput = { token -> probeViewModel.endPageMotion(token) })
+            dispatchBack = { token -> onlineViewModel.dispatchEdgeBack(token) { onBackPressedDispatcher.onBackPressed() } },
+            releaseInput = { token ->
+                onlineViewModel.releaseEdgeBack(token)
+                probeViewModel.endPageMotion(token)
+            })
         setContent {
             DebugRoundMaskFrame(debugRoundMask.value) {
                 val appearanceState by appearanceViewModel.state.collectAsStateWithLifecycle()
@@ -639,7 +642,9 @@ class MainActivity : ComponentActivity() {
             page == ProbePage.SETTINGS_LIBRARY,
             libraryViewModel.navigation.value)
         if (page == ProbePage.SEARCH && !onlineViewModel.isSharedSearchPage) onlineViewModel.prepareSharedSearch()
-        onlineViewModel.setVisible(visible && page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH))
+        val onlinePage = page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH)
+        onlineViewModel.setVisible(visible && onlinePage, retainEdgeBack = edgeBackInProgress && onlinePage &&
+            featureForeground && watchWindowRuntime?.visibility?.value?.visible == true)
         radioViewModel.setVisible(visible && page == ProbePage.RADIO)
         if (::metingSettingsViewModel.isInitialized) metingSettingsViewModel.setVisible(visible && page == ProbePage.METING)
         if (::metadataLookupViewModel.isInitialized && (!visible || page !in setOf(ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP))) {
@@ -707,9 +712,8 @@ class MainActivity : ComponentActivity() {
         val lists = playlistsViewModel.uiState.value
         return when (actual.page) {
             ProbePage.RADIO -> radioViewModel.state.value.confirmation != null || radioViewModel.state.value.cleanupPending
-            ProbePage.ONLINE, ProbePage.LISTEN_NOW -> onlineViewModel.state.value.screen != OnlineScreen.HOME
-            ProbePage.SEARCH -> onlineViewModel.state.value.screen !in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG) ||
-                local.playDraft != null || local.playPreparing
+            ProbePage.ONLINE, ProbePage.LISTEN_NOW -> onlineViewModel.edgeBackBlocked
+            ProbePage.SEARCH -> onlineViewModel.edgeBackBlocked || local.playDraft != null || local.playPreparing
             ProbePage.LIBRARY -> local.sortEdit != null || local.playDraft != null || local.playPreparing ||
                 files.draft != null || files.editor != null || files.preview != null || files.recovery != null ||
                 local.screen == LibraryScreen.SOURCES && (source.selected != null || source.importPreview != null ||
@@ -742,8 +746,11 @@ class MainActivity : ComponentActivity() {
 
     private fun hideEdgeBackUi(token: Any) {
         val presentation = uiPresentationBinding ?: error("Page motion has no current presentation")
-        check(probeViewModel.beginPageMotion(token, presentation)) { "Page motion admission is unavailable" }
         val route = probeViewModel.uiState.value.page
+        val admitted = if (route in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH)) {
+            onlineViewModel.suspendForEdgeBack(token) { probeViewModel.beginPageMotion(token, presentation) }
+        } else probeViewModel.beginPageMotion(token, presentation)
+        check(admitted) { "Page motion admission is unavailable" }
         val localScreen = libraryViewModel.uiState.value.screen
         edgeUiTransitions(
             ::updateFeatureVisibility,

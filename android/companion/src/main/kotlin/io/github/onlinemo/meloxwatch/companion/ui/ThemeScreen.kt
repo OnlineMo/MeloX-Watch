@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -215,8 +216,12 @@ private fun DrawScope.drawThemeIcon(role: CompanionIconRole, color: Color) {
             drawLine(color, point(.84f, .16f), point(.84f, .84f), edge * .09f, StrokeCap.Round)
         }
         CompanionIconRole.BACK -> {
-            drawLine(color, point(.68f, .18f), point(.28f, .5f), edge * .09f, StrokeCap.Round)
-            drawLine(color, point(.28f, .5f), point(.68f, .82f), edge * .09f, StrokeCap.Round)
+            val path = Path().apply {
+                moveTo(edge * .68f, edge * .18f)
+                lineTo(edge * .28f, edge * .5f)
+                lineTo(edge * .68f, edge * .82f)
+            }
+            drawPath(path, color, style = Stroke(edge * .09f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         CompanionIconRole.MENU, CompanionIconRole.LYRICS, CompanionIconRole.QUEUE -> {
             for (line in 0..2) {

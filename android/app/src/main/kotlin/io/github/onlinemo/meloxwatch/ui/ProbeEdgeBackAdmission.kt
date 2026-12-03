@@ -29,7 +29,7 @@ internal class ProbeEdgeBackAdmission(
     private val blocked: () -> Boolean,
     private val hideUi: (Any) -> Unit,
     private val restoreUi: () -> Unit,
-    private val dispatchBack: () -> Unit,
+    private val dispatchBack: (Any) -> Unit,
     private val releaseInput: (Any) -> Unit = {},
 ) : AutoCloseable {
     private class Visit(val scope: ProbeEdgeBackScope, val selection: ProbePageRuntime.SelectionBinding,
@@ -180,7 +180,7 @@ internal class ProbeEdgeBackAdmission(
             if (isCurrent(token)) {
                 // Producer callbacks during dispatch must not restore UI before the dispatcher returns.
                 visit.dispatching = true
-                dispatchBack()
+                dispatchBack(visit)
             }
         } finally {
             visit.dispatching = false

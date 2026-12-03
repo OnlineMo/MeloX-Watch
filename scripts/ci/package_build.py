@@ -138,6 +138,8 @@ def start(mode, root=ROOT, legacy=None, *, lint_first=False):
              'source_input_hashes': source_hashes(root), 'input_hashes': input_hashes(root),
              'started_monotonic_seconds': started, 'deadline_monotonic_seconds': started + limit,
              'overall_limit_seconds': limit, 'collection': admission, 'completed': [], 'status': 'active'}
+    state['single_debug_graph'] = mode == 'debug' and admission is None and not lint_first
+    state['debug_output_hashes'] = None
     state['debug_test_evidence'] = None
     require(time.monotonic() < state['deadline_monotonic_seconds'], 'Package admission exhausted its cost budget')
     digest = write_state(root, state)
@@ -157,6 +159,9 @@ def load_state(root, digest):
     require(type(state.get('lint_first')) is bool and
             (not state['lint_first'] or state['mode'] == 'debug' and state['collection'] is None),
             'Package lint-first admission is invalid')
+    require(type(state.get('single_debug_graph')) is bool and state['single_debug_graph'] ==
+            (state['mode'] == 'debug' and state['collection'] is None and not state['lint_first']),
+            'Package single-graph admission is invalid')
     require(exact_data(state['binding'], context(root, state['mode'])) and
             exact_data(state['plan'], project_plan(root, state['binding']['build_sha'])),
             'Package stage uses a different source or run')
@@ -240,19 +245,30 @@ def execute_stage(root, state, stage, before, legacy):
             begin_debug(root)
         elif stage in ('assemble', 'lint-build'):
             validate_debug(safe_path(root, DEBUG_REPORT + '/' + ARCHIVE_FILE, file=True), state['binding'], state['debug_test_evidence'])
+        if stage == 'lint-build' and state['single_debug_graph']:
+            require(state['debug_output_hashes'] is not None and
+                    debug_output_hashes(root, state['plan']) == state['debug_output_hashes'],
+                    'Single-graph Debug outputs changed before their stage receipt')
+            require(source_hashes(root) == state['source_input_hashes'], 'Package build changed its frozen source')
+            require(input_hashes(root) == before, 'Normal package build changed strict dependency/schema bytes')
+            return
         if stage == 'lint':
             tasks = tasks_debug_lint(state['plan'])
         elif stage == 'test-debug':
             tasks = tasks_debug_tests(state['plan'])
+            if state['single_debug_graph']:
+                tasks += tasks_outputs(state)
         elif stage == 'assemble':
             tasks = tasks_debug_assemble(state['plan'])
         else:
             tasks = tasks_outputs(state)
         environment = legacy.gradle_environment(unsigned=state['binding']['event'] != 'pull_request' or state['collection'] is not None)
-        for name in ('CI_DEPENDENCY_PACKAGE_REQUEST_SHA256', 'CI_DEPENDENCY_PACKAGE_VARIANTS', 'CI_PACKAGE_FRESH_ROOM_SCHEMA', 'CI_PACKAGE_DEBUG_BINDING'):
+        for name in ('CI_DEPENDENCY_PACKAGE_REQUEST_SHA256', 'CI_DEPENDENCY_PACKAGE_VARIANTS', 'CI_PACKAGE_FRESH_ROOM_SCHEMA', 'CI_PACKAGE_DEBUG_BINDING', 'CI_PACKAGE_SINGLE_DEBUG_GRAPH'):
             environment.pop(name, None)
         if stage == 'test-debug':
             environment['CI_PACKAGE_DEBUG_BINDING'] = json.dumps(state['binding'], sort_keys=True, separators=(',', ':'), allow_nan=False)
+            if state['single_debug_graph']:
+                environment['CI_PACKAGE_SINGLE_DEBUG_GRAPH'] = 'true'
         command = legacy.gradle_command(tasks)
         # App modules own separate outputs; the existing worker cap still bounds parallel work.
         if state['mode'] == 'debug' and state['collection'] is None:
@@ -260,13 +276,24 @@ def execute_stage(root, state, stage, before, legacy):
         if stage == 'test-debug':
             # Keep independent application scopes in one invocation; its failure still gates later stages.
             command.append('--continue')
-        legacy.run_gradle(command, cwd=Path(root) / 'android', env=environment,
-                          phase='package-' + stage, build_sha=state['binding']['build_sha'],
-                          total_deadline=state['deadline_monotonic_seconds'],
-                          overall_limit_seconds=state['overall_limit_seconds'])
+        try:
+            legacy.run_gradle(command, cwd=Path(root) / 'android', env=environment,
+                              phase='package-' + stage, build_sha=state['binding']['build_sha'],
+                              total_deadline=state['deadline_monotonic_seconds'],
+                              overall_limit_seconds=state['overall_limit_seconds'])
+        except Exception:
+            if stage == 'test-debug' and state['single_debug_graph']:
+                try:
+                    # Preserve already successful Test originals if later lint/output work fails.
+                    state['debug_test_evidence'] = collect_debug(root, state['binding'])
+                except Exception:
+                    pass
+            raise
         require(source_hashes(root) == state['source_input_hashes'], 'Package build changed its frozen source')
         if stage == 'test-debug':
             state['debug_test_evidence'] = collect_debug(root, state['binding'])
+            if state['single_debug_graph']:
+                state['debug_output_hashes'] = debug_output_hashes(root, state['plan'])
         require(input_hashes(root) == before, 'Normal package build changed strict dependency/schema bytes')
     else:
         if state['collection'] is not None:
@@ -274,6 +301,21 @@ def execute_stage(root, state, stage, before, legacy):
             seal(root, state)
         else:
             export(root, state)
+
+
+def debug_output_hashes(root, plan):
+    result = {}
+    for role in plan['application_roles']:
+        spec = SPECS[role]
+        directory = safe_path(root, 'android/' + spec['module'] + '/build/outputs/apk/' + spec['flavor'] + '/debug')
+        apks = list(directory.glob('*.apk'))
+        require(len(apks) == 1, 'Single-graph Debug requires one APK per role')
+        lint = safe_path(root, 'android/' + spec['module'] + '/build/reports/lint-results-' + spec['flavor'] + 'Debug.xml', file=True)
+        apk = safe_path(root, apks[0].relative_to(root).as_posix(), file=True)
+        for path in (apk, lint):
+            require(0 < path.stat().st_size <= 256 * 1024 * 1024, 'Single-graph Debug output exceeds its bound')
+            result[path.relative_to(root).as_posix()] = sha256(path)
+    return result
 
 
 def tasks_debug_tests(plan):
@@ -302,6 +344,9 @@ def export(root, state):
     require(state['binding'] == context(root, state['mode']) and state['source_input_hashes'] == source_hashes(root),
             'Package export binding changed')
     from package_test_evidence import ARCHIVE_FILE, REPORT as DEBUG_REPORT, validate_archive as validate_debug
+    if state['single_debug_graph']:
+        require(state['debug_output_hashes'] is not None and debug_output_hashes(root, state['plan']) == state['debug_output_hashes'],
+                'Single-graph Debug outputs changed before export')
     debug_archive = safe_path(root, DEBUG_REPORT + '/' + ARCHIVE_FILE, file=True)
     validate_debug(debug_archive, state['binding'], state['debug_test_evidence'])
     tools = build_tools(state['toolchain'])

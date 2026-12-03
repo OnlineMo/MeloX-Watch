@@ -32,8 +32,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -319,9 +320,12 @@ private fun LibraryLocalRootRow(state: LibraryUiState, onClick: () -> Unit) {
                     label(Modifier.weight(1f))
                     Canvas(Modifier.size(disclosureSize)) {
                         val color = colors.text.copy(alpha = 0.36f)
-                        val middle = Offset(size.width * 0.65f, size.height * 0.5f)
-                        drawLine(color, Offset(size.width * 0.35f, size.height * 0.2f), middle, strokeWidth = 2.dp.toPx())
-                        drawLine(color, middle, Offset(size.width * 0.35f, size.height * 0.8f), strokeWidth = 2.dp.toPx())
+                        val path = Path().apply {
+                            moveTo(size.width * 0.35f, size.height * 0.2f)
+                            lineTo(size.width * 0.65f, size.height * 0.5f)
+                            lineTo(size.width * 0.35f, size.height * 0.8f)
+                        }
+                        drawPath(path, color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                     }
                 }
             } else {

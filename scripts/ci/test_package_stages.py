@@ -104,6 +104,10 @@ class PackageStageTests(unittest.TestCase):
             for role in ('watch', 'phone'):
                 self.write(package_test_evidence.REPORT + '/' + role + '-task-result.json', archive.read(role + '/task-result.json'))
                 self.write(package_test_evidence.junit_directory(role) + '/TEST-Fixture.xml', archive.read(role + '/junit/TEST-Fixture.xml'))
+        if environment.get('CI_PACKAGE_SINGLE_DEBUG_GRAPH') == 'true':
+            for role, module, flavor in [('watch', 'app', 'watchAndroid'), ('phone', 'companion', 'phoneAndroid')]:
+                self.write('android/' + module + '/build/outputs/apk/' + flavor + '/debug/' + role + '.apk', b'fixture APK bytes')
+                self.write('android/' + module + '/build/reports/lint-results-' + flavor + 'Debug.xml', '<issues/>')
 
     def acquire_fixture(self, state, bad_lock=False):
         request = state['collection']['request']
@@ -470,7 +474,7 @@ class PackageStageTests(unittest.TestCase):
         self.assertEqual(self.legacy.run_gradle.call_count, 2)
         self.assertFalse((self.root / 'artifacts').exists())
 
-    def test_default_debug_keeps_the_legacy_sequence_and_deadline(self):
+    def test_normal_debug_uses_one_graph_and_keeps_stage_receipts_on_the_original_deadline(self):
         self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
         self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
         self.commit('fixture admitted package inputs')
@@ -483,15 +487,54 @@ class PackageStageTests(unittest.TestCase):
                 package_build.run_stage('seal', digest, self.root, self.legacy)
                 export.assert_called_once()
         calls = self.legacy.run_gradle.call_args_list
-        self.assertEqual([call.kwargs['phase'] for call in calls], ['package-test-debug', 'package-lint-build'])
-        self.assertTrue(all(call.args[0].count('--parallel') == 1 for call in calls))
-        self.assertEqual([item for item in calls[1].args[0] if item.startswith(':')],
-                         [':app:lintWatchAndroidDebug', ':app:assembleWatchAndroidDebug',
+        self.assertEqual([call.kwargs['phase'] for call in calls], ['package-test-debug'])
+        self.assertEqual(calls[0].args[0].count('--parallel'), 1)
+        self.assertEqual(calls[0].args[0].count('--continue'), 1)
+        self.assertEqual(calls[0].kwargs['env']['CI_PACKAGE_SINGLE_DEBUG_GRAPH'], 'true')
+        self.assertEqual([item for item in calls[0].args[0] if item.startswith(':')],
+                         [':app:testWatchAndroidDebugUnitTest', ':companion:testPhoneAndroidDebugUnitTest',
+                          ':app:lintWatchAndroidDebug', ':app:assembleWatchAndroidDebug',
                           ':companion:lintPhoneAndroidDebug', ':companion:assemblePhoneAndroidDebug'])
         self.assertTrue(all(call.kwargs['total_deadline'] == state['deadline_monotonic_seconds'] and
                             call.kwargs['overall_limit_seconds'] == 1200 for call in calls))
         self.assertEqual(json.loads((self.root / package_build.SESSION_FILE).read_text())['completed'],
                          ['test-debug', 'lint-build', 'seal'])
+
+    def test_single_graph_output_changes_block_later_receipts_without_a_second_process(self):
+        self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
+        self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
+        self.commit('fixture admitted package inputs')
+        with patch.dict(os.environ, self.environment(), clear=True):
+            state, digest = package_build.start('debug', self.root, self.legacy)
+            digest = package_build.run_stage('test-debug', digest, self.root, self.legacy)
+            self.write('android/companion/build/outputs/apk/phoneAndroid/debug/phone.apk', b'changed fixture APK')
+            with self.assertRaisesRegex(ValueError, 'outputs changed'):
+                package_build.run_stage('lint-build', digest, self.root, self.legacy)
+        self.assertEqual(self.legacy.run_gradle.call_count, 1)
+        self.assertEqual(json.loads((self.root / package_build.SESSION_FILE).read_bytes())['status'], 'failed')
+        self.assertFalse((self.root / 'artifacts').exists())
+
+    def test_late_single_graph_failure_preserves_successful_debug_originals_and_the_primary_error(self):
+        self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
+        self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
+        self.commit('fixture admitted package inputs')
+        original = TimeoutError('fixture original graph deadline')
+        def process(command, **kwargs):
+            self.debug_fixture(kwargs['env'])
+            raise original
+        self.legacy.run_gradle.side_effect = process
+        with patch.dict(os.environ, self.environment(), clear=True):
+            state, digest = package_build.start('debug', self.root, self.legacy)
+            with self.assertRaises(TimeoutError) as caught:
+                package_build.run_stage('test-debug', digest, self.root, self.legacy)
+            self.assertIs(caught.exception, original)
+        saved = json.loads((self.root / package_build.SESSION_FILE).read_bytes())
+        self.assertEqual((saved['status'], saved['failed_stage'], saved['completed']), ('failed', 'test-debug', []))
+        self.assertIsNotNone(saved['debug_test_evidence'])
+        self.assertIsNone(saved['debug_output_hashes'])
+        self.assertTrue((self.root / package_test_evidence.REPORT / package_test_evidence.ARCHIVE_FILE).is_file())
+        self.assertEqual(self.legacy.run_gradle.call_count, 1)
+        self.assertFalse((self.root / 'artifacts').exists())
 
     def test_lint_first_rejects_candidate_collection_and_nonboolean_admission(self):
         with patch.dict(os.environ, self.environment(), clear=True):
@@ -521,6 +564,10 @@ class PackageStageTests(unittest.TestCase):
             changed_digest = package_build.write_state(self.root, changed)
             with self.assertRaisesRegex(ValueError, 'session changed'):
                 package_build.load_state(self.root, digest)
+            with self.assertRaisesRegex(ValueError, 'single-graph admission'):
+                package_build.run_stage('lint-build', changed_digest, self.root, self.legacy)
+            changed['single_debug_graph'] = True
+            changed_digest = package_build.write_state(self.root, changed)
             with self.assertRaisesRegex(ValueError, 'reordered'):
                 package_build.run_stage('lint-build', changed_digest, self.root, self.legacy)
         self.assertEqual(self.legacy.run_gradle.call_count, 1)

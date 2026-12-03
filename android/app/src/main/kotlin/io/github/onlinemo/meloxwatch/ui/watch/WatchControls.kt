@@ -46,9 +46,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
@@ -132,7 +135,7 @@ private data class WatchRowSurfaceElement(
     }
 }
 
-/** 行的实测位置直接驱动材质绘制，不增加滚动订阅或整行变换。 */
+/** 行的实测位置驱动材质与内容在同一轮等比绘制，原布局和独立触区保持。 */
 private class WatchRowSurfaceNode(var surface: WatchRowSurfaceElement) : Modifier.Node(),
     DrawModifierNode, GlobalPositionAwareModifierNode {
     override val shouldAutoInvalidate = false
@@ -181,19 +184,26 @@ private class WatchRowSurfaceNode(var surface: WatchRowSurfaceElement) : Modifie
                 horizontalInsetPx = surface.horizontalInset.toPx(),
             )
         } else Rect(Offset.Zero, size)
-        // 不透明主题底色保证收窄材质之外、仍保持原尺寸的字形可读。
-        if (bounds.width < size.width) drawRect(surface.backdrop)
-        val corner = minOf(surface.cornerRadius.toPx(), bounds.width / 2f, size.height / 2f)
-        drawRoundRect(surface.color, bounds.topLeft, bounds.size, CornerRadius(corner))
-        surface.outline?.let { color ->
-            val stroke = 1.dp.toPx()
-            if (bounds.width > stroke && size.height > stroke) {
-                drawRoundRect(color, bounds.topLeft + Offset(stroke / 2f, stroke / 2f),
-                    Size(bounds.width - stroke, size.height - stroke),
-                    CornerRadius((corner - stroke / 2f).coerceAtLeast(0f)), style = Stroke(stroke))
+        val rowScale = if (size.width > 0f) (bounds.width / size.width).coerceIn(0.5f, 1f) else 1f
+        if (rowScale < 1f) drawRect(surface.backdrop)
+        val contentScope = this
+        withTransform({
+            translate(bounds.center.x - size.width * rowScale / 2f, bounds.center.y - size.height * rowScale / 2f)
+            scale(scaleX = rowScale, scaleY = rowScale, pivot = Offset.Zero)
+        }) {
+            val corner = minOf(surface.cornerRadius.toPx(), size.width / 2f, size.height / 2f)
+            drawRoundRect(surface.color, cornerRadius = CornerRadius(corner))
+            surface.outline?.let { color ->
+                val stroke = 1.dp.toPx()
+                if (size.width > stroke && size.height > stroke) {
+                    drawRoundRect(color, Offset(stroke / 2f, stroke / 2f),
+                        Size(size.width - stroke, size.height - stroke),
+                        CornerRadius((corner - stroke / 2f).coerceAtLeast(0f)), style = Stroke(stroke))
+                }
             }
+            // 保留当前ContentDrawScope，在同一canvas变换内绘制后继内容。
+            contentScope.drawContent()
         }
-        drawContent()
     }
 }
 
@@ -659,7 +669,14 @@ private fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
             drawPath(path, color)
         }
         when (glyph) {
-            WatchGlyph.SEQUENCE -> { line(0.2f, 0.5f, 0.8f, 0.5f); line(0.6f, 0.27f, 0.82f, 0.5f); line(0.82f, 0.5f, 0.6f, 0.73f) }
+            WatchGlyph.SEQUENCE -> {
+                val path = Path().apply {
+                    moveTo(width * 0.2f, height * 0.5f); lineTo(width * 0.8f, height * 0.5f)
+                    moveTo(width * 0.6f, height * 0.27f); lineTo(width * 0.82f, height * 0.5f)
+                    lineTo(width * 0.6f, height * 0.73f)
+                }
+                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
             WatchGlyph.MENU -> for (x in listOf(5f / 24f, 0.5f, 19f / 24f))
                 drawCircle(color, width / 12f, Offset(width * x, height / 2f))
             WatchGlyph.QUEUE -> for (y in listOf(6.5f, 12f, 17.5f)) {
@@ -667,8 +684,22 @@ private fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
                 drawRoundRect(color, Offset(width * 8.6f / 24f, height * (y - 1.1f) / 24f),
                     Size(width * 12.6f / 24f, height * 2.2f / 24f), CornerRadius(width * 1.1f / 24f))
             }
-            WatchGlyph.BACK -> { line(0.65f, 0.15f, 0.3f, 0.5f); line(0.3f, 0.5f, 0.65f, 0.85f) }
-            WatchGlyph.CHEVRON -> { line(0.35f, 0.2f, 0.65f, 0.5f); line(0.65f, 0.5f, 0.35f, 0.8f) }
+            WatchGlyph.BACK -> {
+                val path = Path().apply {
+                    moveTo(width * 0.65f, height * 0.15f)
+                    lineTo(width * 0.3f, height * 0.5f)
+                    lineTo(width * 0.65f, height * 0.85f)
+                }
+                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            WatchGlyph.CHEVRON -> {
+                val path = Path().apply {
+                    moveTo(width * 0.35f, height * 0.2f)
+                    lineTo(width * 0.65f, height * 0.5f)
+                    lineTo(width * 0.35f, height * 0.8f)
+                }
+                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
             WatchGlyph.MUSIC -> {
                 line(0.35f, 0.2f, 0.8f, 0.12f); line(0.35f, 0.2f, 0.35f, 0.73f); line(0.8f, 0.12f, 0.8f, 0.65f)
                 drawCircle(color, width * 0.13f, Offset(width * 0.23f, height * 0.75f))
@@ -726,12 +757,25 @@ private fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
                 line(0.5f, 0.32f, 0.5f, 0.55f); line(0.5f, 0.55f, 0.68f, 0.55f)
             }
             WatchGlyph.TRANSFER -> {
-                line(0.3f, 0.15f, 0.3f, 0.82f); line(0.15f, 0.3f, 0.3f, 0.15f); line(0.3f, 0.15f, 0.45f, 0.3f)
-                line(0.7f, 0.18f, 0.7f, 0.85f); line(0.55f, 0.7f, 0.7f, 0.85f); line(0.7f, 0.85f, 0.85f, 0.7f)
+                val path = Path().apply {
+                    moveTo(width * 0.3f, height * 0.15f); lineTo(width * 0.3f, height * 0.82f)
+                    moveTo(width * 0.15f, height * 0.3f); lineTo(width * 0.3f, height * 0.15f)
+                    lineTo(width * 0.45f, height * 0.3f)
+                    moveTo(width * 0.7f, height * 0.18f); lineTo(width * 0.7f, height * 0.85f)
+                    moveTo(width * 0.55f, height * 0.7f); lineTo(width * 0.7f, height * 0.85f)
+                    lineTo(width * 0.85f, height * 0.7f)
+                }
+                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
             WatchGlyph.BACKUP -> {
-                line(0.5f, 0.12f, 0.5f, 0.62f); line(0.3f, 0.42f, 0.5f, 0.62f); line(0.5f, 0.62f, 0.7f, 0.42f)
-                line(0.15f, 0.62f, 0.15f, 0.85f); line(0.15f, 0.85f, 0.85f, 0.85f); line(0.85f, 0.85f, 0.85f, 0.62f)
+                val path = Path().apply {
+                    moveTo(width * 0.5f, height * 0.12f); lineTo(width * 0.5f, height * 0.62f)
+                    moveTo(width * 0.3f, height * 0.42f); lineTo(width * 0.5f, height * 0.62f)
+                    lineTo(width * 0.7f, height * 0.42f)
+                    moveTo(width * 0.15f, height * 0.62f); lineTo(width * 0.15f, height * 0.85f)
+                    lineTo(width * 0.85f, height * 0.85f); lineTo(width * 0.85f, height * 0.62f)
+                }
+                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
             WatchGlyph.SEARCH -> {
                 drawCircle(color, width * 0.27f, Offset(width * 0.4f, height * 0.4f), style = Stroke(stroke))

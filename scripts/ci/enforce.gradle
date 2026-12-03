@@ -11,6 +11,10 @@ if (gradle.gradleVersion != toolchain.getProperty('gradle.version')) {
     throw new GradleException('Gradle version differs from the cloud toolchain lock')
 }
 def packagePhase = System.getenv('MELOX_CI_BUILD_PHASE')
+def singleDebugGraph = System.getenv('CI_PACKAGE_SINGLE_DEBUG_GRAPH')
+if (singleDebugGraph != null && (singleDebugGraph != 'true' || packagePhase != 'package-test-debug')) {
+    throw new GradleException('The single Debug graph belongs only to its full test stage')
+}
 def packageDebugBinding = null
 if (packagePhase == 'package-test-debug') {
     def raw = System.getenv('CI_PACKAGE_DEBUG_BINDING')
@@ -339,6 +343,32 @@ gradle.projectsEvaluated {
             // 双端输入生产任务先完成；编译失败时两侧 Test 保持未执行。
             fullDebugTests.each { id ->
                 gradle.rootProject.tasks.getByPath(id).dependsOn(fullDebugCompileTasks)
+            }
+            if (singleDebugGraph == 'true') {
+                def tests = fullDebugTests.collect { gradle.rootProject.tasks.getByPath(it) }
+                def outputs = [':app:lintWatchAndroidDebug', ':app:assembleWatchAndroidDebug',
+                               ':companion:lintPhoneAndroidDebug', ':companion:assemblePhoneAndroidDebug']
+                    .collect { gradle.rootProject.tasks.getByPath(it) }
+                if (outputs.any { !it.enabled }) throw new GradleException('The complete Debug outputs cannot be disabled')
+                def dependencyClosure = { roots ->
+                    def found = new LinkedHashSet()
+                    def pending = new ArrayDeque(roots)
+                    while (!pending.isEmpty()) {
+                        def task = pending.removeFirst()
+                        if (!found.add(task)) continue
+                        def dependencies = (task.project as org.gradle.api.internal.project.ProjectInternal).owner.fromMutableState({ project ->
+                            new LinkedHashSet(task.taskDependencies.getDependencies(task))
+                        } as java.util.function.Function)
+                        pending.addAll(dependencies)
+                    }
+                    found
+                }
+                def testInputs = dependencyClosure(tests)
+                // Gate every output-only dependency, not just roots: no lint/packaging overlaps the test forks.
+                dependencyClosure(outputs).findAll { !testInputs.contains(it) }.each { it.dependsOn(tests) }
+                gradle.taskGraph.whenReady { graph ->
+                    if (outputs.any { !graph.hasTask(it) }) throw new GradleException('The single Debug graph is missing required outputs')
+                }
             }
         }
         if (freshPackageSchema) {
