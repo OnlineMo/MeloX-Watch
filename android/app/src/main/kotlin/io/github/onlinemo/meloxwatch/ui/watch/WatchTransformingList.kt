@@ -14,12 +14,14 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,6 +50,15 @@ import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 /** Preview is a drawing state; it cannot authorize a smaller or stale control. */
 internal class WatchItemInteraction(val enabled: Boolean, private val readCurrent: () -> Boolean) {
@@ -61,18 +72,30 @@ internal class WatchListState(
     internal val plain: LazyListState,
     internal val transformed: TransformingLazyColumnState,
     private val lastActualMode: MutableState<Boolean?>,
+    private val scope: CoroutineScope,
 ) {
+    private class LayoutBinding(val owner: Any, val transforms: Boolean, val geometry: Any?,
+        val viewport: Any, val isPresentedNow: () -> Boolean)
     internal var transforms by mutableStateOf(false)
         private set
     private var geometryKey by mutableStateOf<Any?>(null)
+    private var viewportKey: Any? = null
     private var viewportHeight = 1
+    private var owner: Any? = null
+    private var isPresentedNow: () -> Boolean = { false }
+    private var layoutBinding: LayoutBinding? = null
+    // Configuration readiness selects the engine; its public scroll waits for actual first layout.
+    private var readyLayout = CompletableDeferred<LayoutBinding>()
+    private var requestJob: Job? = null
     val scrollable: ScrollableState get() = if (transforms) transformed else plain
     val visibleKeys: List<Any> get() = if (transforms) transformed.layoutInfo.visibleItems.map { it.key }
         else plain.layoutInfo.visibleItemsInfo.map { it.key }
 
-    internal fun configure(transform: Boolean, height: Int, geometry: Any?, commitMode: Boolean) {
+    internal fun configure(transform: Boolean, height: Int, geometry: Any?, viewport: Any, commitMode: Boolean,
+        owner: Any, isPresentedNow: () -> Boolean) {
         viewportHeight = height.coerceAtLeast(1)
         val previous = lastActualMode.value
+        var handoffIndex: Int? = null
         if (commitMode && previous != null && previous != transform) {
             // Only the live bounded window is inspected; geometry changes may adjust pixel offsets.
             if (transform) {
@@ -80,31 +103,101 @@ internal class WatchListState(
                 val index = anchor?.let { item ->
                     transformed.layoutInfo.visibleItems.firstOrNull { it.key == item.key }?.index ?: item.index
                 } ?: plain.firstVisibleItemIndex
-                transformed.requestScrollToItem(index, if (index == 0) viewportHeight else 0)
+                handoffIndex = index
             } else {
                 val anchor = transformed.layoutInfo.visibleItems.firstOrNull { it.offset >= 0 }
                     ?: transformed.layoutInfo.visibleItems.firstOrNull()
                 val index = anchor?.let { item ->
                     plain.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.key }?.index ?: item.index
                 } ?: transformed.anchorItemIndex
-                plain.requestScrollToItem(index)
+                handoffIndex = index
             }
         }
+        val current = layoutBinding
+        if (this.owner != null && this.owner !== owner || current != null && (!commitMode ||
+            current.transforms != transform || current.geometry !== geometry || current.viewport !== viewport)) retire()
+        // An explicit reset awaiting this first binding wins over restoring an older engine anchor.
+        val retainExplicitRequest = layoutBinding == null && requestJob?.isActive == true
+        this.owner = owner
+        this.isPresentedNow = isPresentedNow
         if (commitMode) lastActualMode.value = transform
         transforms = transform
         geometryKey = geometry
+        viewportKey = viewport
+        if (commitMode) {
+            val binding = layoutBinding ?: LayoutBinding(owner, transform, geometry, viewport, isPresentedNow)
+                .also { layoutBinding = it }
+            readyLayout.complete(binding)
+        }
+        if (!retainExplicitRequest) handoffIndex?.let(::requestScrollToItem)
     }
     internal fun matchesGeometry(geometry: Any): Boolean = geometryKey === geometry
 
+    internal fun detach(owner: Any) {
+        if (this.owner === owner || this.owner == null) {
+            retire()
+            transforms = false
+            geometryKey = null
+        }
+    }
+
+    private fun retire() {
+        requestJob?.cancel()
+        requestJob = null
+        readyLayout.cancel()
+        readyLayout = CompletableDeferred()
+        layoutBinding = null
+        viewportKey = null
+        owner = null
+        isPresentedNow = { false }
+    }
+
     suspend fun scrollToItem(index: Int) {
-        if (lastActualMode.value == true) transformed.scrollToItem(index, if (index == 0) viewportHeight else 0)
-        else plain.scrollToItem(index)
+        currentCoroutineContext().ensureActive()
+        val job = enqueueScroll(index, awaitInitialBinding = true)
+            ?: throw CancellationException("Watch page is not presented")
+        try {
+            job.join()
+            if (job.isCancelled) throw CancellationException("Watch scroll request retired")
+        } catch (cancelled: CancellationException) {
+            // Retire this caller's request without canceling a later replacement in the shared slot.
+            job.cancel()
+            throw cancelled
+        }
     }
 
     fun requestScrollToItem(index: Int) {
-        // Overscroll the first anchor, then let the library align its actual height to beforePadding.
-        if (lastActualMode.value == true) transformed.requestScrollToItem(index, if (index == 0) viewportHeight else 0)
-        else plain.requestScrollToItem(index)
+        enqueueScroll(index)
+    }
+
+    private fun enqueueScroll(index: Int, awaitInitialBinding: Boolean = false): Job? {
+        require(index >= 0)
+        val requestOwner = owner
+        if (requestOwner == null && !awaitInitialBinding) return null
+        val presented = if (requestOwner != null) isPresentedNow else null
+        if (presented != null && !presented()) return null
+        val ready = readyLayout
+        requestJob?.cancel()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            withTimeout(1_000L) {
+                // Await one configuration binding without a frame poll or hidden observer.
+                val binding = ready.await()
+                val boundOwner = requestOwner ?: binding.owner
+                val boundPresentation = presented ?: binding.isPresentedNow
+                fun fresh(): Boolean = owner === boundOwner && readyLayout === ready && layoutBinding === binding &&
+                    binding.owner === boundOwner && transforms == binding.transforms && geometryKey === binding.geometry &&
+                    viewportKey === binding.viewport && boundPresentation() && isPresentedNow()
+                if (!fresh()) throw CancellationException("Watch scroll binding retired")
+                // Wear 1.5's non-suspending request does not invalidate this same-range measurement.
+                if (binding.transforms) transformed.scrollToItem(index, if (index == 0) viewportHeight else 0)
+                else plain.scrollToItem(index)
+                if (!fresh()) throw CancellationException("Watch scroll binding retired")
+            }
+        }
+        requestJob = job
+        job.invokeOnCompletion { if (requestJob === job) requestJob = null }
+        job.start()
+        return job
     }
 }
 
@@ -114,7 +207,8 @@ internal fun rememberWatchListState(): WatchListState {
     val transformed = rememberTransformingLazyColumnState(
         initialAnchorItemScrollOffset = LocalWindowInfo.current.containerSize.height.coerceAtLeast(1))
     val lastActualMode = rememberSaveable { mutableStateOf<Boolean?>(null) }
-    return remember(plain, transformed, lastActualMode) { WatchListState(plain, transformed, lastActualMode) }
+    val scope = rememberCoroutineScope()
+    return remember(plain, transformed, lastActualMode, scope) { WatchListState(plain, transformed, lastActualMode, scope) }
 }
 
 private data class WatchListGeometry(
@@ -159,6 +253,10 @@ internal fun WatchTransformingList(
     val sample = with(density) { watchSpacing(15.dp).toPx() }
     val inset = with(density) { watchSpacing(8.dp).toPx() }
     var origin by remember { mutableStateOf<Offset?>(null) }
+    val owner = remember(state, ownerKey) { Any() }
+    DisposableEffect(state, owner, visible) {
+        onDispose { state.detach(owner) }
+    }
     BoxWithConstraints(modifier.onGloballyPositioned { coordinates ->
         val next = coordinates.positionInWindow()
         if (coordinates.isAttached && next.x.isFinite() && next.y.isFinite() && origin != next) origin = next
@@ -173,11 +271,12 @@ internal fun WatchTransformingList(
             if (circle != null && actualOrigin != null && itemWidth > 0f && height > 0f)
                 WatchListGeometry(circle, actualOrigin + Offset(leftPadding, 0f), itemWidth, height, sample, inset) else null
         }
+        val viewport = remember(actualOrigin, constraints, contentPadding, density, direction) { Any() }
         val needsGeometry = allowTransform && !reduceMotion && density.fontScale <= 1f
         val transform = visible && needsGeometry && geometry != null
         // A first-frame fallback cannot replace the saved engine before its origin is available.
-        val commitMode = visible && (!needsGeometry || geometry != null)
-        SideEffect { state.configure(transform, constraints.maxHeight, geometry, commitMode) }
+        val commitMode = visible && actualOrigin != null && (!needsGeometry || geometry != null)
+        SideEffect { state.configure(transform, constraints.maxHeight, geometry, viewport, commitMode, owner, isPresentedNow) }
         val rotary = rememberWatchRotaryScroll(if (transform) state.transformed else state.plain, visible)
         val input = Modifier.watchRotaryInput(visible, ownerKey, onInputFocus, rotary)
         // The item root is the sole transform. Descendant surfaces never clear or scale the parent.
