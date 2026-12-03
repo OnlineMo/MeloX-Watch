@@ -254,20 +254,20 @@ private class HeaderItemScope(private val target: LazyListScope,
     override fun item(key: Any?, contentType: Any?, content: @Composable LazyItemScope.() -> Unit) {
         target.item(key, contentType) {
             val original = this
-            Column(Modifier.fillMaxWidth().watchHeaderBackdropChanges(), horizontalAlignment = horizontalAlignment) { content(original) }
+            Column(Modifier.fillMaxWidth().watchHeaderBackdropChanges(), horizontalAlignment = this@HeaderItemScope.horizontalAlignment) { content(original) }
         }
     }
     override fun items(count: Int, key: ((Int) -> Any)?, contentType: (Int) -> Any?,
         itemContent: @Composable LazyItemScope.(Int) -> Unit) {
         target.items(count, key, contentType) { index ->
             val original = this
-            Column(Modifier.fillMaxWidth().watchHeaderBackdropChanges(), horizontalAlignment = horizontalAlignment) { itemContent(original, index) }
+            Column(Modifier.fillMaxWidth().watchHeaderBackdropChanges(), horizontalAlignment = this@HeaderItemScope.horizontalAlignment) { itemContent(original, index) }
         }
     }
     override fun stickyHeader(key: Any?, contentType: Any?, content: @Composable LazyItemScope.(Int) -> Unit) {
         target.stickyHeader(key, contentType) { index ->
             val original = this
-            Column(Modifier.fillMaxWidth().watchHeaderBackdropChanges(), horizontalAlignment = horizontalAlignment) {
+            Column(Modifier.fillMaxWidth().watchHeaderBackdropChanges(), horizontalAlignment = this@HeaderItemScope.horizontalAlignment) {
                 content(original, index)
             }
         }
