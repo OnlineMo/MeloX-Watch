@@ -304,7 +304,7 @@ class ProbePlaybackService : MediaSessionService() {
             queues.seekState.collect { if (!destroyed) refreshSessionState() }
         }
         resourceStatusObserver = serviceScope.launch {
-            queues.state.map { it.resourceStatus }.distinctUntilChanged().collect {
+            queues.state.map { it.resourceStatus to it.failure?.issue }.distinctUntilChanged().collect {
                 if (!destroyed) refreshSessionState()
             }
         }
@@ -564,6 +564,7 @@ class ProbePlaybackService : MediaSessionService() {
         // An error event can precede controller connection; retain recovery availability in the snapshot.
         putBoolean(PlaybackCommands.STARTUP_RECOVERY_REQUIRED, initializationRecoveryRequired)
         coordinator?.let {
+            it.state.value.failure?.issue?.let { issue -> putString(PlaybackCommands.SESSION_QUEUE_ISSUE, issue.name) }
             putAll(it.seekSessionState().toSessionExtras())
             putAll(it.navigationSessionState().toSessionExtras())
         }

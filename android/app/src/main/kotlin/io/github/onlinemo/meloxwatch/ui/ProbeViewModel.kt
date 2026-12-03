@@ -207,6 +207,7 @@ data class ProbeUiState(
     val playback: ProbePlaybackState = ProbePlaybackState(),
     val playbackCommandPending: Boolean = false,
     val queueIssue: QueuePlaybackIssue? = null,
+    val sessionQueueIssue: QueuePlaybackIssue? = null,
     val startupRecoveryRequired: Boolean = false,
     val listeningIssue: ListeningIssue? = null,
     val backend: PlaybackBackendState? = null,
@@ -487,8 +488,8 @@ class ProbeViewModel(
             override fun onError(activeController: MediaController, sessionError: SessionError) {
                 if (generation != connectionGeneration || !isForeground || controller !== activeController) return
                 if (sessionError.message.startsWith("QUEUE_")) {
-                    val issue = queueIssue(sessionError.message.removePrefix("QUEUE_"))
-                    publishUiState { state -> state.copy(queueIssue = issue) }
+                    // 服务当前故障由快照处理；事件不能留下已清除的命令错误副本。
+                    capturePlayback()
                     return
                 }
                 if (sessionError.message.startsWith("LISTENING_")) {
@@ -582,6 +583,7 @@ class ProbeViewModel(
         publishUiState { state ->
             state.copy(playback = state.playback.copy(isConnected = false), playbackCommandPending = false,
                 backend = null, outputSafety = null, seekAuthority = null, sleepTimer = null, sleepTimerCommandPending = false,
+                sessionQueueIssue = null,
                 notice = if (requireRetry) ProbeNotice.CONNECTION_FAILED else state.notice)
         }
         try {
@@ -1609,9 +1611,11 @@ class ProbeViewModel(
         )
         val backendState = PlaybackBackendState.fromSessionExtras(activeController.sessionExtras)
         val startupRecoveryRequired = activeController.sessionExtras.getBoolean(PlaybackCommands.STARTUP_RECOVERY_REQUIRED)
+        val sessionQueueIssue = PlaybackCommands.readSessionQueueIssue(activeController.sessionExtras)
         publishUiState { state ->
             state.copy(playback = playback, backend = backendState,
                 startupRecoveryRequired = startupRecoveryRequired,
+                sessionQueueIssue = sessionQueueIssue,
                 outputSafety = PlaybackOutputSafetyState.fromSessionExtras(activeController.sessionExtras),
                 seekAuthority = QueueSeekSessionState.fromSessionExtras(activeController.sessionExtras),
                 sleepTimer = SleepTimerSessionState.fromSessionExtras(activeController.sessionExtras),
