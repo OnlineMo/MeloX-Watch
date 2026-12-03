@@ -35,6 +35,7 @@ import io.github.onlinemo.meloxwatch.playback.QueuePlaybackIssue
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchItemInteraction
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
 
@@ -101,6 +102,7 @@ internal fun LazyListScope.localRadioContent(
 /** 深色静态渐变只区分真实池；完整文字及焦点边框随圆/矩形列表的实际可用宽度排布。 */
 @Composable
 private fun LocalStationCard(pool: LocalRadioPool, enabled: Boolean, onClick: () -> Unit) {
+    val itemInteraction = LocalWatchItemInteraction.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
@@ -113,7 +115,9 @@ private fun LocalStationCard(pool: LocalRadioPool, enabled: Boolean, onClick: ()
     val detail = stringResource(if (pool == LocalRadioPool.ALL) R.string.local_radio_all_detail else R.string.local_radio_recent_detail)
     Box(Modifier.fillMaxWidth().heightIn(min = maxOf(80.dp, watchSpacing(80.dp))).clip(shape).background(gradient)
         .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier)
-        .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+        .clickable(interactionSource = interaction, indication = null,
+            enabled = enabled && itemInteraction?.enabled != false, role = Role.Button,
+            onClick = { if (enabled && itemInteraction?.allowsInput() != false) onClick() })
         .background(if (pressed) Color.White.copy(alpha = 0.08f) else Color.Transparent)
         .padding(horizontal = watchSpacing(13.dp), vertical = watchSpacing(11.dp)), contentAlignment = Alignment.BottomStart) {
         Column(verticalArrangement = Arrangement.spacedBy(watchSpacing(3.dp))) {

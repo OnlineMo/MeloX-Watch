@@ -237,7 +237,6 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackCallbacks
 import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackCircle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackGeometry
 import io.github.onlinemo.meloxwatch.ui.watch.watchEdgeBackInput
-import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchRotaryScroll
 import io.github.onlinemo.meloxwatch.ui.watch.watchRotaryInput
 import java.net.URI
 import java.net.URISyntaxException
@@ -2007,7 +2006,7 @@ private fun ProbePageContent(
     headerMayUse: () -> Boolean = { visible },
     content: LazyListScope.() -> Unit,
 ) {
-    val listState = rememberLazyListState()
+    val listState = io.github.onlinemo.meloxwatch.ui.watch.rememberWatchListState()
     var appliedScrollSource by rememberSaveable { mutableStateOf(resetScroll?.first) }
     var appliedScrollPage by rememberSaveable { mutableStateOf(resetScroll?.second) }
     if (!visible) {
@@ -2020,9 +2019,8 @@ private fun ProbePageContent(
     val fullWindowSize = LocalWindowInfo.current.containerSize
     val fullWindowHeight = with(density) { (physicalCircle?.let { it.radius * 2f }
         ?: fullWindowSize.height.toFloat()).toDp() }
-    val scrollRotary = rememberWatchRotaryScroll(listState, visible)
     LaunchedEffect(onVisibleKeys, resetScroll) {
-        if (onVisibleKeys != null) snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.key } }
+        if (onVisibleKeys != null) snapshotFlow { listState.visibleKeys }
             .distinctUntilChanged().collect(onVisibleKeys)
     }
     LaunchedEffect(resetScroll) {
@@ -2060,12 +2058,19 @@ private fun ProbePageContent(
         } else if (protectsRoundBounds) roundInset else watchSpacing(12.dp)) + appearance.verticalMarginDp.dp
         val footerInset = if (!fixedHeader) verticalInset + watchSpacing(12.dp)
             else watchSpacing(if (protectsRoundBounds) 72.dp else 30.dp) + appearance.verticalMarginDp.dp
-        LazyColumn(
-            modifier = Modifier.width(contentWidth).height(maxHeight).align(Alignment.TopCenter)
-                .watchRotaryInput(visible, ownerKey, onInputFocus, scrollRotary),
-            state = listState,
+        // Forms and opaque hosts retain full-size input; ordinary card menus share one transform.
+        val transformRows = fixedHeader && protectsRoundBounds && appearance.scale == 1f && ownerKey in setOf(
+            ProbePage.HOME, ProbePage.DISCOVERY, ProbePage.RADIO, ProbePage.SETTINGS,
+            ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS_APPEARANCE, ProbePage.SETTINGS_LYRICS,
+            ProbePage.SETTINGS_LIBRARY, ProbePage.SETTINGS_WATCH, ProbePage.SETTINGS_DATA,
+            ProbePage.SETTINGS_BATTERY, ProbePage.QUEUE, ProbePage.OUTPUT, ProbePage.MEDIA,
+            ProbePage.TREE, ProbePage.HELP, ProbePage.SLEEP_TIMER_NOTIFICATIONS)
+        io.github.onlinemo.meloxwatch.ui.watch.WatchTransformingList(
+            modifier = Modifier.width(contentWidth).height(maxHeight).align(Alignment.TopCenter),
+            state = listState, allowTransform = transformRows, visible = visible, ownerKey = ownerKey,
+            onInputFocus = onInputFocus, isPresentedNow = headerMayUse,
             contentPadding = PaddingValues(top = verticalInset, bottom = footerInset),
-            verticalArrangement = Arrangement.spacedBy(watchSpacing(if (compactRows) 4.dp else 10.dp)),
+            verticalArrangement = Arrangement.spacedBy(watchSpacing(if (transformRows || compactRows) 4.dp else 10.dp)),
         ) {
             if (!fixedHeader && headerTitle != null && onHeaderLeft != null) item(key = "page:scrolling-header") {
                 val topLabel = stringResource(R.string.watch_scroll_to_top)
@@ -2467,8 +2472,19 @@ private fun NowPlayingContent(
     val heroTitle = compactPlaybackTitle(labels.title, appearance.compactPlaybackTitle)
     // A required output decision must be reachable before the full-height cover surface.
     val confirmation = state.outputSafety?.confirmationId
+    val failedNotice = when (state.notice) {
+        null, ProbeNotice.READING, ProbeNotice.READY, ProbeNotice.CANCELLED -> false
+        ProbeNotice.TIMEOUT, ProbeNotice.NO_DOCUMENT_PICKER, ProbeNotice.NO_TREE_PICKER,
+        ProbeNotice.PERMISSION_DENIED, ProbeNotice.CONNECTION_FAILED, ProbeNotice.COMMAND_REJECTED,
+        ProbeNotice.BACKGROUND_START_DENIED -> true
+    }
+    val backendNeedsAttention = state.backend?.let {
+        it.switching || it.speed.pending || it.issue != null || it.speed.issue != null
+    } == true
     val needsAttention = confirmation != null || playback.hasError || state.queueIssue != null ||
-        state.sessionQueueIssue != null || state.startupRecoveryRequired || state.isReading || state.playbackCommandPending
+        state.sessionQueueIssue != null || state.startupRecoveryRequired || state.isReading || state.playbackCommandPending ||
+        state.fileIssue != null || state.listeningIssue != null || failedNotice || backendNeedsAttention ||
+        (playback.hasMedia && state.outputSafety?.issue != null)
     if (needsAttention) {
         val attentionStage = when {
             confirmation != null -> 0L
@@ -2494,6 +2510,7 @@ private fun NowPlayingContent(
                 OperationStatus(state,
                     onCancel = { if (visibleNow()) viewModel.cancelFileRead() },
                     onRetryQueue = { if (visibleNow()) viewModel.retryQueueRestore() })
+                BackendOperationStatus(state.backend)
             }
             if (confirmation == null && !state.isReading && !state.playbackCommandPending) {
                 item(key = "playback:attention-transport") {
@@ -2584,10 +2601,6 @@ private fun NowPlayingContent(
         } ?: false }) {
         OperationStatus(state, onCancel = viewModel::cancelFileRead, onRetryQueue = viewModel::retryQueueRestore)
         PlaybackStatus(state, viewModel)
-        if (!playback.hasMedia) {
-            BodyText(stringResource(R.string.watch_playback_empty))
-            ProbeButton(stringResource(R.string.library_title), primary = true) { viewModel.showPage(ProbePage.LIBRARY) }
-        }
         if (state.inputControls.showMainProgress) PlaybackProgressControl(state, viewModel, SeekGestureSurface.MAIN_PROGRESS)
         WatchNavigationRow(stringResource(R.string.input_media_volume_title), WatchGlyph.VOLUME) {
             if (mayAdjustVolume()) viewModel.showPage(ProbePage.VOLUME)
@@ -2601,7 +2614,9 @@ private fun NowPlayingContent(
 private fun PlaybackStatus(state: ProbeUiState, viewModel: ProbeViewModel, visibleNow: () -> Boolean = { true },
     showConfirmation: Boolean = true) {
     val playback = state.playback
-    BodyText(stringResource(playbackText(playback)))
+    if (playback.hasMedia || !playback.isConnected || playback.hasError) {
+        BodyText(stringResource(playbackText(playback)))
+    }
     if (!playback.isConnected) ProbeButton(stringResource(R.string.probe_reconnect), enabled = !state.isReading) {
         if (visibleNow()) viewModel.reconnectPlayback()
     }
@@ -2661,7 +2676,6 @@ private fun PlaybackActionMenu(state: ProbeUiState, viewModel: ProbeViewModel,
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BodyText(labels.title, isPrimary = true)
         PlaybackStatus(state, viewModel, visibleNow)
-        if (!playback.hasMedia) BodyText(stringResource(R.string.watch_playback_empty))
         if (!playback.canSeek) BodyText(stringResource(R.string.watch_seek_unavailable))
         ProbeButton(stringResource(R.string.playback_seek_open), enabled = visible && playback.canSeek && !state.playbackCommandPending) {
             navigate(ProbePage.SEEK)
@@ -2716,7 +2730,9 @@ private fun PlaybackDetails(state: ProbeUiState, labels: PlaybackMetadataLabels,
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BodyText(stringResource(R.string.probe_current_audio))
         BodyText(labels.title, isPrimary = true)
-        BodyText(stringResource(playbackText(playback)))
+        if (playback.hasMedia || !playback.isConnected || playback.hasError) {
+            BodyText(stringResource(playbackText(playback)))
+        }
         if (playback.hasMedia) {
             BodyText(labels.artist)
             BodyText(stringResource(R.string.watch_playback_album, labels.album))
@@ -2727,7 +2743,7 @@ private fun PlaybackDetails(state: ProbeUiState, labels: PlaybackMetadataLabels,
                 BodyText(stringResource(R.string.library_file_value, it.filename))
                 BodyText(stringResource(R.string.library_format_value, it.metadata.mimeType ?: stringResource(R.string.library_unknown)))
             }
-        } else BodyText(stringResource(R.string.watch_playback_empty))
+        }
         BackendStatus(state.backend)
         if (labels.localTrack) {
             ProbeButton(stringResource(R.string.metadata_lookup_artwork_title), enabled = visible) {
@@ -2960,18 +2976,25 @@ private fun BackendStatus(backend: PlaybackBackendState?) {
             return@Column
         }
         BodyText(stringResource(R.string.playback_backend_requested, stringResource(backendLabel(backend.requestedBackend))))
-        if (backend.switching) BodyText(stringResource(R.string.playback_backend_switching))
         val actual = backend.actualBackend
         if (actual == null) BodyText(stringResource(R.string.playback_backend_none))
         else {
             BodyText(stringResource(R.string.playback_backend_actual, stringResource(backendLabel(actual))))
             BodyText(stringResource(R.string.playback_speed_actual,
                 backend.speed.requestedTenths / 10f, backend.speed.actualSpeed, backend.speed.actualPitch))
-            if (backend.speed.pending) BodyText(stringResource(R.string.playback_speed_pending))
             if (backend.gaplessRequested) BodyText(stringResource(
                 if (backend.gaplessAvailable) R.string.playback_gapless_active else gaplessIssueText(backend.gaplessIssue),
             ))
         }
+        BackendOperationStatus(backend)
+    }
+}
+
+@Composable
+private fun BackendOperationStatus(backend: PlaybackBackendState?) {
+    if (backend != null) {
+        if (backend.switching) BodyText(stringResource(R.string.playback_backend_switching))
+        if (backend.speed.pending) BodyText(stringResource(R.string.playback_speed_pending))
         backend.speed.issue?.let { BodyText(stringResource(backendIssueText(it)), isError = true) }
         backend.issue?.takeIf { it != backend.speed.issue }?.let {
             BodyText(stringResource(backendIssueText(it)), isError = true)
@@ -3268,9 +3291,9 @@ private fun accessText(access: ProbeAccess): Int = when (access) {
 }
 
 private fun playbackText(playback: ProbePlaybackState): Int = when {
-    !playback.isConnected -> R.string.probe_connecting
-    !playback.hasMedia -> R.string.probe_no_audio
     playback.hasError -> R.string.probe_playback_failed
+    !playback.isConnected -> R.string.probe_connecting
+    !playback.hasMedia -> R.string.watch_choose_music
     playback.playbackState == Player.STATE_BUFFERING -> R.string.probe_buffering
     playback.playbackState == Player.STATE_ENDED -> R.string.probe_ended
     playback.isPlaying -> R.string.probe_playing

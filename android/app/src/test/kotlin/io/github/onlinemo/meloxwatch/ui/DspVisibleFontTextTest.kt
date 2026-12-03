@@ -223,7 +223,6 @@ class DspVisibleFontTextTest {
             R.string.watch_playback_actions,
             R.string.watch_playback_album,
             R.string.watch_playback_details,
-            R.string.watch_playback_empty,
             R.string.watch_seek_unavailable,
             R.string.watch_settings_general,
             R.string.watch_swipe_queue,
