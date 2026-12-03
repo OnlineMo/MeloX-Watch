@@ -52,6 +52,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
 import io.github.onlinemo.meloxwatch.ui.watch.WatchReferenceHeader
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPageTopFade
 import io.github.onlinemo.meloxwatch.ui.watch.WatchScrollingHeader
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.watch.protectsPhysicalRoundBounds
@@ -141,10 +142,13 @@ fun WatchBackupSettings(
                         !state.targetPickerPending, onClick = actions.home)
                 }
             }
-            if (fixedHeader) WatchReferenceHeader(title, round, visible, leaveLabel,
-                leftGlyph = WatchGlyph.BACK, onLeft = onBack,
-                clockDescription = { "$it, $topLabel" },
-                onScrollToTop = { listState.requestScrollToItem(0) })
+            if (fixedHeader) {
+                WatchPageTopFade(before)
+                WatchReferenceHeader(title, round, visible, leaveLabel,
+                    leftGlyph = WatchGlyph.BACK, onLeft = onBack,
+                    clockDescription = { "$it, $topLabel" },
+                    onScrollToTop = { listState.requestScrollToItem(0) })
+            }
         }
     }
 }

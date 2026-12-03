@@ -228,6 +228,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.compactPlaybackTitle
 import io.github.onlinemo.meloxwatch.ui.watch.lyricsDisplayOptions
 import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
 import io.github.onlinemo.meloxwatch.ui.watch.WatchReferenceHeader
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPageTopFade
 import io.github.onlinemo.meloxwatch.ui.watch.HeroTransport
 import io.github.onlinemo.meloxwatch.ui.watch.WatchScrollingHeader
 import io.github.onlinemo.meloxwatch.ui.watch.supportsWatchReferenceHeader
@@ -2077,6 +2078,7 @@ private fun ProbePageContent(
             content()
         }
         if (fixedHeader) {
+            if (!transparent) WatchPageTopFade(verticalInset)
             val topLabel = stringResource(R.string.watch_scroll_to_top)
             WatchReferenceHeader(headerTitle.takeIf { showHeaderTitle }, protectsRoundBounds, visible, headerLeftLabel,
                 leftGlyph = headerLeftGlyph, onLeft = { if (headerMayUse()) onHeaderLeft() },
