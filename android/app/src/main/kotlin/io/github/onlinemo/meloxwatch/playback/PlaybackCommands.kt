@@ -51,6 +51,7 @@ object PlaybackCommands {
     const val FAILURE = "failure"
     const val STORE_ISSUE = "store_issue"
     const val STARTUP_RECOVERY_REQUIRED = PREFIX + "startup_recovery_required"
+    const val SESSION_QUEUE_ISSUE = PREFIX + "session_queue_issue"
     private const val SCHEMA = "schema"
     private const val SCHEMA_VERSION = 2
     private const val SEEK_SCHEMA_VERSION = 3
@@ -254,6 +255,14 @@ object PlaybackCommands {
     fun readFailureCode(arguments: Bundle): String? = arguments.optionalText(FAILURE, 64)?.also {
         require(it.isNotBlank())
     }
+
+    /** 当前服务只发布固定原因；缺字段兼容旧快照，损坏字段不能变成无故障。 */
+    fun readSessionQueueIssue(arguments: Bundle): QueuePlaybackIssue? = try {
+        if (!arguments.containsKey(SESSION_QUEUE_ISSUE)) null else {
+            val code = arguments.text(SESSION_QUEUE_ISSUE, 64)
+            QueuePlaybackIssue.entries.firstOrNull { it.name == code } ?: QueuePlaybackIssue.RECOVERY_REQUIRED
+        }
+    } catch (_: RuntimeException) { QueuePlaybackIssue.RECOVERY_REQUIRED }
 
     /** Insertions carry a library lease through libraryArguments; management edits carry no URI. */
     fun mutationArguments(request: QueueMutationRequest): Bundle = Bundle().apply {

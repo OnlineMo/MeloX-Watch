@@ -228,6 +228,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.compactPlaybackTitle
 import io.github.onlinemo.meloxwatch.ui.watch.lyricsDisplayOptions
 import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
 import io.github.onlinemo.meloxwatch.ui.watch.WatchReferenceHeader
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPageTopFade
 import io.github.onlinemo.meloxwatch.ui.watch.HeroTransport
 import io.github.onlinemo.meloxwatch.ui.watch.WatchScrollingHeader
 import io.github.onlinemo.meloxwatch.ui.watch.supportsWatchReferenceHeader
@@ -2077,6 +2078,7 @@ private fun ProbePageContent(
             content()
         }
         if (fixedHeader) {
+            if (!transparent) WatchPageTopFade(verticalInset)
             val topLabel = stringResource(R.string.watch_scroll_to_top)
             WatchReferenceHeader(headerTitle.takeIf { showHeaderTitle }, protectsRoundBounds, visible, headerLeftLabel,
                 leftGlyph = headerLeftGlyph, onLeft = { if (headerMayUse()) onHeaderLeft() },
@@ -2466,7 +2468,7 @@ private fun NowPlayingContent(
     // A required output decision must be reachable before the full-height cover surface.
     val confirmation = state.outputSafety?.confirmationId
     val needsAttention = confirmation != null || playback.hasError || state.queueIssue != null ||
-        state.isReading || state.playbackCommandPending
+        state.sessionQueueIssue != null || state.startupRecoveryRequired || state.isReading || state.playbackCommandPending
     if (needsAttention) {
         val attentionStage = when {
             confirmation != null -> 0L
@@ -3099,7 +3101,8 @@ private fun OperationStatus(state: ProbeUiState, onCancel: () -> Unit, onRetryQu
         }
         val issue = state.fileIssue
         if (issue != null) BodyText(stringResource(fileIssueText(issue)), isError = true)
-        (state.queueIssue ?: QueuePlaybackIssue.RECOVERY_REQUIRED.takeIf { state.startupRecoveryRequired })?.let { queueIssue ->
+        (state.queueIssue ?: state.sessionQueueIssue ?:
+            QueuePlaybackIssue.RECOVERY_REQUIRED.takeIf { state.startupRecoveryRequired })?.let { queueIssue ->
             BodyText(stringResource(queueIssueText(queueIssue)), isError = true)
             ProbeButton(
                 stringResource(R.string.playback_reload_queue),
