@@ -229,6 +229,10 @@ import io.github.onlinemo.meloxwatch.ui.watch.lyricsDisplayOptions
 import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
 import io.github.onlinemo.meloxwatch.ui.watch.WatchReferenceHeader
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPageTopFade
+import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdropHost
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchHeaderBackdropHost
+import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdropSource
+import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchHeaderBackdrop
 import io.github.onlinemo.meloxwatch.ui.watch.HeroTransport
 import io.github.onlinemo.meloxwatch.ui.watch.WatchScrollingHeader
 import io.github.onlinemo.meloxwatch.ui.watch.supportsWatchReferenceHeader
@@ -1252,6 +1256,10 @@ private fun ProbeApp(
     val renderPage: @Composable (ProbePage, Boolean, ProbePageRuntime.SelectionBinding?) -> Unit = { page, active, selection ->
         val exactPage = rememberProbePresentedPage(pageRuntime, page.presentationKind(), selection, active && presented)
         val visiblePage = exactPage?.visibleNow == true
+        val headerBackdropHost = remember(exactPage, edgeDrawing) {
+            WatchHeaderBackdropHost(exactPage, edgeDrawing, activity::currentEdgeBackDrawingScope)
+        }
+        DisposableEffect(headerBackdropHost) { onDispose { headerBackdropHost.close() } }
         SideEffect { if (page == state.page) edgeDrawing.notePresented(exactPage) }
         DisposableEffect(exactPage, visiblePage, page) {
             if (visiblePage && page in setOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS)) {
@@ -1259,11 +1267,12 @@ private fun ProbeApp(
             }
             onDispose { if (playbackBackgroundPage === exactPage) playbackBackgroundPage = null }
         }
-        DisposableEffect(exactPage, page) {
+        DisposableEffect(exactPage, page, headerBackdropHost) {
             var entryStarted = false
             var queueStarted = false
             var outputStarted = false
             val registration = exactPage?.installOverviewObservers {
+                headerBackdropHost.close()
                 if (outputStarted) {
                     outputStarted = false
                     viewModel.mediaOutput.onHidden()
@@ -1388,7 +1397,8 @@ private fun ProbeApp(
                 }
             }
             CompositionLocalProvider(LocalWatchRowEdgeContext provides rowEdges,
-                LocalWatchPowerSnapshot provides powerSnapshot) {
+                LocalWatchPowerSnapshot provides powerSnapshot,
+                LocalWatchHeaderBackdropHost provides headerBackdropHost) {
             if (page == ProbePage.BACKUP) {
                 val targetRequest = backupViewModel.pendingRelinkTargetRequest
                 if (targetRequest != null) {
@@ -1485,7 +1495,11 @@ private fun ProbeApp(
                             }
                         }) else null,
                         headerMayUse = { exactPage?.visibleNow == true }) {
-                        if (page !in setOf(ProbePage.HELP, ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP)) item {
+                        val hasOperationStatus = state.notice != null || state.fileIssue != null ||
+                            (state.queueIssue ?: state.sessionQueueIssue) != null || state.startupRecoveryRequired ||
+                            state.listeningIssue != null || state.isReading
+                        if (page !in setOf(ProbePage.HELP, ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP) &&
+                            hasOperationStatus) item {
                             OperationStatus(
                                 state,
                                 onCancel = viewModel::cancelFileRead,
@@ -2065,25 +2079,28 @@ private fun ProbePageContent(
             ProbePage.SETTINGS_LIBRARY, ProbePage.SETTINGS_WATCH, ProbePage.SETTINGS_DATA,
             ProbePage.SETTINGS_BATTERY, ProbePage.QUEUE, ProbePage.OUTPUT, ProbePage.MEDIA,
             ProbePage.TREE, ProbePage.HELP, ProbePage.SLEEP_TIMER_NOTIFICATIONS)
-        io.github.onlinemo.meloxwatch.ui.watch.WatchTransformingList(
-            modifier = Modifier.width(contentWidth).height(maxHeight).align(Alignment.TopCenter),
-            state = listState, allowTransform = transformRows, visible = visible, ownerKey = ownerKey,
-            onInputFocus = onInputFocus, isPresentedNow = headerMayUse,
-            contentPadding = PaddingValues(top = verticalInset, bottom = footerInset),
-            verticalArrangement = Arrangement.spacedBy(watchSpacing(if (transformRows || compactRows) 4.dp else 10.dp)),
-        ) {
-            if (!fixedHeader && headerTitle != null && onHeaderLeft != null) item(key = "page:scrolling-header") {
-                val topLabel = stringResource(R.string.watch_scroll_to_top)
-                WatchScrollingHeader(headerTitle.takeIf { showHeaderTitle }, headerLeftLabel, headerLeftGlyph,
-                    onLeft = { if (headerMayUse()) onHeaderLeft() }, clockDescription = { "$it, $topLabel" },
-                    onScrollToTop = { if (headerMayUse()) listState.requestScrollToItem(0) })
-                if (headerRightLabel != null && onHeaderRight != null) WatchActionRow(headerRightLabel,
-                    enabled = headerRightEnabled, onClick = { if (headerMayUse()) onHeaderRight() })
+        val headerBackdrop = rememberWatchHeaderBackdrop(verticalInset, listState, fixedHeader && !transparent)
+        WatchHeaderBackdropSource(headerBackdrop) {
+            io.github.onlinemo.meloxwatch.ui.watch.WatchTransformingList(
+                modifier = Modifier.width(contentWidth).height(maxHeight).align(Alignment.TopCenter),
+                state = listState, allowTransform = transformRows, visible = visible, ownerKey = ownerKey,
+                onInputFocus = onInputFocus, isPresentedNow = headerMayUse,
+                contentPadding = PaddingValues(top = verticalInset, bottom = footerInset),
+                verticalArrangement = Arrangement.spacedBy(watchSpacing(if (transformRows || compactRows) 4.dp else 10.dp)),
+            ) {
+                if (!fixedHeader && headerTitle != null && onHeaderLeft != null) item(key = "page:scrolling-header") {
+                    val topLabel = stringResource(R.string.watch_scroll_to_top)
+                    WatchScrollingHeader(headerTitle.takeIf { showHeaderTitle }, headerLeftLabel, headerLeftGlyph,
+                        onLeft = { if (headerMayUse()) onHeaderLeft() }, clockDescription = { "$it, $topLabel" },
+                        onScrollToTop = { if (headerMayUse()) listState.requestScrollToItem(0) })
+                    if (headerRightLabel != null && onHeaderRight != null) WatchActionRow(headerRightLabel,
+                        enabled = headerRightEnabled, onClick = { if (headerMayUse()) onHeaderRight() })
+                }
+                content()
             }
-            content()
         }
         if (fixedHeader) {
-            if (!transparent) WatchPageTopFade(verticalInset)
+            if (!transparent) WatchPageTopFade(verticalInset, headerBackdrop)
             val topLabel = stringResource(R.string.watch_scroll_to_top)
             WatchReferenceHeader(headerTitle.takeIf { showHeaderTitle }, protectsRoundBounds, visible, headerLeftLabel,
                 leftGlyph = headerLeftGlyph, onLeft = { if (headerMayUse()) onHeaderLeft() },
@@ -2276,22 +2293,26 @@ private fun LazyListScope.homeContent(
             WatchActionRow(stringResource(R.string.queue_reload), !state.playbackCommandPending, onClick = queueModel::retry)
         }
     }
-    item(key = "menu:playback:mode-status") {
-        if (queue.loading) WatchText(stringResource(R.string.queue_loading))
-        queue.failure?.let { failure ->
-            WatchText(stringResource(when (failure) {
-                QueueViewerFailure.CONFLICT -> R.string.queue_failure_conflict
-                QueueViewerFailure.STORAGE_FULL -> R.string.queue_failure_storage_full
-                QueueViewerFailure.STORAGE_UNAVAILABLE -> R.string.queue_failure_storage_unavailable
-                QueueViewerFailure.RECOVERY_REQUIRED -> R.string.queue_failure_recovery
-                QueueViewerFailure.READ_FAILED -> R.string.queue_failure_read
-            }), error = true)
-            WatchActionRow(stringResource(R.string.queue_reload), !state.playbackCommandPending) {
-                if (visibleNow()) queueModel.retry()
+    val showMenuModeStatus = queue.loading || queue.failure != null ||
+        (queue.hasLoaded && !queue.loading && queue.failure == null && queue.snapshot == null)
+    if (showMenuModeStatus) {
+        item(key = "menu:playback:mode-status") {
+            if (queue.loading) WatchText(stringResource(R.string.queue_loading))
+            queue.failure?.let { failure ->
+                WatchText(stringResource(when (failure) {
+                    QueueViewerFailure.CONFLICT -> R.string.queue_failure_conflict
+                    QueueViewerFailure.STORAGE_FULL -> R.string.queue_failure_storage_full
+                    QueueViewerFailure.STORAGE_UNAVAILABLE -> R.string.queue_failure_storage_unavailable
+                    QueueViewerFailure.RECOVERY_REQUIRED -> R.string.queue_failure_recovery
+                    QueueViewerFailure.READ_FAILED -> R.string.queue_failure_read
+                }), error = true)
+                WatchActionRow(stringResource(R.string.queue_reload), !state.playbackCommandPending) {
+                    if (visibleNow()) queueModel.retry()
+                }
             }
-        }
-        if (queue.hasLoaded && !queue.loading && queue.failure == null && queue.snapshot == null) {
-            WatchText(stringResource(R.string.queue_empty))
+            if (queue.hasLoaded && !queue.loading && queue.failure == null && queue.snapshot == null) {
+                WatchText(stringResource(R.string.queue_empty))
+            }
         }
     }
     item(key = "menu:playback:timer") { MenuSleepTimer(state, viewModel, visible, visibleNow) }

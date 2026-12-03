@@ -85,7 +85,7 @@ object WatchPalette {
 @Composable
 private fun Modifier.watchRowSurface(color: Color, cornerRadius: Dp, outline: Color? = null): Modifier {
     val shape = RoundedCornerShape(cornerRadius)
-    return background(color).then(if (outline == null) Modifier else Modifier.border(1.dp, outline, shape))
+    return watchHeaderBackdropChanges().background(color).then(if (outline == null) Modifier else Modifier.border(1.dp, outline, shape))
 }
 
 @Composable
@@ -184,7 +184,7 @@ fun WatchConfirmationPanel(
 ) {
     if (!visible) return
     val colors = LocalWatchThemeColors.current
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(watchSpacing(22.dp))).background(colors.surface)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(watchSpacing(22.dp))).watchHeaderBackdropChanges().background(colors.surface)
         .padding(watchSpacing(12.dp)), verticalArrangement = Arrangement.spacedBy(watchSpacing(9.dp))) {
         WatchText(title, Modifier.semantics { heading() }, primary = true)
         content()

@@ -12,11 +12,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 
-/** 固定页头的静态遮罩随当前页面绘制，不占输入或新增后台工作。 */
+/** 固定页头组合实际背景strip；软件未就绪和省电时保留静态渐隐。 */
 @Composable
-internal fun WatchPageTopFade(topInset: Dp) {
+internal fun WatchPageTopFade(topInset: Dp, backdrop: WatchHeaderBackdrop? = null) {
     if (!topInset.value.isFinite() || topInset < 0.dp) return
     val background = LocalWatchThemeColors.current.background
+    val host = LocalWatchHeaderBackdropHost.current
     val opacity = if (LocalWatchPowerSnapshot.current.powerSaveMode == true) 0.94f else 0.78f
     val brush = remember(background, opacity) {
         // 参考的背景渐变与60%起渐隐的mask相乘；主题背景沿原颜色所有者处理。
@@ -25,7 +26,9 @@ internal fun WatchPageTopFade(topInset: Dp) {
             fraction to background.copy(alpha = background.alpha * opacity * (1f - fraction) * mask)
         }.toTypedArray())
     }
-    Canvas(Modifier.fillMaxWidth().height(topInset + watchSpacing(8.dp)).clearAndSetSemantics { }) {
+    Canvas(Modifier.fillMaxWidth().height(topInset + watchSpacing(8.dp)).clearAndSetSemantics { }
+        .then(if (backdrop == null) Modifier else Modifier.headerBackdropOverlay(backdrop))) {
         drawRect(brush)
+        host?.didDrawStatic()
     }
 }

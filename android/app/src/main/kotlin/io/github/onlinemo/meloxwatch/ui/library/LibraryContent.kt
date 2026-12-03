@@ -1,5 +1,7 @@
 package io.github.onlinemo.meloxwatch.ui.library
 
+import io.github.onlinemo.meloxwatch.ui.watch.watchHeaderBackdropChanges
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -589,7 +591,7 @@ internal fun TrackArtwork(track: LibraryTrack, path: ArtworkReadPath, modifier: 
         }
     }
     val description = stringResource(R.string.library_artwork, track.title)
-    Box(modifier.size(size).clip(RoundedCornerShape(cornerRadius)).background(LocalWatchThemeColors.current.raised)
+    Box(modifier.size(size).clip(RoundedCornerShape(cornerRadius)).watchHeaderBackdropChanges().background(LocalWatchThemeColors.current.raised)
         .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
         val image = lease?.bitmap
         if (image == null) Text("♪", style = MaterialTheme.typography.titleLarge)

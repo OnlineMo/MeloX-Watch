@@ -274,6 +274,8 @@ internal fun WatchTransformingList(
         val viewport = remember(actualOrigin, constraints, contentPadding, density, direction) { Any() }
         val needsGeometry = allowTransform && !reduceMotion && density.fontScale <= 1f
         val transform = visible && needsGeometry && geometry != null
+        val sourceContent = watchHeaderBackdropListContent(state, visible,
+            if (transform) Alignment.Start else horizontalAlignment, content)
         // A first-frame fallback cannot replace the saved engine before its origin is available.
         val commitMode = visible && actualOrigin != null && (!needsGeometry || geometry != null)
         SideEffect { state.configure(transform, constraints.maxHeight, geometry, viewport, commitMode, owner, isPresentedNow) }
@@ -289,10 +291,10 @@ internal fun WatchTransformingList(
                     contentPadding = contentPadding, verticalArrangement = verticalArrangement,
                     horizontalAlignment = horizontalAlignment, rotaryScrollableBehavior = null) {
                     WatchTransformingScope(this, state, requireNotNull(geometry), itemWidth.roundToInt(),
-                        parentHeight, isPresentedNow).apply(content)
+                        parentHeight, isPresentedNow).apply(sourceContent)
                 }
             } else LazyColumn(modifier = input, state = state.plain, contentPadding = contentPadding,
-                verticalArrangement = verticalArrangement, horizontalAlignment = horizontalAlignment, content = content)
+                verticalArrangement = verticalArrangement, horizontalAlignment = horizontalAlignment, content = sourceContent)
         }
     }
 }

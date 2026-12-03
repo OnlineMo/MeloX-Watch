@@ -1,5 +1,7 @@
 package io.github.onlinemo.meloxwatch.ui.queue
 
+import io.github.onlinemo.meloxwatch.ui.watch.watchHeaderBackdropChanges
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -374,7 +376,7 @@ private fun QueueEntryButton(
         stringResource(R.string.queue_artist_detail, artist), orderAndDuration)
     val ordinal = stringResource(R.string.queue_row_number, entry.playbackOrder + 1L)
     Column(
-        Modifier.fillMaxWidth().heightIn(min = maxOf(watchRowMinimum(), watchSpacing(56.dp))).clip(shape)
+        Modifier.fillMaxWidth().heightIn(min = maxOf(watchRowMinimum(), watchSpacing(56.dp))).clip(shape).watchHeaderBackdropChanges()
             .background(if (pressed) colors.pressed else Color.Transparent)
             .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier)
             .semantics(mergeDescendants = true) {

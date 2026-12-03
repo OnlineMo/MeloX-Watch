@@ -1,5 +1,7 @@
 package io.github.onlinemo.meloxwatch.ui.radio
 
+import io.github.onlinemo.meloxwatch.ui.watch.watchHeaderBackdropChanges
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -113,7 +115,7 @@ private fun LocalStationCard(pool: LocalRadioPool, enabled: Boolean, onClick: ()
         listOf(Color(0xff762f43), Color(0xff39244d)) else listOf(Color(0xff15595c), Color(0xff1b344d))) }
     val title = stringResource(poolTitle(pool))
     val detail = stringResource(if (pool == LocalRadioPool.ALL) R.string.local_radio_all_detail else R.string.local_radio_recent_detail)
-    Box(Modifier.fillMaxWidth().heightIn(min = maxOf(80.dp, watchSpacing(80.dp))).clip(shape).background(gradient)
+    Box(Modifier.fillMaxWidth().heightIn(min = maxOf(80.dp, watchSpacing(80.dp))).clip(shape).watchHeaderBackdropChanges().background(gradient)
         .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier)
         .clickable(interactionSource = interaction, indication = null,
             enabled = enabled && itemInteraction?.enabled != false, role = Role.Button,

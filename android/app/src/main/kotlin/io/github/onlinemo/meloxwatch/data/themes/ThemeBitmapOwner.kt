@@ -70,6 +70,14 @@ class ThemeBitmapOwner(
         }
     }
 
+    /** 退休派生图只丢弃自身已无引用的缓存 entry，保留其它图像。 */
+    internal fun discardUnused(key: String) = synchronized(lock) {
+        val entry = entries[key] ?: return@synchronized
+        if (entry.references != 0) return@synchronized
+        entries.remove(key)
+        releaseEntry(entry)
+    }
+
     fun usage(): ThemeBitmapUsage = synchronized(lock) {
         ThemeBitmapUsage(occupied, entries.values.sumOf { it.reservation.bytes },
             retired.sumOf { it.reservation.bytes }, entries.size, leases)
