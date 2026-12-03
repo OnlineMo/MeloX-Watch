@@ -1258,7 +1258,7 @@ private fun ProbeApp(
     val edgeSource by pageRuntime.sourceEpoch.collectAsStateWithLifecycle()
     val edgeWindow by pageRuntime.windowEpoch.collectAsStateWithLifecycle()
     val visualSource = ProbePageRuntime.SourceStamp.of(state).copy(route = ProbePage.PLAYBACK)
-    val visualAccountRevision = app.onlineAccountChanges.revision.value
+    val visualAccountRevision by app.onlineAccountChanges.revision.collectAsStateWithLifecycle()
     val visualWindow = edgeWindow
     val inPlaybackPager = state.page in setOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS)
     val visualTheme = appearance.theme

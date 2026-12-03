@@ -38,8 +38,8 @@ internal fun PlaybackBackgroundSurface(
     artworkRevision: Long,
     pageBinding: ProbePageRuntime.PageBinding?,
     physicalRoundClipInWindow: BackgroundRoundClip?,
-    visualMemory: WatchPlaybackVisualMemory? = null,
     modifier: Modifier = Modifier,
+    visualMemory: WatchPlaybackVisualMemory? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val actualRound = LocalConfiguration.current.isScreenRound

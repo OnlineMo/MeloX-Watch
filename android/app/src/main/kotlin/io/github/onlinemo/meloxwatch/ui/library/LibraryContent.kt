@@ -455,7 +455,8 @@ private fun LibraryHomeSummary(state: LibraryUiState, listening: ListeningUiStat
         val complete = it.totalListeningMs / 60_000L
         (complete + if (it.totalListeningMs % 60_000L >= 30_000L) 1L else 0L).toString()
     } ?: "—"
-    val countLabel = overview?.let { stringResource(R.string.library_hub_song_sources, it.sourceCount) }
+    val countLabel = overview?.let { pluralStringResource(R.plurals.library_hub_song_sources,
+        libraryPluralQuantity(it.sourceCount), it.sourceCount) }
         ?: stringResource(R.string.library_hub_songs)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val largeText = LocalDensity.current.fontScale > 1f

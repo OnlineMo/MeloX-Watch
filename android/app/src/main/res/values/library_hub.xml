@@ -6,7 +6,10 @@
     <string name="library_hub_back">Local music home</string>
     <string name="library_hub_connect">Connect</string>
     <string name="library_hub_connect_subtitle">Choose a folder or import audio files</string>
-    <string name="library_hub_song_sources">Local songs · %1$d sources</string>
+    <plurals name="library_hub_song_sources">
+        <item quantity="one">Local songs · %1$d source</item>
+        <item quantity="other">Local songs · %1$d sources</item>
+    </plurals>
     <string name="library_hub_songs">Local songs</string>
     <string name="library_hub_listening_minutes">Minutes of listening</string>
 </resources>
