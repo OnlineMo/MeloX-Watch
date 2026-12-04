@@ -121,6 +121,7 @@ class FileOperationCommand private constructor(
     val destination: FileOperationDestination? = null,
     val removedSourceId: String? = null,
     val removedSourceAuthEpoch: Long? = null,
+    val offerSameNameLyrics: Boolean = false,
 ) {
     companion object {
         fun removeFromIndex() = FileOperationCommand(FileOperationKind.REMOVE_FROM_INDEX)
@@ -129,7 +130,8 @@ class FileOperationCommand private constructor(
             return FileOperationCommand(FileOperationKind.REMOVE_SOURCE,
                 removedSourceId = sourceId, removedSourceAuthEpoch = expectedAuthEpoch)
         }
-        fun deleteOriginal() = FileOperationCommand(FileOperationKind.DELETE_ORIGINAL)
+        fun deleteOriginal(offerSameNameLyrics: Boolean = false) =
+            FileOperationCommand(FileOperationKind.DELETE_ORIGINAL, offerSameNameLyrics = offerSameNameLyrics)
         fun deleteAppCopy() = FileOperationCommand(FileOperationKind.DELETE_APP_COPY)
         fun writeTags(patch: AudioTagPatch) = FileOperationCommand(FileOperationKind.WRITE_TAGS, tags = patch)
         fun rename(name: String): FileOperationCommand {
@@ -210,6 +212,18 @@ data class WrittenDocument(
     val proof: PhysicalFileProof,
 )
 
+/** 附属文件只有授权父目录中的唯一实际对象可进入确认，不包含托管歌词或文件名推断。 */
+data class FileRelatedLyricsCandidate(val source: LibrarySource, val document: WrittenDocument)
+enum class FileRelatedLyricsPhase { OFFERED, KEPT, PENDING, DELETE_STARTED, DELETED, FAILED, NEEDS_OBSERVATION }
+data class FileRelatedLyricsArtifact(
+    val candidate: FileRelatedLyricsCandidate,
+    val phase: FileRelatedLyricsPhase = FileRelatedLyricsPhase.OFFERED,
+    val issue: FileOperationIssue? = null,
+) {
+    val selected: Boolean get() = phase !in setOf(FileRelatedLyricsPhase.OFFERED, FileRelatedLyricsPhase.KEPT)
+    val unsettled: Boolean get() = phase in setOf(FileRelatedLyricsPhase.DELETE_STARTED, FileRelatedLyricsPhase.NEEDS_OBSERVATION)
+}
+
 /** 发布后逐个独立复核已确认来源根的访问能力，不能从另一来源的成功推导。 */
 data class FilePublishedRoute(
     val sourceId: String,
@@ -233,6 +247,7 @@ data class FileOperationArtifacts(
     val restoredOriginal: Boolean = false,
     val sourceDeletionStarted: Boolean = false,
     val systemDeletion: FileSystemDeletionTicket? = null,
+    val relatedLyrics: FileRelatedLyricsArtifact? = null,
 )
 
 data class FileOperationItem(
@@ -281,6 +296,7 @@ data class FileOperationConfirmation(
     val accepted: Boolean,
     val wholePhysicalFileImpactAccepted: Boolean,
     val playbackPauseAndCloseAccepted: Boolean,
+    val deleteRelatedLyrics: Boolean = false,
 )
 
 /** 恢复保留原件是独立且绑定对象的恢复动作，不是继续执行草稿。 */
@@ -303,6 +319,10 @@ data class FileOperationProgress(
     val waitingSourceDeletion: Long,
     val needsRecovery: Long,
     val copiedWithSourceRetained: Long = 0L,
+    val relatedLyricsCompleted: Long = 0L,
+    val relatedLyricsFailed: Long = 0L,
+    val relatedLyricsPending: Long = 0L,
+    val relatedLyricsNeedsObservation: Long = 0L,
 )
 
 data class FileIndexIgnore(val trackKey: TrackKey, val operationId: String, val unitKey: String)
@@ -359,6 +379,11 @@ interface FileOperationJournal : AutoCloseable {
     fun route(operationId: String, unitKey: String, sourceId: String): FilePublishedRoute?
     fun sealPreview(operationId: String): FileOperationRecord
     fun updateRecord(record: FileOperationRecord)
+    /** 新附属选择和首次确认须同一私有事务提交；旧无附属命令继续原写入路径。 */
+    fun confirmRecord(record: FileOperationRecord, deleteRelatedLyrics: Boolean) {
+        if (record.command.offerSameNameLyrics || deleteRelatedLyrics) throw FileOperationException(FileOperationIssue.UNSUPPORTED_PROVIDER)
+        updateRecord(record)
+    }
     fun updateItem(item: FileOperationItem)
     fun unit(operationId: String, unitKey: String): FileOperationItem?
     fun items(operationId: String, afterOrdinal: Long? = null, limit: Int = FileOperationLimits.PAGE_SIZE): List<FileOperationItem>

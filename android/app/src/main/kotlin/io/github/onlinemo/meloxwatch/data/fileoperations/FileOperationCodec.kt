@@ -14,8 +14,9 @@ import org.json.JSONObject
 /** 私有操作日志 schema；记录不进入诊断或显式备份，不能作为恢复 URI 权限的能力。 */
 internal object FileOperationCodec {
     fun command(command: FileOperationCommand): String = JSONObject().apply {
-        put("schema", if (command.tags?.values?.keys?.any { it !in LEGACY_AUDIO_TAG_FIELDS } == true) 2 else 1)
+        put("schema", if (command.offerSameNameLyrics) 3 else if (command.tags?.values?.keys?.any { it !in LEGACY_AUDIO_TAG_FIELDS } == true) 2 else 1)
         put("kind", command.kind.name)
+        if (command.offerSameNameLyrics) put("offerSameNameLyrics", true)
         put("tags", command.tags?.values?.let(::tags))
         put("name", command.displayName)
         put("removedSource", command.removedSourceId)
@@ -31,11 +32,13 @@ internal object FileOperationCodec {
 
     fun command(value: String): FileOperationCommand = JSONObject(value).let { json ->
         val schema = json.getInt("schema")
-        require(schema in 1..2)
+        require(schema in 1..3)
+        if (schema == 3) require(json.getBoolean("offerSameNameLyrics") && json.getString("kind") == FileOperationKind.DELETE_ORIGINAL.name)
+        else require(!json.has("offerSameNameLyrics"))
         when (FileOperationKind.valueOf(json.getString("kind"))) {
             FileOperationKind.REMOVE_FROM_INDEX -> FileOperationCommand.removeFromIndex()
             FileOperationKind.REMOVE_SOURCE -> FileOperationCommand.removeSource(json.getString("removedSource"), json.getLong("removedSourceAuth"))
-            FileOperationKind.DELETE_ORIGINAL -> FileOperationCommand.deleteOriginal()
+            FileOperationKind.DELETE_ORIGINAL -> FileOperationCommand.deleteOriginal(offerSameNameLyrics = schema == 3)
             FileOperationKind.DELETE_APP_COPY -> FileOperationCommand.deleteAppCopy()
             FileOperationKind.WRITE_TAGS -> FileOperationCommand.writeTags(AudioTagPatch(tags(json.getJSONObject("tags"), schema)))
             FileOperationKind.RENAME -> FileOperationCommand.rename(json.getString("name"))
@@ -114,7 +117,7 @@ internal object FileOperationCodec {
     }
 
     fun artifacts(value: FileOperationArtifacts): String = JSONObject().apply {
-        put("schema", if (value.tagValues?.keys?.any { it !in LEGACY_AUDIO_TAG_FIELDS } == true) 2 else 1)
+        put("schema", if (value.relatedLyrics != null) 3 else if (value.tagValues?.keys?.any { it !in LEGACY_AUDIO_TAG_FIELDS } == true) 2 else 1)
         put("stagingName", value.stagingName)
         put("staged", value.staged?.let(::document))
         put("backupName", value.backupName)
@@ -127,18 +130,39 @@ internal object FileOperationCodec {
         put("restoredOriginal", value.restoredOriginal)
         put("sourceDeletionStarted", value.sourceDeletionStarted)
         put("systemDeletion", value.systemDeletion?.let(::systemDeletion))
+        value.relatedLyrics?.let { put("relatedLyrics", relatedLyrics(it)) }
     }.toString()
 
     fun artifacts(value: String): FileOperationArtifacts = JSONObject(value).let { json ->
         val schema = json.getInt("schema")
-        require(schema in 1..2)
+        require(schema in 1..3)
         val tagValues = json.optionalObject("tags")?.let { tags(it, schema) }
         if (schema == 2) require(tagValues?.keys == AudioTagField.entries.toSet())
+        if (schema == 3) require(json.has("relatedLyrics") && tagValues == null && json.optionalObject("systemDeletion") == null)
+        else require(!json.has("relatedLyrics"))
         FileOperationArtifacts(json.optionalString("stagingName"), json.optionalObject("staged")?.let(::document),
             json.optionalString("backupName"), json.optionalObject("backup")?.let(::document),
             json.optionalObject("published")?.let(::document), tagValues,
             json.optionalString("audioHash"), json.getBoolean("deleted"), json.getBoolean("differentName"), json.getBoolean("restoredOriginal"),
-            json.getBoolean("sourceDeletionStarted"), json.optionalObject("systemDeletion")?.let(::systemDeletion))
+            json.getBoolean("sourceDeletionStarted"), json.optionalObject("systemDeletion")?.let(::systemDeletion),
+            json.optionalObject("relatedLyrics")?.let(::relatedLyrics))
+    }
+
+    fun relatedLyricsCandidate(value: FileRelatedLyricsCandidate): String = JSONObject().apply {
+        put("source", source(value.source)); put("document", document(value.document))
+    }.toString()
+    private fun relatedLyrics(value: FileRelatedLyricsArtifact): JSONObject = JSONObject().apply {
+        put("candidate", JSONObject(relatedLyricsCandidate(value.candidate)))
+        put("phase", value.phase.name); put("issue", value.issue?.name)
+    }
+    private fun relatedLyrics(json: JSONObject): FileRelatedLyricsArtifact {
+        val candidate = json.getJSONObject("candidate")
+        val source = source(candidate.getJSONObject("source"))
+        val document = document(candidate.getJSONObject("document"))
+        require(source.spec.kind == io.github.onlinemo.meloxwatch.data.local.LocalSourceKind.TREE && source.state == LibrarySourceState.ACTIVE)
+        require(source.spec.sourceId == document.sourceId && source.spec.uri == document.treeUri)
+        return FileRelatedLyricsArtifact(FileRelatedLyricsCandidate(source, document),
+            FileRelatedLyricsPhase.valueOf(json.getString("phase")), json.optionalString("issue")?.let(FileOperationIssue::valueOf))
     }
 
     fun systemDeletion(value: FileSystemDeletionTicket): JSONObject = JSONObject().apply {

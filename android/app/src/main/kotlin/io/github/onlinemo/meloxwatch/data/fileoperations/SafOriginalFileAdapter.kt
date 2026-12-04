@@ -7,13 +7,63 @@ import android.provider.DocumentsContract
 import io.github.onlinemo.meloxwatch.data.local.LocalSourceKind
 import io.github.onlinemo.meloxwatch.data.library.LibrarySourceState
 import io.github.onlinemo.meloxwatch.data.library.LibrarySource
+import io.github.onlinemo.meloxwatch.data.local.ObservedCandidate
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsLimits
+import io.github.onlinemo.meloxwatch.data.lyrics.active.OwnedLyricsProvider
 
 /**
  * 对独立授权的 SAF 树执行真实原件操作；完整标签候选与保留原件均记录持久身份。
  * 原件不以截断模式打开；跨提供方复制不等于同意删除源文件。
  */
-class SafOriginalFileAdapter(context: Context, private val tags: AudioTagFileCodec = AudioTagFileCodec()) : FileOperationPhysicalAdapter {
+class SafOriginalFileAdapter(private val context: Context, private val tags: AudioTagFileCodec = AudioTagFileCodec()) : FileOperationPhysicalAdapter {
     private val files = SafDocumentFileAccess(context)
+
+    override fun freezeRelatedLyrics(target: FileOperationTarget, candidate: ObservedCandidate, cancellation: CancellationSignal): FileRelatedLyricsCandidate =
+        SafDocumentFileAccess.providerCall {
+            val audio = original(target)
+            val source = target.descriptor?.source ?: throw FileOperationException(FileOperationIssue.INVALID_INPUT)
+            if (source.spec.kind != LocalSourceKind.TREE || source.state != LibrarySourceState.ACTIVE ||
+                candidate.sourceId != source.spec.sourceId || candidate.parentObjectId != audio.parentObjectId || candidate.directory ||
+                candidate.uri.toUri().authority == OwnedLyricsProvider.authority(context)) throw FileOperationException(FileOperationIssue.SOURCE_CHANGED)
+            files.requireParent(audio.treeUri, audio.parentObjectId, cancellation, create = false)
+            files.requireRoute(audio.treeUri, candidate.uri, candidate.objectId)
+            val row = files.document(candidate.uri.toUri(), cancellation)
+            if (row.name != candidate.displayName || row.mime == DocumentsContract.Document.MIME_TYPE_DIR) throw FileOperationException(FileOperationIssue.SOURCE_CHANGED)
+            files.requireFlags(row, DocumentsContract.Document.FLAG_SUPPORTS_DELETE)
+            val proof = files.boundedProof(audio.treeUri, audio.parentObjectId, candidate.uri, cancellation,
+                FileOperationLimits.ANCESTRY_DOCUMENTS, LyricsLimits.INPUT_BYTES.toLong())
+            if (proof.objectId == audio.proof.objectId || proof.device == audio.proof.device && proof.inode == audio.proof.inode)
+                throw FileOperationException(FileOperationIssue.SOURCE_CHANGED)
+            val document = WrittenDocument(source.spec.sourceId, audio.treeUri, audio.parentObjectId, proof)
+            files.requireUniqueNameBounded(document, cancellation, FileOperationLimits.ANCESTRY_DOCUMENTS)
+            FileRelatedLyricsCandidate(source, document)
+        }
+
+    override fun validateRelatedLyrics(candidate: FileRelatedLyricsCandidate, cancellation: CancellationSignal) = SafDocumentFileAccess.providerCall {
+        val document = candidate.document
+        if (candidate.source.spec.kind != LocalSourceKind.TREE || candidate.source.spec.uri != document.treeUri ||
+            candidate.source.spec.sourceId != document.sourceId || document.proof.uri.toUri().authority == OwnedLyricsProvider.authority(context))
+            throw FileOperationException(FileOperationIssue.SOURCE_CHANGED)
+        files.requireParent(document.treeUri, document.parentObjectId, cancellation, create = false)
+        files.requireRoute(document.treeUri, document.proof.uri, document.proof.objectId)
+        val proof = files.boundedProof(document.treeUri, document.parentObjectId, document.proof.uri, cancellation,
+            FileOperationLimits.ANCESTRY_DOCUMENTS, LyricsLimits.INPUT_BYTES.toLong())
+        SafDocumentFileAccess.requireExact(document.proof, proof)
+        files.requireUniqueNameBounded(document, cancellation, FileOperationLimits.ANCESTRY_DOCUMENTS)
+        files.requireFlags(files.document(proof.uri.toUri(), cancellation), DocumentsContract.Document.FLAG_SUPPORTS_DELETE)
+    }
+    override fun deleteRelatedLyrics(candidate: FileRelatedLyricsCandidate, cancellation: CancellationSignal) = SafDocumentFileAccess.providerCall {
+        validateRelatedLyrics(candidate, cancellation)
+        files.deleteBounded(candidate.document, cancellation, FileOperationLimits.ANCESTRY_DOCUMENTS, LyricsLimits.INPUT_BYTES.toLong())
+    }
+    override fun relatedLyricsAbsent(candidate: FileRelatedLyricsCandidate, cancellation: CancellationSignal): Boolean = SafDocumentFileAccess.providerCall {
+        val document = candidate.document
+        if (files.absentBounded(document.treeUri, document.parentObjectId, document.proof.objectId, cancellation, FileOperationLimits.ANCESTRY_DOCUMENTS)) {
+            if (files.containsKnownObjectBounded(document, cancellation, FileOperationLimits.ANCESTRY_DOCUMENTS))
+                throw FileOperationException(FileOperationIssue.SOURCE_CHANGED)
+            true
+        } else { validateRelatedLyrics(candidate, cancellation); false }
+    }
 
     override fun readTagFields(target: FileOperationTarget, cancellation: CancellationSignal): Map<AudioTagField, List<String>?> =
         SafDocumentFileAccess.providerCall {

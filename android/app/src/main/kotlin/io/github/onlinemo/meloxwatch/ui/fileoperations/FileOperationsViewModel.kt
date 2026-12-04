@@ -146,6 +146,7 @@ data class FileOperationsUiState(
     val tagWritable: Boolean? = null,
     val tagDiscExpanded: Boolean = false,
     val tagReadMessage: FileTagReadMessage? = null,
+    val relatedLyricsAccepted: Boolean = false,
 ) {
     val busy: Boolean get() = working || selectionCleanup
     val canBeginBatch: Boolean get() = !busy && batch == null && single == null && draft == null && preview == null && editor == null && recovery == null
@@ -442,6 +443,11 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
 
     fun acceptTrackWholeFile(value: Boolean) = updateTrackAcceptance(whole = value)
     fun acceptTrackPlaybackClose(value: Boolean) = updateTrackAcceptance(playback = value)
+    fun acceptRelatedLyrics(value: Boolean) {
+        val state = mutableState.value
+        if (!visible || state.busy || state.retrying || state.preview == null || state.items.singleOrNull()?.artifacts?.relatedLyrics == null) return
+        mutableState.update { it.copy(relatedLyricsAccepted = value) }
+    }
     private fun updateTrackAcceptance(whole: Boolean? = null, playback: Boolean? = null) {
         val state = mutableState.value
         val single = state.single ?: return
@@ -505,7 +511,7 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
         mutableState.update { state -> if (state.single?.ownerId != ownerId) state else state.copy(
             single = null, editor = null, preview = null, progress = null, items = emptyList(), recovery = null,
             destinations = null, tagDifferences = emptyList(), tagWritable = null, tagDiscExpanded = false,
-            tagReadMessage = null, retrying = false, issue = null,
+            tagReadMessage = null, relatedLyricsAccepted = false, retrying = false, issue = null,
             singleRefresh = if (changed && id != null) FileTrackRefresh(id, single.track.trackKey,
                 single.kind in setOf(FileOperationKind.REMOVE_FROM_INDEX, FileOperationKind.DELETE_ORIGINAL, FileOperationKind.DELETE_APP_COPY))
                 else state.singleRefresh) }
@@ -613,7 +619,7 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
             app.backupMutationBarrier.captureReadyEpoch())
         mutableState.update { it.copy(single = single, editor = null, preview = null, progress = null, kind = kind,
             items = emptyList(), issue = null, recovery = null, tagDifferences = emptyList(), tagWritable = null,
-            tagReadMessage = null, tagDiscExpanded = false, retrying = false) }
+            tagReadMessage = null, tagDiscExpanded = false, relatedLyricsAccepted = false, retrying = false) }
         return single
     }
 
@@ -694,7 +700,8 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
     fun prepareSelection(kind: FileOperationKind) = run { prepare(command(kind), null, 0L) }
     fun prepareTrack(track: LibraryTrack, revision: Long, kind: FileOperationKind) {
         val single = beginSingle(track, revision, kind) ?: return
-        run { prepare(command(kind), single.track, revision) }
+        run { prepare(if (kind == FileOperationKind.DELETE_ORIGINAL) FileOperationCommand.deleteOriginal(offerSameNameLyrics = true)
+            else command(kind), single.track, revision) }
     }
 
     private suspend fun prepare(command: FileOperationCommand, single: FileSelectedTrack?, revision: Long) {
@@ -729,14 +736,16 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
         currentCoroutineContext().ensureActive()
         mutableState.update { state -> state.copy(preview = preview, kind = preview.kind, retrying = retrying,
             progress = progress, items = items, tagDifferences = differences,
+            relatedLyricsAccepted = if (retrying) items.singleOrNull()?.artifacts?.relatedLyrics?.selected == true else false,
             batch = state.batch?.let { batch -> if (batch.fileIntent?.operationId == operationId)
                 batch.copy(wholeFileAccepted = false, playbackClosedAccepted = false) else batch },
             single = state.single?.let { single -> if (single.operationId == operationId)
                 single.copy(wholeFileAccepted = false, playbackClosedAccepted = false) else single }) }
     }
-    fun confirm(wholeFileAccepted: Boolean, playbackClosedAccepted: Boolean) = run {
+    fun confirm(wholeFileAccepted: Boolean, playbackClosedAccepted: Boolean,
+        deleteRelatedLyrics: Boolean = mutableState.value.relatedLyricsAccepted) = run {
         val preview = mutableState.value.preview ?: return@run
-        val confirmation = FileOperationConfirmation(preview.operationId, preview.binding, preview.kind, true, wholeFileAccepted, playbackClosedAccepted)
+        val confirmation = FileOperationConfirmation(preview.operationId, preview.binding, preview.kind, true, wholeFileAccepted, playbackClosedAccepted, deleteRelatedLyrics)
         try {
             val progress = if (mutableState.value.retrying) app.fileOperations.retry(confirmation) else app.fileOperations.confirm(confirmation)
             mutableState.update { it.copy(preview = null, progress = progress, tagDifferences = emptyList()) }

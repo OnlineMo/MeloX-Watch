@@ -32,7 +32,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 
-/** 真实 Room-6/native SQLite、主库桥、journal 与共享队列 owner；测试 dispatcher 不代表设备服务已释放。 */
+/** 使用当前 MeloXDatabase、native SQLite、主库桥和共享队列 owner；dispatcher 不代表设备服务已释放。 */
 @OptIn(ExperimentalCoroutinesApi::class)
 abstract class FileOperationRoomTestFixture : FileOperationPhysicalTestFixture() {
     protected lateinit var database: MeloXDatabase
@@ -117,11 +117,14 @@ abstract class FileOperationRoomTestFixture : FileOperationPhysicalTestFixture()
         } finally { library.closeView(view.viewId) }
     }
 
-    protected fun repository(journalPort: FileOperationJournal = journal, libraryPort: FileOperationLibrary = bridge): FileOperationsRepository {
-        val references = RoomFileOperationQueueReferences(library, bridge, queues, AndroidLocalSources(context, io)::validateRead, journalPort, io)
-        return FileOperationsRepository(libraryPort, journalPort, io, guard, adapter,
+    protected fun repository(journalPort: FileOperationJournal = journal, libraryPort: FileOperationLibrary = bridge,
+        physicalPort: FileOperationPhysicalAdapter = adapter): FileOperationsRepository {
+        val sources = AndroidLocalSources(context, io)
+        val references = RoomFileOperationQueueReferences(library, bridge, queues, sources::validateRead, journalPort, io)
+        return FileOperationsRepository(libraryPort, journalPort, io, guard, physicalPort,
             ServiceClosingFileOperationGate(host, releaseGuard), references,
-            { readinessIssue?.let { throw FileOperationException(it) } }, { })
+            { readinessIssue?.let { throw FileOperationException(it) } }, { },
+            relatedLyricsResolver = FileRelatedLyricsResolver(sources)::resolve)
     }
 
     protected suspend fun prepare(port: FileOperationsRepository, selected: FileSelectedTrack, command: FileOperationCommand): FileOperationPreview {

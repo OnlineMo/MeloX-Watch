@@ -1614,7 +1614,9 @@ private fun ProbeApp(
             val queuePanels = rememberSaveableStateHolder()
             val libraryPanels = rememberSaveableStateHolder()
             val libraryPanelHistory = remember(libraryPanels) { ArrayDeque<String>() }
-            val libraryPanelKey = visibleFileManagement?.single?.let {
+            val libraryPanelKey = visibleFileManagement?.single?.takeUnless {
+                io.github.onlinemo.meloxwatch.ui.library.isInlineTrackDeletion(library, visibleFileManagement)
+            }?.let {
                 "SINGLE:${it.track.trackKey}:${it.ownerId}:${visibleFileManagement.singleStage}"
             } ?: visibleFileManagement?.batch?.let { "BATCH:${it.fileKind ?: "ADD"}" }
                 ?: if (library.screen == LibraryScreen.DETAIL)
@@ -1650,7 +1652,9 @@ private fun ProbeApp(
                         else "$generation:${draft.action}:${draft.operationId}"
                     lane to queue.pageStart
                 }
-                ProbePage.LIBRARY -> visibleFileManagement?.single?.let { single ->
+                ProbePage.LIBRARY -> visibleFileManagement?.single?.takeUnless {
+                    io.github.onlinemo.meloxwatch.ui.library.isInlineTrackDeletion(library, visibleFileManagement)
+                }?.let { single ->
                     "single:${single.ownerId}:${visibleFileManagement.singleStage}" to 0L
                 } ?: visibleFileManagement?.batch?.let { batch ->
                     "batch:${batch.fileKind ?: "ADD"}:${batch.draft.draftId}" to batch.pageStart
@@ -1778,7 +1782,9 @@ private fun ProbeApp(
                             (library.level != LibraryLevel.LOCAL_HOME || (!listening.loading && !listening.previousData && listening.issue == null)),
                         transparent = page == ProbePage.QUEUE,
                         headerTitle = stringResource(when (page) {
-                            ProbePage.LIBRARY -> visibleFileManagement?.single?.let { single ->
+                            ProbePage.LIBRARY -> visibleFileManagement?.single?.takeUnless {
+                                io.github.onlinemo.meloxwatch.ui.library.isInlineTrackDeletion(library, visibleFileManagement)
+                            }?.let { single ->
                                 if (single.kind == io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationKind.WRITE_TAGS) R.string.watch_track_tags
                                 else io.github.onlinemo.meloxwatch.ui.fileoperations.kindText(visibleFileManagement.preview?.kind ?: single.kind)
                             } ?: visibleFileManagement?.batch?.let { batch -> when (batch.fileKind) {

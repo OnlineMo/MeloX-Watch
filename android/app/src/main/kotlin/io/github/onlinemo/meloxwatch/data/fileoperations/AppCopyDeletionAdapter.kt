@@ -130,6 +130,11 @@ internal class RoutingFileOperationAdapter(
         null -> throw FileOperationException(FileOperationIssue.INVALID_INPUT)
     }
     override fun inspect(target: FileOperationTarget, kind: FileOperationKind, cancellation: CancellationSignal) = owner(target).inspect(target, kind, cancellation)
+    override fun freezeRelatedLyrics(target: FileOperationTarget, candidate: io.github.onlinemo.meloxwatch.data.local.ObservedCandidate,
+        cancellation: CancellationSignal) = originals.freezeRelatedLyrics(target, candidate, cancellation)
+    override fun validateRelatedLyrics(candidate: FileRelatedLyricsCandidate, cancellation: CancellationSignal) = originals.validateRelatedLyrics(candidate, cancellation)
+    override fun deleteRelatedLyrics(candidate: FileRelatedLyricsCandidate, cancellation: CancellationSignal) = originals.deleteRelatedLyrics(candidate, cancellation)
+    override fun relatedLyricsAbsent(candidate: FileRelatedLyricsCandidate, cancellation: CancellationSignal) = originals.relatedLyricsAbsent(candidate, cancellation)
     override fun readTagFields(target: FileOperationTarget, cancellation: CancellationSignal) = owner(target).readTagFields(target, cancellation)
     override fun apply(item: FileOperationItem, command: FileOperationCommand, sourceDeletionConfirmed: Boolean, cancellation: CancellationSignal,
         save: (FileOperationItem) -> Unit) = owner(item.target).apply(item, command, sourceDeletionConfirmed, cancellation, save)

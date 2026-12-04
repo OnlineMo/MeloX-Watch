@@ -64,6 +64,7 @@ class FileOperationsRuntime(
     private val validateRead: suspend (LocalReadDescriptor) -> LocalReadDescriptor,
     private val requireFileMutationReady: () -> Unit,
     private val progressScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val relatedLyricsSources: io.github.onlinemo.meloxwatch.data.local.LocalSourceAccess = AndroidLocalSources(context, io),
 ) {
     private data class Components(val journal: FileOperationJournal, val guard: FileOperationMutationGuard,
         val library: RoomFileOperationLibrary, val repository: FileOperationsRepository, val selections: FileSelectionDraftOwner)
@@ -365,7 +366,8 @@ class FileOperationsRuntime(
                     val queueReferences = RoomFileOperationQueueReferences(library, bridge, queues, validateRead, journal, io)
                     val repository = FileOperationsRepository(bridge, journal, io, guard,
                         RoutingFileOperationAdapter(SafOriginalFileAdapter(context), AppCopyDeletionAdapter(context), MediaStoreOriginalDeletionAdapter(context)),
-                        ServiceClosingFileOperationGate(host), queueReferences, requireFileMutationReady, ::refreshState, systemDeletion)
+                        ServiceClosingFileOperationGate(host), queueReferences, requireFileMutationReady, ::refreshState, systemDeletion,
+                        FileRelatedLyricsResolver(relatedLyricsSources)::resolve)
                     synchronizeSystemDeletion(journal)
                     Components(journal, guard, bridge, repository, FileSelectionDraftOwner(library, journal, io)).also {
                         components = it
