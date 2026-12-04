@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 
@@ -135,6 +136,8 @@ internal class EntryLibrary(private val base: LocalLibraryRepository) : LocalLib
     var beforeLocate: suspend (TrackKey) -> Unit = { locateGate?.await(); Unit }
     val trackAtRevisionCalls = mutableListOf<TrackRevisionRead>()
     var beforeTrackAtRevision: suspend (TrackRevisionRead) -> Unit = {}
+    var overviewFailure: LibraryIssue? = null
+    var observedFailures = 0
     val queueSourceViews = mutableListOf<LibraryViewToken>()
     val queueOffsets = mutableListOf<Long>()
     val queueSizes = mutableListOf<Int>()
@@ -150,6 +153,11 @@ internal class EntryLibrary(private val base: LocalLibraryRepository) : LocalLib
     }
 
     private fun location(ordinal: Long) = LocalLocationReference("location-$ordinal", "content://test/$ordinal")
+
+    override fun observeOverview(): Flow<io.github.onlinemo.meloxwatch.data.library.LibraryOverview> = base.observeOverview().map {
+        overviewFailure?.let { failure -> observedFailures += 1; throw LibraryException(failure) }
+        it
+    }
 
     override suspend fun openView(query: LibraryQuery, sort: LibrarySort, owner: LibraryViewOwner): LibraryViewToken {
         openViewCalls += 1

@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -293,6 +294,10 @@ fun WatchContentRow(
     primary: Boolean = false,
     selected: Boolean? = null,
     onClick: () -> Unit,
+    plain: Boolean = false,
+    onClickLabel: String? = null,
+    onLongClickLabel: String? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalWatchThemeColors.current
@@ -300,20 +305,26 @@ fun WatchContentRow(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val cornerRadius = watchSpacing(19.dp)
+    val cornerRadius = watchSpacing(if (plain) 14.dp else 19.dp)
     val shape = RoundedCornerShape(cornerRadius)
     val selection = if (selected == null) Modifier else Modifier.semantics { this.selected = selected }
+    val click = { if (enabled && itemInteraction?.allowsInput() != false) onClick() }
+    val action = if (onLongClick == null) Modifier.clickable(
+        interactionSource = interaction, indication = null, enabled = enabled && itemInteraction?.enabled != false,
+        role = Role.Button, onClickLabel = onClickLabel, onClick = click)
+    else Modifier.combinedClickable(interactionSource = interaction, indication = null,
+        enabled = enabled && itemInteraction?.enabled != false, role = Role.Button,
+        onClickLabel = onClickLabel, onLongClickLabel = onLongClickLabel,
+        onLongClick = { if (enabled && itemInteraction?.allowsInput() != false) onLongClick() }, onClick = click)
     BoxWithConstraints(
-        modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
-            .watchRowSurface(if (pressed) colors.pressed else if (primary) colors.raised else colors.surface, cornerRadius)
+        modifier.fillMaxWidth().heightIn(min = if (plain) maxOf(48.dp, watchSpacing(56.dp)) else watchRowMinimum()).clip(shape)
+            .watchRowSurface(if (pressed) colors.pressed else if (plain) Color.Transparent else if (primary) colors.raised else colors.surface, cornerRadius)
             .then(if (focused || selected == true) Modifier.border(2.dp,
-                if (focused) colors.focus else colors.accent, shape) else Modifier).then(selection)
-            .clickable(interactionSource = interaction, indication = null,
-                enabled = enabled && itemInteraction?.enabled != false, role = Role.Button,
-                onClick = { if (enabled && itemInteraction?.allowsInput() != false) onClick() }),
+                if (focused) colors.focus else colors.accent, shape) else Modifier).then(selection).then(action),
     ) {
         // 窄列先让出装饰留白，正文保留与完整触区相同的最小可用宽度。
-        val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
+        val round = LocalWatchListRound.current ?: (LocalConfiguration.current.isScreenRound || LocalWatchRowEdgeContext.current != null)
+        val horizontal = minOf(watchSpacing(if (plain && !round) 13.dp else 12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
         Column(Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = watchSpacing(8.dp)),
             verticalArrangement = Arrangement.spacedBy(watchSpacing(6.dp)), content = content)
     }
@@ -484,7 +495,7 @@ fun WatchOutputChoiceRow(label: String, glyph: WatchGlyph, selected: Boolean, en
 enum class WatchGlyph {
     MENU, BACK, PLAY, PAUSE, PREVIOUS, NEXT, QUEUE, MUSIC, LIBRARY, ALBUM, ARTIST, FOLDER,
     LYRICS, SETTINGS, VOLUME, TIMER, TRANSFER, BACKUP, SEARCH, HELP, INFO, CHEVRON,
-    HEART, HEART_FILLED, SHUFFLE, REPEAT, REPEAT_ONE, SEQUENCE, MOON, OUTPUT, RADIO,
+    HEART, HEART_FILLED, SHUFFLE, REPEAT, REPEAT_ONE, SEQUENCE, MOON, OUTPUT, RADIO, SORT,
 }
 
 @Composable
@@ -532,8 +543,9 @@ fun WatchCircleButton(
 }
 
 @Composable
-private fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
+internal fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
     val drawable = when (glyph) {
+        WatchGlyph.SORT -> R.drawable.watch_sort
         WatchGlyph.HEART -> R.drawable.watch_heart
         WatchGlyph.HEART_FILLED -> R.drawable.watch_heart_filled
         WatchGlyph.SHUFFLE -> R.drawable.watch_shuffle

@@ -264,7 +264,7 @@ class PlaylistEntryViewModel(
                     playingResolution?.cancel()
                     resolvedPlaying = null
                     mutableState.update { it.copy(queue = null, mode = null, playingTrack = null, queueIssue = entryIssue(error)) }
-                    watchFavorite(null)
+                    watchPlayingFavorite(null)
                 }
             }
         }
@@ -287,8 +287,8 @@ class PlaylistEntryViewModel(
                     playingLibraryRevision = null
                     playingResolution?.cancel()
                     resolvedPlaying = null
-                    watchFavorite(null)
-                    mutableState.update { it.copy(playingTrack = null, favoriteIssue = entryIssue(error)) }
+                    watchPlayingFavorite(null)
+                    reportPlayingMetadataFailure(error)
                 }
             }
         }
@@ -408,14 +408,14 @@ class PlaylistEntryViewModel(
         if (!visible || !playingSurface() || snapshot == null || instance == null ||
             snapshot.currentEntryId != instance) {
             mutableState.update { it.copy(playingTrack = null) }
-            watchFavorite(null)
+            watchPlayingFavorite(null)
             return
         }
         val libraryRevision = playingLibraryRevision ?: return
         val binding = PlayingMetadataBinding(snapshot.generationId, snapshot.queueRevision, instance, libraryRevision)
-        if (resolvedPlaying == binding && (surface == PlaylistEntrySurface.PLAYBACK_BACKGROUND || mutableState.value.favoriteReference != null)) return
+        if (resolvedPlaying == binding && (playingMetadataOnlySurface() || mutableState.value.favoriteReference != null)) return
         mutableState.update { it.copy(playingTrack = null) }
-        watchFavorite(null)
+        watchPlayingFavorite(null)
         val generation = visibilityGeneration
         playingResolution = scope.launch {
             previous?.join()
@@ -433,7 +433,7 @@ class PlaylistEntryViewModel(
                     }
                     val key = entry.trackKey
                     if (key.providerId != TrackKey.LOCAL_PROVIDER) return@withLock
-                    val found = if (surface == PlaylistEntrySurface.PLAYBACK_BACKGROUND) {
+                    val found = if (playingMetadataOnlySurface()) {
                         library.trackAtRevision(key, libraryRevision.catalogRevision, libraryRevision.rulesRevision)
                     } else {
                         // The short DB acquisition must return its token before cancellation can discard ownership.
@@ -456,8 +456,8 @@ class PlaylistEntryViewModel(
                     if (currentVisibility(generation) && playingSurface() && playingEntryId == instance &&
                         latestQueue?.generationId == snapshot.generationId && latestQueue?.queueRevision == snapshot.queueRevision &&
                         latestQueue?.currentEntryId == instance && playingLibraryRevision == libraryRevision) {
-                        watchFavorite(null)
-                        mutableState.update { it.copy(playingTrack = null, favoriteIssue = entryIssue(error)) }
+                        watchPlayingFavorite(null)
+                        reportPlayingMetadataFailure(error)
                     }
                 } finally {
                     view?.let { opened -> withContext(NonCancellable) {
@@ -477,7 +477,22 @@ class PlaylistEntryViewModel(
     }
 
     private fun playingSurface(): Boolean = surface == PlaylistEntrySurface.PLAYBACK ||
-        surface == PlaylistEntrySurface.PLAYBACK_BACKGROUND
+        surface == PlaylistEntrySurface.PLAYBACK_BACKGROUND || surface == PlaylistEntrySurface.LIBRARY
+
+    private fun playingMetadataOnlySurface(): Boolean = surface == PlaylistEntrySurface.PLAYBACK_BACKGROUND ||
+        surface == PlaylistEntrySurface.LIBRARY
+
+    private fun reportPlayingMetadataFailure(error: Exception) {
+        mutableState.update { state ->
+            if (surface == PlaylistEntrySurface.LIBRARY) state.copy(playingTrack = null)
+            else state.copy(playingTrack = null, favoriteIssue = entryIssue(error))
+        }
+    }
+
+    private fun watchPlayingFavorite(reference: PlaylistReference?) {
+        // Library detail owns its favorite independently of service metadata and queue read failures.
+        if (surface != PlaylistEntrySurface.LIBRARY) watchFavorite(reference)
+    }
 
     private suspend fun closeWithinDeadline(close: suspend () -> Unit) {
         try { withTimeout(CLOSE_TIMEOUT_MS) { close() } }

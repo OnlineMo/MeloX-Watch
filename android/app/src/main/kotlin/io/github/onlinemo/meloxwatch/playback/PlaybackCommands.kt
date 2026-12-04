@@ -502,7 +502,12 @@ data class LibraryQueueCommand(
         if (action == LibraryQueueAction.REPLACE_SHUFFLE_POOL) {
             require(selected == null && mode.shuffle && mode.repeat == QueueRepeatMode.LIST && mode.cycleLimit == null)
         }
+        if (action == LibraryQueueAction.REPLACE_SHUFFLED_LIST) {
+            require(selected == null && mode.shuffle)
+        }
     }
 }
 
-enum class LibraryQueueAction { REPLACE_COMPLETE_LIST, INSERT_NEXT, INSERT_AND_PLAY, REPLACE_SHUFFLE_POOL }
+enum class LibraryQueueAction {
+    REPLACE_COMPLETE_LIST, INSERT_NEXT, INSERT_AND_PLAY, REPLACE_SHUFFLE_POOL, REPLACE_SHUFFLED_LIST,
+}

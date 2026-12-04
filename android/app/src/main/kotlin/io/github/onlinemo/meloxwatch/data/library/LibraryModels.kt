@@ -90,7 +90,10 @@ data class LibraryOverview(
     val availableTracks: Long,
     val sourceCount: Long,
     val shortAudioFilter: Boolean,
+    val favoriteSnapshot: LibraryFavoriteSnapshot? = null,
 )
+
+data class LibraryFavoriteSnapshot(val generationId: String, val revision: Long)
 
 data class LibraryQuery(
     val search: String = "",
@@ -159,6 +162,7 @@ data class LibraryTrack(
     val displayArtist: String? = metadata.artists.firstOrNull() ?: metadata.artist,
     val displayAlbum: String? = metadata.album,
     val cueReference: LocalCueReference? = null,
+    val favorite: Boolean? = null,
 )
 
 data class LibraryPage(
@@ -166,6 +170,7 @@ data class LibraryPage(
     val tracks: List<LibraryTrack>,
     val nextCursor: LibraryCursor?,
     val previousCursor: LibraryCursor? = null,
+    val favoriteSnapshot: LibraryFavoriteSnapshot? = null,
 )
 
 data class LibraryGroup(val key: String, val title: String?, val subtitle: String?, val trackCount: Long)

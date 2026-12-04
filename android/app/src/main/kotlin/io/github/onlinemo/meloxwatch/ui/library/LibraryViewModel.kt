@@ -18,6 +18,7 @@ import io.github.onlinemo.meloxwatch.data.local.SourceReadException
 import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
 import io.github.onlinemo.meloxwatch.data.library.LibraryCursor
 import io.github.onlinemo.meloxwatch.data.library.LibraryException
+import io.github.onlinemo.meloxwatch.data.library.LibraryFavoriteSnapshot
 import io.github.onlinemo.meloxwatch.data.library.LibraryFolder
 import io.github.onlinemo.meloxwatch.data.library.LibraryFolderPage
 import io.github.onlinemo.meloxwatch.data.library.LibraryGroup
@@ -129,6 +130,7 @@ data class LibraryUiState(
     val playPreparing: Boolean = false,
     val playDraft: LibraryPlayDraft? = null,
     val playIssue: LibraryIssue? = null,
+    val favoriteProjectionIssue: LibraryIssue? = null,
 ) {
     val showingHub: Boolean get() = level != LibraryLevel.BROWSE
     val searchIdle: Boolean get() = context == LibraryListContext.SEARCH && !searchSubmitted
@@ -158,6 +160,10 @@ class LibraryViewModel internal constructor(
     private var leaseJob: Job? = null
     private val leaseMutex = Mutex()
     private var pageJob: Job? = null
+    private var favoriteJob: Job? = null
+    private class FavoriteReadBinding(val page: LibraryPage, val view: LibraryViewToken,
+        val generation: Long, val target: LibraryFavoriteSnapshot?)
+    private var favoriteRead: FavoriteReadBinding? = null
     private var observers: Job? = null
     private var retiringObservers: Job? = null
     private var initializationComplete = false
@@ -221,6 +227,7 @@ class LibraryViewModel internal constructor(
                     observeVisible(visibilityToken) { library.observeOverview().collect { overview ->
                         if (!isVisible(visibilityToken)) return@collect
                         mutableState.update { state -> state.copy(overview = overview, hasNewData = view?.revision?.let { it != overview.revision } == true) }
+                        refreshPageFavorites()
                     } }
                 }
                 launch {
@@ -272,6 +279,8 @@ class LibraryViewModel internal constructor(
         if (retiringObservers?.isCompleted != false) retiringObservers = stoppingObservers
         observers = null
         pageJob?.cancel(); pageJob = null
+        favoriteJob?.cancel(); favoriteJob = null
+        favoriteRead = null
         leaseJob?.cancel()
         view = null
         artworkJob?.cancel(); artworkJob = null
@@ -549,6 +558,12 @@ class LibraryViewModel internal constructor(
                     SongTapPolicy.INSERT_AND_PLAY -> LibraryQueueAction.INSERT_AND_PLAY
                     SongTapPolicy.REPLACE_COMPLETE_LIST -> LibraryQueueAction.REPLACE_COMPLETE_LIST
                 }
+                val capturedMode = queue?.mode ?: QueueMode()
+                val mode = when {
+                    selected == null && explicitAction == LibraryQueueAction.REPLACE_COMPLETE_LIST -> capturedMode.copy(shuffle = false)
+                    selected == null && explicitAction == LibraryQueueAction.REPLACE_SHUFFLED_LIST -> capturedMode.copy(shuffle = true)
+                    else -> capturedMode
+                }
                 val command = LibraryQueueCommand(
                     viewId = token.viewId,
                     operationId = "library:" + UUID.randomUUID(),
@@ -559,7 +574,7 @@ class LibraryViewModel internal constructor(
                     viewCount = token.totalCount,
                     selectedOriginalOrder = location?.ordinal,
                     expectedCurrentEntryId = queue?.currentEntryId,
-                    mode = queue?.mode ?: QueueMode(),
+                    mode = mode,
                     action = action ?: LibraryQueueAction.REPLACE_COMPLETE_LIST,
                 )
                 mutableState.update { it.copy(playPreparing = false, playDraft = LibraryPlayDraft(
@@ -715,6 +730,8 @@ class LibraryViewModel internal constructor(
     private fun retireView() {
         generation += 1L
         pageJob?.cancel(); pageJob = null
+        favoriteJob?.cancel(); favoriteJob = null
+        favoriteRead = null
         leaseJob?.cancel()
         view = null
     }
@@ -756,8 +773,10 @@ class LibraryViewModel internal constructor(
                     val detail = if (requested.screen == LibraryScreen.DETAIL) (requested.detail?.trackKey ?: detailKey())?.let { library.locate(loaded, it)?.track } else null
                     if (token != generation || !visible) return@launch
                     mutableState.update { it.copy(page = tracks, pageStart = location?.ordinal ?: 0L, groupPage = groups, folderPage = folders,
+                        favoriteProjectionIssue = null,
                         folder = actualFolder, sections = sections, detail = detail, loading = false, showingPreviousData = false,
                         hasNewData = it.overview?.revision?.let { revision -> revision != loaded.revision } == true) }
+                    refreshPageFavorites()
                     awaitCancellation()
                 } catch (error: CancellationException) { throw error }
                 catch (error: Exception) { if (token == generation && visible) fail(error) }
@@ -783,12 +802,56 @@ class LibraryViewModel internal constructor(
             try { work(token) }
             catch (error: CancellationException) { throw error }
             catch (error: Exception) { if (token == generation && visible) fail(error) }
-            finally { if (token == generation) mutableState.update { it.copy(loading = false) } }
+            finally { if (token == generation) {
+                mutableState.update { it.copy(loading = false) }
+                refreshPageFavorites()
+            } }
         }
     }
 
     private fun publish(token: Long, update: (LibraryUiState) -> LibraryUiState) {
-        if (token == generation && visible) mutableState.update(update)
+        if (token == generation && visible) {
+            mutableState.update { update(it).copy(favoriteProjectionIssue = null) }
+            refreshPageFavorites()
+        }
+    }
+
+    private fun refreshPageFavorites() {
+        val state = mutableState.value
+        val page = state.page ?: return
+        if (!visible || state.loading || state.showingPreviousData || view != page.view) return
+        val target = state.overview?.favoriteSnapshot
+        val active = favoriteRead
+        if (favoriteJob?.isActive == true && active != null && active.page === page && active.view == page.view &&
+            active.generation == generation && active.target == target) return
+        favoriteJob?.cancel()
+        favoriteRead = null
+        if (page.favoriteSnapshot == target) return
+        val read = FavoriteReadBinding(page, page.view, generation, target)
+        favoriteRead = read
+        favoriteJob = viewModelScope.launch {
+            try {
+                val updated = library.refreshFavorites(page)
+                currentCoroutineContext().ensureActive()
+                if (read.generation == generation && visible && view == read.view && favoriteRead === read) {
+                    mutableState.update { current ->
+                        if (current.page === page && current.overview?.favoriteSnapshot == read.target &&
+                            updated.favoriteSnapshot == read.target)
+                            current.copy(page = updated, favoriteProjectionIssue = null) else current
+                    }
+                }
+            } catch (error: CancellationException) { throw error }
+            catch (error: Exception) {
+                if (read.generation == generation && visible && view == read.view && favoriteRead === read) {
+                    mutableState.update { current ->
+                        if (current.page === page && current.overview?.favoriteSnapshot == read.target) current.copy(
+                            page = page.copy(tracks = page.tracks.map { it.copy(favorite = null) }, favoriteSnapshot = null),
+                            favoriteProjectionIssue = (error as? LibraryException)?.issue ?: LibraryIssue.STORAGE_UNAVAILABLE,
+                        ) else current
+                    }
+                }
+            } finally { if (favoriteRead === read) favoriteRead = null }
+        }
     }
 
     private fun fail(error: Exception) {

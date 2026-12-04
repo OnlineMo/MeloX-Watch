@@ -251,6 +251,126 @@ class ArtifactDownloadRetryTests(unittest.TestCase):
             sleep.assert_not_called()
 
 
+class GitHubMetadataRetryTests(unittest.TestCase):
+    PATH = '/actions/runs/123/attempts/2/jobs'
+    MARKER = 'fixture-sensitive-marker'
+
+    def http_error(self, code):
+        return urllib.error.HTTPError('https://api.github.com' + self.PATH + '?' + self.MARKER,
+                                      code, self.MARKER, {}, io.BytesIO(self.MARKER.encode()))
+
+    def test_transient_metadata_get_recovers_with_the_same_attempt_and_remaining_budget(self):
+        for code in (502, 503, 504):
+            now = [0.0]
+            error = self.http_error(code)
+            response = io.BytesIO(b'{"jobs":[{"name":"android-compile","conclusion":"success"}]}')
+            with self.subTest(code=code), patch('artifact_io.urllib.request.build_opener') as make_opener, \
+                    patch('artifact_io.urllib.request.urlopen') as external_open, \
+                    patch('artifact_io.time.monotonic', side_effect=lambda: now[0]), \
+                    patch('artifact_io.time.sleep', side_effect=lambda delay: now.__setitem__(0, now[0] + delay)) as sleep, \
+                    patch('sys.stdout', new_callable=io.StringIO) as output:
+                make_opener.return_value.open.side_effect = [error, response]
+                result = GitHub(token='fixture-token').pages(self.PATH, 'jobs')
+                self.assertEqual(result, [{'name': 'android-compile', 'conclusion': 'success'}])
+                calls = make_opener.return_value.open.call_args_list
+                expected = 'https://api.github.com/repos/OnlineMo/MeloX-Watch' + self.PATH + '?per_page=100&page=1'
+                self.assertEqual([item.args[0].full_url for item in calls], [expected, expected])
+                self.assertTrue(all(item.args[0].get_method() == 'GET' for item in calls))
+                self.assertTrue(all(item.args[0].get_header('Authorization') == 'Bearer fixture-token' for item in calls))
+                self.assertEqual([item.kwargs['timeout'] for item in calls], [60, 59])
+                self.assertTrue(error.fp.closed)
+                self.assertTrue(response.closed)
+                sleep.assert_called_once_with(1)
+                external_open.assert_not_called()
+                self.assertNotIn(self.MARKER, output.getvalue())
+
+    def test_transient_errors_exhaust_three_attempts_with_sanitized_terminal_error(self):
+        errors = [self.http_error(code) for code in (502, 503, 504)]
+        now = [0.0]
+        with patch('artifact_io.urllib.request.build_opener') as make_opener, \
+                patch('artifact_io.time.monotonic', side_effect=lambda: now[0]), \
+                patch('artifact_io.time.sleep', side_effect=lambda delay: now.__setitem__(0, now[0] + delay)) as sleep, \
+                patch('sys.stdout', new_callable=io.StringIO) as output:
+            make_opener.return_value.open.side_effect = errors
+            try:
+                GitHub(token='fixture-token').get(self.PATH)
+            except ValueError as caught:
+                self.assertEqual(str(caught), 'GitHub GET failed: HTTP 504')
+                self.assertNotIn(self.MARKER, ''.join(traceback.format_exception(caught)))
+            else:
+                self.fail('Exhausted metadata reads were accepted')
+            self.assertEqual(make_opener.return_value.open.call_count, 3)
+            self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+            self.assertTrue(all(error.fp.closed for error in errors))
+            self.assertNotIn(self.MARKER, output.getvalue())
+
+    def test_deadline_blocks_another_attempt_or_sleep_and_rejects_late_success(self):
+        for finish, failed in ((59.0, True), (61.0, True), (61.0, False)):
+            now = [0.0]
+
+            def response_after_delay(request, timeout):
+                self.assertEqual(timeout, 60)
+                now[0] = finish
+                if failed:
+                    raise self.http_error(502)
+                return io.BytesIO(b'{"jobs":[]}')
+
+            with self.subTest(finish=finish, failed=failed), patch('artifact_io.time.monotonic', side_effect=lambda: now[0]), \
+                    patch('artifact_io.urllib.request.build_opener') as make_opener, patch('artifact_io.time.sleep') as sleep:
+                make_opener.return_value.open.side_effect = response_after_delay
+                with self.assertRaisesRegex(ValueError, 'metadata GET exceeded retry budget'):
+                    GitHub(token='fixture-token').get(self.PATH)
+                make_opener.return_value.open.assert_called_once()
+                sleep.assert_not_called()
+
+    def test_authentication_and_nontransient_http_errors_do_not_retry(self):
+        for code in (302, 401, 403, 429, 500):
+            error = self.http_error(code)
+            with self.subTest(code=code), patch('artifact_io.urllib.request.build_opener') as make_opener, \
+                    patch('artifact_io.time.sleep') as sleep:
+                make_opener.return_value.open.side_effect = error
+                with self.assertRaisesRegex(ValueError, f'GitHub GET failed: HTTP {code}'):
+                    GitHub(token='fixture-token').get(self.PATH)
+                make_opener.return_value.open.assert_called_once()
+                self.assertTrue(error.fp.closed)
+                sleep.assert_not_called()
+
+    def test_mutations_binary_requests_and_uploads_do_not_retry(self):
+        path = '/repos/OnlineMo/MeloX-Watch/releases'
+        cases = [('POST', {'tag_name': 'fixture'}, False, False),
+                 ('PUT', {'fixture': True}, False, False),
+                 ('POST', b'fixture', True, True), ('GET', None, True, False)]
+        for method, data, binary, upload in cases:
+            with self.subTest(method=method, binary=binary, upload=upload), \
+                    patch('artifact_io.urllib.request.build_opener') as make_opener, patch('artifact_io.time.sleep') as sleep:
+                make_opener.return_value.open.side_effect = self.http_error(503)
+                with self.assertRaisesRegex(ValueError, f'GitHub {method} failed: HTTP 503'):
+                    GitHub(token='fixture-token').request(method, path, data, binary=binary, upload=upload)
+                make_opener.return_value.open.assert_called_once()
+                sleep.assert_not_called()
+
+    def test_payload_validation_and_cancellation_do_not_retry(self):
+        for payload, failure in ((b'not JSON', json.JSONDecodeError), (b'{} ', ValueError)):
+            with self.subTest(payload=payload), patch('artifact_io.urllib.request.build_opener') as make_opener, \
+                    patch('artifact_io.MAX_ARCHIVE_BYTES', 2 if failure is ValueError else 100), \
+                    patch('artifact_io.time.sleep') as sleep:
+                make_opener.return_value.open.return_value = io.BytesIO(payload)
+                with self.assertRaises(failure):
+                    GitHub(token='fixture-token').get(self.PATH)
+                make_opener.return_value.open.assert_called_once()
+                sleep.assert_not_called()
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.side_effect = KeyboardInterrupt()
+        with patch('artifact_io.urllib.request.build_opener') as make_opener, patch('artifact_io.time.sleep') as sleep:
+            make_opener.return_value.open.return_value = response
+            with self.assertRaises(KeyboardInterrupt):
+                GitHub(token='fixture-token').get(self.PATH)
+            make_opener.return_value.open.assert_called_once()
+            response.__exit__.assert_called_once()
+            sleep.assert_not_called()
+
+
 class ReleaseAssetDownloadTests(unittest.TestCase):
     def test_release_asset_requests_binary_representation_and_keeps_original_bytes(self):
         original = b'\x00\xfforiginal release asset\n'

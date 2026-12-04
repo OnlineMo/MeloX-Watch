@@ -46,6 +46,10 @@ import io.github.onlinemo.meloxwatch.data.queue.QueuePageSource
 import io.github.onlinemo.meloxwatch.data.queue.QueueStoreException
 import io.github.onlinemo.meloxwatch.data.queue.QueueStoreIssue
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistQueueCatalogToken
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistException
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistKind
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistLimits
+import io.github.onlinemo.meloxwatch.data.playlists.model as playlistSnapshotModel
 import io.github.onlinemo.meloxwatch.model.FrozenQueueView
 import io.github.onlinemo.meloxwatch.model.QueueEntry
 import io.github.onlinemo.meloxwatch.model.TrackKey
@@ -118,9 +122,25 @@ class RoomLocalLibraryRepository(
 
     override suspend fun overview(): LibraryOverview = access { database.withPreservedTransaction { overviewUnlocked() } }
     override fun observeOverview(): Flow<LibraryOverview> = flow {
-        database.backupMutationBarrier.readBackupProjection { Unit }
-        emitAll(dao.observeMeta().map {
-            database.backupMutationBarrier.readBackupProjection { overview() }
+        val barrier = database.backupMutationBarrier
+        barrier.readBackupProjection { Unit }
+        var cached: Pair<LibraryMetaEntity, LibraryOverview>? = null
+        var cachedEpoch: Any? = null
+        emitAll(dao.observePresentationMeta(LibrarySql.raw("SELECT * FROM library_meta WHERE id = 1")).map {
+            barrier.readBackupProjection { access {
+                database.withPreservedTransaction {
+                    val epoch = if (barrier == null) database else barrier.captureReadyEpoch()
+                        ?: fail(LibraryIssue.BUSY)
+                    val current = meta()
+                    val previous = cached?.takeIf { cachedEpoch === epoch && it.first == current }
+                    // A favorite commit must not recount or sort the entire music catalog.
+                    val result = previous?.second?.copy(favoriteSnapshot = checkedFavoriteSnapshot())
+                        ?: overviewUnlocked()
+                    cached = current to result
+                    cachedEpoch = epoch
+                    result
+                }
+            } }
         })
     }.distinctUntilChanged()
     fun cueRevisions(): Flow<Long> = flow {
@@ -187,6 +207,14 @@ class RoomLocalLibraryRepository(
             checkPageInput(view, before, limit)
             val rows = readOrderedRowsUnlocked(view, before, limit, before = true).asReversed()
             pageResult(view, rows, moreBefore = null, moreAfter = true)
+        }
+    }
+
+    override suspend fun refreshFavorites(page: LibraryPage): LibraryPage = access {
+        database.withPreservedTransaction {
+            checkView(page.view)
+            require(page.tracks.size <= LibraryLimits.PAGE_SIZE)
+            decorateFavorites(page)
         }
     }
 
@@ -1100,7 +1128,8 @@ class RoomLocalLibraryRepository(
         val visible = internalView(current)
         val all = internalView(current, LibraryQuery(includeHidden = true))
         return LibraryOverview(current.revision, current.rulesRevision, dao.scalar(LibrarySql.count(all)), dao.scalar(LibrarySql.count(visible)),
-            dao.scalar(LibrarySql.availableCount(visible)), dao.scalar(LibrarySql.raw("SELECT COUNT(*) FROM local_sources WHERE state != 'REMOVED'")), current.shortAudioFilter)
+            dao.scalar(LibrarySql.availableCount(visible)), dao.scalar(LibrarySql.raw("SELECT COUNT(*) FROM local_sources WHERE state != 'REMOVED'")), current.shortAudioFilter,
+            checkedFavoriteSnapshot())
     }
     private fun internalView(meta: LibraryMetaEntity, query: LibraryQuery = LibraryQuery()) = LibraryViewToken("internal", meta.revision, meta.rulesRevision,
         0L, query, LibrarySort(), meta.shortAudioFilter, LibraryViewOwner.UI, statisticsEpoch = meta.statisticsEpoch)
@@ -1207,9 +1236,38 @@ class RoomLocalLibraryRepository(
         val first = rows.firstOrNull()?.cursor(view)
         val last = rows.lastOrNull()?.cursor(view)
         // 未知方向保留完整存在性回退；真实已核验的游标省去相反方向的重复探测。
-        return LibraryPage(view, rows.map { it.model() },
+        return decorateFavorites(LibraryPage(view, rows.map { it.model() },
             last?.takeIf { moreAfter ?: hasRowsBeyondUnlocked(view, it, before = false) },
-            first?.takeIf { moreBefore ?: hasRowsBeyondUnlocked(view, it, before = true) })
+            first?.takeIf { moreBefore ?: hasRowsBeyondUnlocked(view, it, before = true) }))
+    }
+
+    private suspend fun checkedFavoriteSnapshot(): LibraryFavoriteSnapshot? {
+        val snapshot = dao.favoriteSnapshot(LibrarySql.favoriteSnapshot()) ?: return null
+        val playlists = database.playlistDao()
+        val generation = playlists.generation(snapshot.generationId) ?: return null
+        return try {
+            // Names, normalized keys and identifiers use the existing exact record contract.
+            val current = generation.playlistSnapshotModel()
+            if (current.playlistId != PlaylistLimits.FAVORITES_ID || current.kind != PlaylistKind.FAVORITES ||
+                current.revision != snapshot.revision || generation.validTo != null) return null
+            val owner = if (generation.dataGenerationId == generation.generationId) generation
+                else playlists.generation(generation.dataGenerationId) ?: return null
+            owner.playlistSnapshotModel()
+            if (owner.playlistId != generation.playlistId || owner.dataGenerationId != owner.generationId ||
+                owner.memberCount != generation.memberCount) return null
+            snapshot
+        } catch (_: PlaylistException) { null }
+    }
+
+    private suspend fun decorateFavorites(page: LibraryPage): LibraryPage {
+        val snapshot = checkedFavoriteSnapshot()
+        if (snapshot == null) return page.copy(tracks = page.tracks.map { it.copy(favorite = null) }, favoriteSnapshot = null)
+        if (page.tracks.isEmpty()) return page.copy(favoriteSnapshot = snapshot)
+        val records = dao.favoriteRows(LibrarySql.favoritesForKeys(page.tracks.map { it.trackKey }))
+        if (records.any { it.generationId != snapshot.generationId || it.revision != snapshot.revision }) fail(LibraryIssue.RECOVERY_REQUIRED)
+        val flags = records.associate { TrackKey(it.providerId, it.trackId) to it.favorite }
+        if (flags.keys != page.tracks.map { it.trackKey }.toSet()) fail(LibraryIssue.RECOVERY_REQUIRED)
+        return page.copy(tracks = page.tracks.map { it.copy(favorite = flags[it.trackKey]) }, favoriteSnapshot = snapshot)
     }
     private suspend fun cursorBefore(view: LibraryViewToken, cursor: LibraryCursor): LibraryCursor? = dao.rows(LibrarySql.rows(view, cursor, 1, before = true)).firstOrNull()?.cursor(view)
     private suspend fun folderUnlocked(view: LibraryViewToken, nodeId: String): LibraryFolder? = dao.nodeRows(LibrarySql.folders(view, null, null, 1, nodeId)).firstOrNull()?.let { LibraryFolder(it.nodeId, it.sourceId, it.name, it.parentNodeId) }

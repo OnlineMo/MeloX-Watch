@@ -138,11 +138,13 @@ internal class LibraryQueueProducer(
 }
 
 private fun LibraryQueueAction.replacesCompleteLibrary(): Boolean =
-    this == LibraryQueueAction.REPLACE_COMPLETE_LIST || this == LibraryQueueAction.REPLACE_SHUFFLE_POOL
+    this == LibraryQueueAction.REPLACE_COMPLETE_LIST || this == LibraryQueueAction.REPLACE_SHUFFLE_POOL ||
+        this == LibraryQueueAction.REPLACE_SHUFFLED_LIST
 
 /** 新意图从完整冻结池选择起点；重试复用原起点，旧列表/插入命令的起点契约不变。 */
 internal fun libraryReplacementStart(command: LibraryQueueCommand): Long {
-    if (command.action != LibraryQueueAction.REPLACE_SHUFFLE_POOL) return command.selectedOriginalOrder ?: 0L
+    if (command.action != LibraryQueueAction.REPLACE_SHUFFLE_POOL &&
+        command.action != LibraryQueueAction.REPLACE_SHUFFLED_LIST) return command.selectedOriginalOrder ?: 0L
     val digest = MessageDigest.getInstance("SHA-256")
     listOf(command.operationId, command.viewId, command.viewRevision.toString(), command.viewCount.toString()).forEach { field ->
         val bytes = field.toByteArray(Charsets.UTF_8)

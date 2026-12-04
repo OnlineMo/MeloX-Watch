@@ -209,6 +209,52 @@ class QueueCoordinatorIntegrationTest {
     }
 
     @Test
+    fun shuffledLibraryPublishesEveryPageAndPreservesRepeatAcrossReceiptReplay() = onMain {
+        seed()
+        val library = libraryWithTracks(101)
+        val visible = library.openView()
+        val before = store.snapshot()!!
+        val mode = QueueMode(true, QueueRepeatMode.SINGLE, 2)
+        val command = LibraryQueueCommand(visible.viewId, "shuffle-complete-library", before.generationId, before.queueRevision,
+            null, visible.revision, visible.totalCount, null, before.currentEntryId, mode,
+            LibraryQueueAction.REPLACE_SHUFFLED_LIST)
+        val readsBefore = reads.size
+
+        val first = commitLibraryQueue(library, command)
+        assertEquals(101L, first.snapshot.entryCount)
+        assertEquals(mode, first.snapshot.mode)
+        assertEquals(libraryReplacementStart(command), first.snapshot.currentOriginalOrder)
+        val rows = store.page(first.snapshot.generationId, 0L) + store.page(first.snapshot.generationId, 100L)
+        assertEquals((0L until 101L).toSet(), rows.map { it.originalOrder }.toSet())
+        assertEquals((0L until 101L).toList(), rows.map { it.playbackOrder })
+        assertEquals(101, rows.map { it.queueEntryId }.toSet().size)
+        assertTrue("Shuffled library preflight must keep the three-entry window", reads.size - readsBefore <= 3)
+        library.closeView(visible.viewId)
+
+        coordinator.mutate(edit("shuffle-library-later-mode", store.snapshot()!!,
+            QueueMutation.SetMode(QueueMode(false, QueueRepeatMode.OFF))))
+        coordinator.flush()
+        val later = store.snapshot()!!
+        val laterRows = store.page(later.generationId, 0L) + store.page(later.generationId, 100L)
+        val counts = library.counts()
+        val previousReads = reads.toList()
+        val prepared = operations.prepares
+        val replay = commitLibraryQueue(library, command)
+        assertTrue(replay.wasReplay)
+        assertEquals(first.appliedGenerationId, replay.appliedGenerationId)
+        assertEquals(later, replay.snapshot)
+        assertEquals(laterRows, store.page(later.generationId, 0L) + store.page(later.generationId, 100L))
+        expectStoreFailure(QueueStoreIssue.INVALID_INPUT) {
+            commitLibraryQueue(library, command.copy(action = LibraryQueueAction.REPLACE_COMPLETE_LIST,
+                mode = mode.copy(shuffle = false)))
+        }
+        assertEquals(later, store.snapshot())
+        assertEquals(counts, library.counts())
+        assertEquals(previousReads, reads)
+        assertEquals(prepared, operations.prepares)
+    }
+
+    @Test
     fun cancellingRadioDuringPreflightPreservesTheOriginalQueueOrderModeAndBackend() = onMain {
         seed()
         coordinator.mutate(edit("prior-shuffle", store.snapshot()!!, QueueMutation.SetMode(QueueMode(true, QueueRepeatMode.SINGLE, 2))))

@@ -5,6 +5,48 @@ import io.github.onlinemo.meloxwatch.model.TrackKey
 
 /** All ordering happens in SQLite over versioned rows. No OFFSET or in-memory library sort. */
 internal object LibrarySql {
+    private fun favoriteHead(): String = """
+        SELECT h.activeGenerationId AS generationId, h.revision, g.dataGenerationId
+        FROM playlist_heads h
+        JOIN playlist_generations g ON g.generationId = h.activeGenerationId
+        JOIN playlist_generations owner ON owner.generationId = g.dataGenerationId
+        WHERE h.playlistId = 'system:favorites' AND h.deleted = 0 AND h.revision >= 0
+            AND g.playlistId = h.playlistId AND g.revision = h.revision
+            AND g.kind = 'FAVORITES' AND g.state = 'PUBLISHED' AND g.validTo IS NULL
+            AND g.validFrom IS NOT NULL AND g.validFrom >= 0 AND g.memberCount >= 0
+            AND g.bindingSourceId IS NULL AND g.bindingNodeId IS NULL AND g.bindingSubtree IS NULL
+            AND owner.playlistId = g.playlistId AND owner.state = 'PUBLISHED'
+            AND owner.dataGenerationId = owner.generationId AND owner.memberCount = g.memberCount
+            AND owner.revision >= 0 AND owner.memberCount >= 0 AND owner.kind = 'FAVORITES'
+            AND owner.validFrom IS NOT NULL AND owner.validFrom >= 0
+            AND (owner.validTo IS NULL OR owner.validTo >= owner.validFrom)
+            AND owner.bindingSourceId IS NULL AND owner.bindingNodeId IS NULL AND owner.bindingSubtree IS NULL
+        LIMIT 1
+    """.trimIndent()
+
+    fun favoriteSnapshot(): RoomRawQuery = raw("SELECT generationId, revision FROM (${favoriteHead()})")
+
+    /** One indexed relation projection follows the already bounded library page. */
+    fun favoritesForKeys(keys: List<TrackKey>): RoomRawQuery {
+        require(keys.size <= LibraryLimits.PAGE_SIZE)
+        val distinct = keys.distinct()
+        val selected = if (distinct.isEmpty()) "SELECT '' AS providerId, '' AS trackId WHERE 0"
+            else "VALUES " + distinct.joinToString(",") { "(?, ?)" }
+        val args = distinct.flatMap { listOf(it.providerId, it.trackId) }.toTypedArray()
+        return raw("""WITH selected(providerId, trackId) AS ($selected), favorites AS MATERIALIZED (
+            ${favoriteHead()}
+        )
+        SELECT selected.providerId, selected.trackId, favorites.generationId, favorites.revision,
+            CASE WHEN favorites.generationId IS NULL THEN NULL ELSE EXISTS (
+                SELECT 1 FROM playlist_members member
+                WHERE member.generationId = favorites.dataGenerationId
+                    AND member.providerId = selected.providerId AND member.trackId = selected.trackId
+                LIMIT 1
+            ) END AS favorite
+        FROM selected LEFT JOIN favorites ON 1 = 1
+        """.trimIndent(), args)
+    }
+
     fun raw(sql: String, arguments: Array<out Any?> = emptyArray()): RoomRawQuery {
         // Query generation may continue after this call; bindings must remain those of this query.
         val values = arguments.copyOf()

@@ -30,6 +30,9 @@ data class WatchRowEdgeContext(
 
 val LocalWatchRowEdgeContext = staticCompositionLocalOf<WatchRowEdgeContext?> { null }
 
+/** The parent resolves forced layout and physical bounds once for row padding. */
+internal val LocalWatchListRound = staticCompositionLocalOf<Boolean?> { null }
+
 /** Explicit lazy content type for headings and other non-card content. */
 internal object WatchStaticListItem
 
