@@ -30,7 +30,7 @@ class LibraryMetadataJsonTest {
     }
 
     @Test fun oldMetadataAndOutcomeBytesStayStableWhileNewFieldsUseStrictSchemaTwo() {
-        val frozen = """{"schema":1,"title":"Frozen title","artist":"Frozen artist","artists":["Frozen artist"],"album":"Frozen album","albumArtist":"Frozen artist","durationMs":61000,"discNumber":1,"trackNumber":2,"compilation":false,"mimeType":"audio/mpeg","parserVersion":1}"""
+        val frozen = """{"schema":1,"title":"Frozen title","artist":"Frozen artist","artists":["Frozen artist"],"album":"Frozen album","albumArtist":"Frozen artist","durationMs":61000,"discNumber":1,"trackNumber":2,"compilation":false,"mimeType":"audio\/mpeg","parserVersion":1}"""
         val frozenMetadata = LibraryCodec.metadata(frozen)
         assertEquals(frozen, LibraryCodec.metadata(frozenMetadata))
         val frozenOutcome = "{\"schema\":1,\"objectId\":\"frozen-audio\",\"metadata\":" + JSONObject.quote(frozen) + "}"

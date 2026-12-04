@@ -7,7 +7,7 @@ import java.util.Locale
 /** Footer-only APEv2 lookup keeps bounded labels and literal ReplayGain fields for LP-06 tag wiring. */
 internal object ApeTagFields {
     private val wanted = setOf("TITLE", "ARTIST", "ALBUM", "ALBUM ARTIST", "ALBUMARTIST", "TRACK", "DISC",
-        "COMPILATION", "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_PEAK")
+        "COMPILATION", "YEAR", "DATE", "GENRE", "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_PEAK")
 
     fun read(input: CodecInput, minimumOffset: Long = 0): Map<String, String> {
         input.checkCancellation()

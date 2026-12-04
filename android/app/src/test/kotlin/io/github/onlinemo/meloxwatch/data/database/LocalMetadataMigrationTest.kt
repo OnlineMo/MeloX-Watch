@@ -153,13 +153,42 @@ class LocalMetadataMigrationTest {
         assertEquals("ok", scalarText("PRAGMA integrity_check"))
         query("PRAGMA foreign_key_check") { assertFalse(it.step()) }
         assertTrue(scalarText(IDENTITY) != OLD_IDENTITY)
-        assertEquals(before.catalog, query(CATALOG) { rows -> buildList { while (rows.step()) add(rows.getText(0)) } })
+        // 11→12 只增加三个可空字段；旧目录的其余 SQL 字节与完整历史行仍逐项核对。
+        assertEquals(currentCatalog(before.catalog), query(CATALOG) { rows -> buildList { while (rows.step()) add(rows.getText(0)) } })
+        val addedColumns = query("PRAGMA table_info(local_track_versions)") { rows -> buildList {
+            while (rows.step()) {
+                val name = rows.getText(1)
+                if (name in listOf("year", "genre", "displayTitleOverride")) {
+                    assertEquals("TEXT", rows.getText(2))
+                    assertEquals(0L, rows.getLong(3))
+                    assertEquals("NULL", rows.getText(4))
+                    assertEquals(0L, rows.getLong(5))
+                    add(name)
+                }
+            }
+        } }
+        assertEquals(listOf("year", "genre", "displayTitleOverride"), addedColumns)
+        assertEquals(0L, scalarLong("SELECT COUNT(*) FROM local_track_versions WHERE year IS NOT NULL " +
+            "OR genre IS NOT NULL OR displayTitleOverride IS NOT NULL"))
         assertEquals(schema.tableNames.size.toLong() + 5L, scalarLong("SELECT COUNT(*) FROM sqlite_master WHERE type='table' " +
             "AND name NOT LIKE 'sqlite_%' AND name NOT IN ('room_master_table','android_metadata')"))
     }
 
     private fun catalog(query: (String) -> android.database.Cursor): List<String> = query(CATALOG).use { rows ->
         buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+    }
+    private fun currentCatalog(before: List<String>): List<String> {
+        val prefix = "CREATE TABLE `local_track_versions` "
+        val primary = ", PRIMARY KEY(`versionId`)"
+        assertEquals(1, before.count { it.startsWith(prefix) })
+        return before.map { sql ->
+            if (!sql.startsWith(prefix)) sql else {
+                assertTrue(sql.indexOf(primary) >= 0)
+                assertEquals(sql.indexOf(primary), sql.lastIndexOf(primary))
+                sql.replace(primary, ", year TEXT DEFAULT NULL, genre TEXT DEFAULT NULL, " +
+                    "displayTitleOverride TEXT DEFAULT NULL" + primary)
+            }
+        }
     }
     private suspend fun expectFailure(action: suspend () -> Any?): Exception {
         try { action() } catch (failure: Exception) { return failure }

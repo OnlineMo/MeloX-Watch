@@ -15,7 +15,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [26], manifest = Config.NONE)
 class TagJournalCompatibilityTest {
     private val legacyCommand = """{"schema":1,"kind":"WRITE_TAGS","tags":{"TITLE":["After"],"DISC_NUMBER":["2"]}}"""
-    private val legacyArtifacts = """{"schema":1,"tags":{"TITLE":["After"],"ARTISTS":["A"],"ALBUM":["Keep"],"ALBUM_ARTIST":null,"TRACK_NUMBER":["8/16"],"DISC_NUMBER":["2"]},"audioHash":"${"1".repeat(64)}","deleted":false,"differentName":false,"restoredOriginal":false,"sourceDeletionStarted":false}"""
+    private val legacyArtifacts = """{"schema":1,"tags":{"TITLE":["After"],"ARTISTS":["A"],"ALBUM":["Keep"],"ALBUM_ARTIST":null,"TRACK_NUMBER":["8\/16"],"DISC_NUMBER":["2"]},"audioHash":"${"1".repeat(64)}","deleted":false,"differentName":false,"restoredOriginal":false,"sourceDeletionStarted":false}"""
 
     @Test fun oldSixFieldCommandAndCandidateEncodeToTheirExactOriginalBytes() {
         assertEquals(legacyCommand, FileOperationCodec.command(FileOperationCodec.command(legacyCommand)))
