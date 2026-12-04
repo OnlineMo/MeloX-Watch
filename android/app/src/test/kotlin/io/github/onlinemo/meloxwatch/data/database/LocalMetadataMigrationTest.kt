@@ -1,5 +1,6 @@
 package io.github.onlinemo.meloxwatch.data.database
 
+import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
@@ -124,6 +125,32 @@ class LocalMetadataMigrationTest {
             LyricsRoomRows.seed { table, values ->
                 assertTrue(database.insertOrThrow(table, null, values) >= 0L)
             }
+            // 新增列的 NULL 验证必须有旧行，不能让空表查询代替真实数据保留。
+            val oldTrack = ContentValues().apply {
+                put("versionId", HISTORICAL_TRACK_VERSION)
+                put("trackId", LyricsRoomRows.TRACK_ID)
+                put("providerId", "local")
+                put("validFrom", 1L); putNull("validTo"); put("member", 1)
+                put("firstAddedEpochMs", 1_794_787_200_000L); put("firstAddedSequence", 1L)
+                put("filename", "legacy-v8.mp3"); put("displayTitle", "Legacy title")
+                put("title", "Legacy title"); put("artist", "Legacy artist")
+                put("artists", """["Legacy artist"]""")
+                put("album", "Legacy album"); put("albumArtist", "Legacy album artist")
+                put("durationMs", 180_000L); put("discNumber", 2); put("trackNumber", 8)
+                put("compilation", 0); put("mimeType", "audio/mpeg"); put("parserVersion", 1)
+                putNull("metadataIssue")
+                put("titleKey", "legacy title"); put("artistKey", "legacy artist")
+                put("albumSortKey", "legacy album"); put("filenameKey", "legacy-v8.mp3")
+                put("albumKey", "legacy album"); put("searchText", "legacy title legacy artist legacy album")
+                put("titleSection", "L"); put("artistSection", "L"); put("albumSection", "L"); put("filenameSection", "L")
+                put("playCount", 7L); put("listeningMs", 87_654L); put("statisticsEpoch", 0L)
+                putNull("codecParameters"); putNull("cueReference")
+            }
+            assertTrue(database.insertOrThrow("local_track_versions", null, oldTrack) >= 0L)
+            database.rawQuery("SELECT COUNT(*) FROM local_track_versions WHERE versionId = ? AND trackId = ?",
+                arrayOf(HISTORICAL_TRACK_VERSION, LyricsRoomRows.TRACK_ID)).use { rows ->
+                assertTrue(rows.moveToFirst()); assertEquals(1L, rows.getLong(0))
+            }
             database.version = 8
             return Before(schema.snapshotRows { database.rawQuery(it, null) }, catalog { database.rawQuery(it, null) })
         }
@@ -168,6 +195,14 @@ class LocalMetadataMigrationTest {
             }
         } }
         assertEquals(listOf("year", "genre", "displayTitleOverride"), addedColumns)
+        query("SELECT versionId, trackId, year, genre, displayTitleOverride FROM local_track_versions WHERE versionId = ?",
+            HISTORICAL_TRACK_VERSION) { rows ->
+            assertTrue(rows.step())
+            assertEquals(HISTORICAL_TRACK_VERSION, rows.getText(0))
+            assertEquals(LyricsRoomRows.TRACK_ID, rows.getText(1))
+            assertTrue(rows.isNull(2)); assertTrue(rows.isNull(3)); assertTrue(rows.isNull(4))
+            assertFalse(rows.step())
+        }
         assertEquals(0L, scalarLong("SELECT COUNT(*) FROM local_track_versions WHERE year IS NOT NULL " +
             "OR genre IS NOT NULL OR displayTitleOverride IS NOT NULL"))
         assertEquals(schema.tableNames.size.toLong() + 5L, scalarLong("SELECT COUNT(*) FROM sqlite_master WHERE type='table' " +
@@ -197,6 +232,7 @@ class LocalMetadataMigrationTest {
     private class ControlledFailure : RuntimeException("Controlled metadata migration failure")
     private data class Before(val rows: Map<String, FrozenTableRows>, val catalog: List<String>)
     private companion object {
+        const val HISTORICAL_TRACK_VERSION = "metadata-v8-track-version"
         const val OLD_IDENTITY = "174b802d05d8f0efe5d947b4e5dc7fc2"
         const val IDENTITY = "SELECT identity_hash FROM room_master_table WHERE id=42"
         const val NEW_INDEX_COUNT = "SELECT COUNT(*) FROM sqlite_master WHERE type='index' " +
