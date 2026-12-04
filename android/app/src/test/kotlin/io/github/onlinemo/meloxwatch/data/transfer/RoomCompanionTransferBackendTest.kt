@@ -222,6 +222,9 @@ class RoomCompanionTransferBackendTest {
         val other = fixture.nativePlaylist("other-list", refs)
         fixture.playlists.apply(PlaylistMutationRequest(CompanionRoomFixture.uuid(), "system:favorites", 0L,
             PlaylistMutation.SetFavorite(refs.first(), true)))
+        // Explicit favorite setup changes only the presentation flag; subsequent phone edits preserve the full rows.
+        val libraryAfterFavorite = tracks.mapIndexed { index, track -> track.copy(favorite = index == 0) }
+        assertEquals(libraryAfterFavorite, fixture.tracks())
         val favoriteCount = fixture.playlists.overview().favoriteCount
         fixture.newSession(setOf(TransferCapability.WRITE_PLAYLISTS))
         val created = fixture.edit("phone-list", 0L, TransferPlaylistEdit.Create("Initial"))
@@ -243,7 +246,7 @@ class RoomCompanionTransferBackendTest {
         val deleted = fixture.edit("phone-list", removed.revision, TransferPlaylistEdit.Delete(true))
         assertEquals(TransferReceiptKind.PLAYLIST_COMMITTED, deleted.result)
         assertNull(fixture.playlists.snapshot("phone-list"))
-        assertEquals(tracks, fixture.tracks())
+        assertEquals(libraryAfterFavorite, fixture.tracks())
         assertEquals(favoriteCount, fixture.playlists.overview().favoriteCount)
         assertEquals(other, fixture.playlists.snapshot(other.playlistId))
     }

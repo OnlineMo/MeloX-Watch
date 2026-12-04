@@ -522,10 +522,21 @@ class PlaylistEntryViewModelTest {
             fixture.entry.toggleFavorite()
             fixture.await { it.favoriteIssue == PlaylistUiIssue.STORAGE_FULL && !it.favoritePending }
 
-            fixture.library.beforeTrackAtRevision = { throw LibraryException(LibraryIssue.SOURCE_CHANGED) }
+            val libraryRevision = fixture.ui.ports.library.overviewState.value
+            val failedRead = CompletableDeferred<Pair<EntryLibrary.TrackRevisionRead, Job>>()
+            fixture.library.beforeTrackAtRevision = { read ->
+                failedRead.complete(read to checkNotNull(currentCoroutineContext()[Job]))
+                throw LibraryException(LibraryIssue.SOURCE_CHANGED)
+            }
             fixture.queues.state.value = current.copy(queueRevision = current.queueRevision + 1L)
-            fixture.await { it.queue?.revision == current.queueRevision + 1L && it.playingTrack == null &&
-                fixture.library.trackAtRevisionCalls.size == 2 }
+            withTimeout(5_000L) {
+                val (read, owner) = failedRead.await()
+                assertEquals(EntryLibrary.TrackRevisionRead(fixture.library.track(4L).trackKey,
+                    libraryRevision.revision, libraryRevision.rulesRevision), read)
+                owner.join()
+                assertFalse(owner.isCancelled)
+                fixture.await { it.queue?.revision == current.queueRevision + 1L && it.playingTrack == null }
+            }
             assertEquals(detail, fixture.entry.uiState.value.favoriteReference)
             assertEquals(false, fixture.entry.uiState.value.favorite)
             assertEquals(PlaylistUiIssue.STORAGE_FULL, fixture.entry.uiState.value.favoriteIssue)
