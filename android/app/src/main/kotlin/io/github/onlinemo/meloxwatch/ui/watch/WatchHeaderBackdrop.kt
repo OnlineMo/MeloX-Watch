@@ -105,6 +105,9 @@ internal class WatchHeaderBackdropHost(
     private var owner: WatchHeaderBackdrop? = null
     private var presented: HeaderStrip? = null
     private var presentedHold: AutoCloseable? = null
+    private var decorationOwner: WatchToastBackdrop? = null
+    private var decorationPresented: WatchToastBackdrop? = null
+    private var toastPresentation: WatchToastPresentation? = null
     fun scope(): ProbeEdgeBackScope? = readScope().takeIf { !retired && page?.visibleNow == true }
     fun bind(next: WatchHeaderBackdrop): Boolean {
         if (scope() == null) return false
@@ -123,26 +126,75 @@ internal class WatchHeaderBackdropHost(
         presented = null; presentedHold = null
         previous?.close()
     }
+    fun bindDecoration(next: WatchToastBackdrop): Boolean {
+        if (scope() == null) return false
+        if (decorationOwner !== next) { decorationOwner?.close(); decorationOwner = next }
+        return true
+    }
+    fun bindToastPresentation(exact: WatchToastPresentation): Boolean {
+        if (scope() == null) return false
+        toastPresentation = exact
+        exact.bindScene(this)
+        return true
+    }
+    fun detachToastPresentation(exact: WatchToastPresentation) {
+        exact.detachScene(this)
+        if (toastPresentation === exact) toastPresentation = null
+    }
+    fun detachDecoration(exact: WatchToastBackdrop) { if (decorationOwner === exact) decorationOwner = null }
+    fun didDrawDecoration(exact: WatchToastBackdrop) {
+        if (decorationPresented === exact) return
+        decorationPresented?.clearPresentation()
+        decorationPresented = exact
+    }
+    fun didDrawDecorationStatic() {
+        decorationPresented?.clearPresentation()
+        decorationPresented = null
+    }
     override fun pin(): ProbeEdgeBackRecordedHold? {
         if (scope() == null) return null
         val exact = presented
         if (exact?.valid == false) return null
         val hold = exact?.retain()
+        val decoration = decorationPresented?.pin()
+        if (decoration?.valid == false) {
+            hold?.close()
+            try { decoration.releaseUnadmitted() } finally { decoration.close() }
+            return null
+        }
+        val toast = toastPresentation
+        val toastMessage = toast?.message
+        val decorationSource = decorationOwner
+        toast?.freezeMotion(this)
+        decorationSource?.freezeBlur()
         owner?.freezeBlur()
         val open = AtomicBoolean(true)
         return object : ProbeEdgeBackRecordedHold {
-            override val valid: Boolean get() = open.get() && (exact?.valid != false)
-            override fun releaseUnadmitted() { owner?.resumeBlur() }
-            override fun retainAfterParentClearFailure() {
-                if (open.compareAndSet(true, false)) WatchHeaderBackdropFailure.retain(hold)
+            override val valid: Boolean get() = open.get() && (exact?.valid != false) && decoration?.valid != false
+            override fun releaseUnadmitted() {
+                owner?.resumeBlur(); decoration?.releaseUnadmitted(); decorationSource?.resumeBlur()
+                toast?.resumeMotion(toastMessage, this@WatchHeaderBackdropHost)
             }
-            override fun close() { if (open.compareAndSet(true, false)) hold?.close() }
+            override fun retainAfterParentClearFailure() {
+                if (open.compareAndSet(true, false)) {
+                    try { WatchHeaderBackdropFailure.retain(hold) }
+                    finally { decoration?.retainAfterParentClearFailure() }
+                }
+            }
+            override fun close() { if (open.compareAndSet(true, false)) {
+                try { hold?.close() } finally { decoration?.close() }
+            } }
         }
     }
     override fun close() {
         retired = true
-        try { owner?.close() }
-        finally { owner = null; presented = null; presentedHold?.close(); presentedHold = null }
+        toastPresentation?.freezeMotion(this); toastPresentation = null
+        try { owner?.close(); decorationOwner?.close() }
+        finally {
+            owner = null; decorationOwner = null
+            presented = null; presentedHold?.close(); presentedHold = null
+            didDrawDecorationStatic()
+        }
     }
 }
 
@@ -223,29 +275,29 @@ internal fun watchHeaderBackdropListContent(list: WatchListState, visible: Boole
     if (owner != null && visible) LaunchedEffect(owner, list) {
         snapshotFlow { headerListStamp(list) }.distinctUntilChanged().collect { owner.noteLayout() }
     }
-    return headerBackdropItems(owner, horizontalAlignment, content)
+    return headerBackdropItems(horizontalAlignment, content)
 }
 
 /** 仅采样此列表兄弟层，固定标题、时钟与按钮位于来源树外。 */
 @Composable
 internal fun WatchHeaderBackdropSource(owner: WatchHeaderBackdrop?,
     content: @Composable () -> Unit) {
-    if (owner == null) { content(); return }
-    CompositionLocalProvider(LocalHeaderSource provides owner.takeUnless { it.native }) {
-        Box(Modifier.fillMaxSize().graphicsLayer().then(HeaderSourceElement(owner))) { content() }
+    CompositionLocalProvider(LocalHeaderSource provides owner?.takeUnless { it.native }) {
+        Box(Modifier.fillMaxSize().then(if (owner == null) Modifier else
+            Modifier.graphicsLayer().then(HeaderSourceElement(owner)))) { content() }
     }
 }
 
 @Composable
 internal fun Modifier.watchHeaderBackdropChanges(): Modifier {
-    val owner = LocalHeaderSource.current ?: return this
-    return then(HeaderChangesElement(owner))
+    val owner = LocalHeaderSource.current
+    return (if (owner == null) this else then(HeaderChangesElement(owner))).watchToastBackdropChanges()
 }
 
 /** 保留项目 key、原惰性父填充 scope、垂直顺序和实际列表的横向对齐。 */
-internal fun headerBackdropItems(owner: WatchHeaderBackdrop?,
-    horizontalAlignment: Alignment.Horizontal, content: LazyListScope.() -> Unit): LazyListScope.() -> Unit {
-    if (owner == null || owner.native) return content
+internal fun headerBackdropItems(horizontalAlignment: Alignment.Horizontal,
+    content: LazyListScope.() -> Unit): LazyListScope.() -> Unit {
+    // 页头及提示条共用恒定行包装，采样启停只改变绘制观察。
     return { HeaderItemScope(this, horizontalAlignment).apply(content) }
 }
 

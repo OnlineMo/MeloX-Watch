@@ -40,7 +40,7 @@ import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 
 /** A 36dp visual capsule sits inside its own unscaled 48dp operation target. */
 @Composable
-internal fun WatchActionCapsule(label: String, glyph: WatchGlyph, onClick: () -> Unit,
+internal fun WatchActionCapsule(label: String, glyph: WatchGlyph, onClick: (() -> Unit)?,
     modifier: Modifier = Modifier, enabled: Boolean = true, selected: Boolean = false, actionLabel: String = label) {
     val colors = LocalWatchThemeColors.current
     val fonts = LocalWatchThemeFonts.current
@@ -57,9 +57,10 @@ internal fun WatchActionCapsule(label: String, glyph: WatchGlyph, onClick: () ->
             .first { themeContrast(foreground.toArgb(), it.toArgb()) >= 4.5 }
     }
     val shape = RoundedCornerShape(watchSpacing(18.dp))
-    Box(modifier.heightIn(min = 48.dp).semantics { this.selected = selected }
-        .clickable(interactionSource = interaction, indication = null, enabled = enabled && item?.enabled != false,
-            role = Role.Button, onClickLabel = actionLabel, onClick = { if (item?.allowsInput() != false) onClick() }),
+    Box(modifier.heightIn(min = 48.dp).then(if (onClick != null) Modifier.semantics { this.selected = selected } else Modifier)
+        .then(if (onClick != null) Modifier.clickable(interactionSource = interaction, indication = null,
+            enabled = enabled && item?.enabled != false, role = Role.Button, onClickLabel = actionLabel,
+            onClick = { if (item?.allowsInput() != false) onClick() }) else Modifier),
         contentAlignment = Alignment.Center) {
         Row(Modifier.fillMaxWidth().height(watchSpacing(36.dp)).graphicsLayer {
             scaleX = if (pressed) 1.04f else 1f

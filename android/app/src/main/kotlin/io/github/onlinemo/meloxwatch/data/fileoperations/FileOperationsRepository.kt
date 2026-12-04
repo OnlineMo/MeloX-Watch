@@ -292,6 +292,7 @@ class FileOperationsRepository(
     }
 
     suspend fun readProgress(operationId: String): FileOperationProgress = publish(operationId)
+    internal suspend fun hasOperation(operationId: String): Boolean = worker { journal.record(operationId) != null }
     suspend fun operationPreview(operationId: String): FileOperationPreview = preview(worker { journal.record(operationId) }
         ?: fail(FileOperationIssue.INVALID_INPUT))
     suspend fun tagDifferences(operationId: String, unitKey: String): List<FileTagDifference> {

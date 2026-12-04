@@ -298,6 +298,7 @@ fun WatchContentRow(
     onClickLabel: String? = null,
     onLongClickLabel: String? = null,
     onLongClick: (() -> Unit)? = null,
+    controlRole: Role = Role.Button,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalWatchThemeColors.current
@@ -311,9 +312,9 @@ fun WatchContentRow(
     val click = { if (enabled && itemInteraction?.allowsInput() != false) onClick() }
     val action = if (onLongClick == null) Modifier.clickable(
         interactionSource = interaction, indication = null, enabled = enabled && itemInteraction?.enabled != false,
-        role = Role.Button, onClickLabel = onClickLabel, onClick = click)
+        role = controlRole, onClickLabel = onClickLabel, onClick = click)
     else Modifier.combinedClickable(interactionSource = interaction, indication = null,
-        enabled = enabled && itemInteraction?.enabled != false, role = Role.Button,
+        enabled = enabled && itemInteraction?.enabled != false, role = controlRole,
         onClickLabel = onClickLabel, onLongClickLabel = onLongClickLabel,
         onLongClick = { if (enabled && itemInteraction?.allowsInput() != false) onLongClick() }, onClick = click)
     BoxWithConstraints(
@@ -496,6 +497,7 @@ enum class WatchGlyph {
     MENU, BACK, PLAY, PAUSE, PREVIOUS, NEXT, QUEUE, MUSIC, LIBRARY, ALBUM, ARTIST, FOLDER,
     LYRICS, SETTINGS, VOLUME, TIMER, TRANSFER, BACKUP, SEARCH, HELP, INFO, CHEVRON,
     HEART, HEART_FILLED, SHUFFLE, REPEAT, REPEAT_ONE, SEQUENCE, MOON, OUTPUT, RADIO, SORT,
+    CHECK, CLOSE, PLUS,
 }
 
 @Composable
@@ -546,6 +548,9 @@ fun WatchCircleButton(
 internal fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
     val drawable = when (glyph) {
         WatchGlyph.SORT -> R.drawable.watch_sort
+        WatchGlyph.CHECK -> R.drawable.watch_check
+        WatchGlyph.CLOSE -> R.drawable.watch_close
+        WatchGlyph.PLUS -> R.drawable.watch_plus
         WatchGlyph.HEART -> R.drawable.watch_heart
         WatchGlyph.HEART_FILLED -> R.drawable.watch_heart_filled
         WatchGlyph.SHUFFLE -> R.drawable.watch_shuffle
@@ -701,7 +706,8 @@ internal fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
             WatchGlyph.PREVIOUS -> { line(0.16f, 0.16f, 0.16f, 0.84f); triangle(0.79f, 0.28f) }
             WatchGlyph.NEXT -> { triangle(0.21f, 0.72f); line(0.84f, 0.16f, 0.84f, 0.84f) }
             WatchGlyph.HEART, WatchGlyph.HEART_FILLED, WatchGlyph.SHUFFLE, WatchGlyph.REPEAT,
-            WatchGlyph.REPEAT_ONE, WatchGlyph.MOON, WatchGlyph.OUTPUT, WatchGlyph.RADIO, WatchGlyph.SORT -> Unit
+            WatchGlyph.REPEAT_ONE, WatchGlyph.MOON, WatchGlyph.OUTPUT, WatchGlyph.RADIO, WatchGlyph.SORT,
+            WatchGlyph.CHECK, WatchGlyph.CLOSE, WatchGlyph.PLUS -> Unit
         }
     }
 }

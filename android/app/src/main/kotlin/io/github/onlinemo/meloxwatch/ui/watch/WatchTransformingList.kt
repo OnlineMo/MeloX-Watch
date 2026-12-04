@@ -342,7 +342,8 @@ internal fun WatchTransformingList(
         val needsGeometry = allowTransform && !reduceMotion && density.fontScale <= 1f
         val transform = visible && needsGeometry && geometry != null
         val sourceContent = watchHeaderBackdropListContent(state, visible,
-            if (transform) Alignment.Start else horizontalAlignment, content)
+            if (transform) Alignment.Start else horizontalAlignment,
+            watchToastBackdropListContent(state, visible, content))
         // A first-frame fallback cannot replace the saved engine before its origin is available.
         val commitMode = visible && actualOrigin != null && (!needsGeometry || geometry != null)
         SideEffect { state.configure(transform, constraints.maxHeight, geometry, viewport, commitMode, owner, isPresentedNow) }

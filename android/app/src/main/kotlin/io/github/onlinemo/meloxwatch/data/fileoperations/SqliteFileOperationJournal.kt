@@ -487,23 +487,29 @@ class SqliteFileOperationJournal private constructor(private val connection: SQL
 
     override fun selectionDraft(draftId: String): FileSelectionDraft? = access {
         fileOperationId(draftId)
-        prepared("SELECT draftId,viewId,libraryRevision,totalCount,allSelected,generation,revision,ordinalSequence,selectedCount,schemaVersion " +
+        val draft = prepared("SELECT draftId,viewId,libraryRevision,totalCount,allSelected,generation,revision,ordinalSequence,selectedCount,schemaVersion " +
             "FROM file_selection_drafts WHERE draftId=? AND retired=0", draftId) { if (it.step()) readDraft(it) else null }
+        draft?.also(::validateDraftRows)
     }
 
     override fun toggleSelectionDraft(draftId: String, expectedRevision: Long, selected: FileSelectedTrack): FileSelectionDraft = access {
         transaction {
             val draft = requireDraft(draftId, expectedRevision)
-            val present = prepared("SELECT EXISTS(SELECT 1 FROM file_draft_tracks WHERE draftId=? AND generation=? AND providerId=? AND trackId=?)",
-                draftId, draft.generation, selected.trackKey.providerId, selected.trackKey.trackId) { check(it.step())
-                    it.getLong(0) != 0L }
-            if (present) execute("DELETE FROM file_draft_tracks WHERE draftId=? AND generation=? AND providerId=? AND trackId=?",
-                draftId, draft.generation, selected.trackKey.providerId, selected.trackKey.trackId)
-            else execute("INSERT INTO file_draft_tracks VALUES (?,?,?,?,?,?,?)", draftId, draft.generation, selected.trackKey.providerId,
-                selected.trackKey.trackId, draft.ordinalSequence, bounded(FileOperationCodec.selected(selected), FileOperationLimits.JOURNAL_ROW_BYTES), 1)
-            val addsSelection = present == draft.allSelected
+            val ordinal = draftOrdinal(draft, selected.trackKey)
+            val wasSelected = if (draft.allSelected) ordinal == null || ordinal < 0L else ordinal != null
             val next = draft.copy(revision = Math.addExact(draft.revision, 1L), ordinalSequence = Math.addExact(draft.ordinalSequence, 1L),
-                selectedCount = if (addsSelection) Math.addExact(draft.selectedCount, 1L) else draft.selectedCount - 1L)
+                selectedCount = if (wasSelected) draft.selectedCount - 1L else Math.addExact(draft.selectedCount, 1L))
+            if (!draft.allSelected && wasSelected) execute("DELETE FROM file_draft_tracks WHERE draftId=? AND generation=? AND providerId=? AND trackId=?",
+                draftId, draft.generation, selected.trackKey.providerId, selected.trackKey.trackId)
+            else {
+                // schema 1 严格保持非负子集/排除；schema 2 的负序只记录重选尾项，不展开全选默认集。
+                val storedOrdinal = if (draft.allSelected && !wasSelected) -next.ordinalSequence else draft.ordinalSequence
+                val rowSchema = if (storedOrdinal < 0L) 2 else 1
+                execute("""INSERT INTO file_draft_tracks VALUES (?,?,?,?,?,?,?)
+                    ON CONFLICT(draftId,generation,providerId,trackId) DO UPDATE SET
+                    ordinal=excluded.ordinal,payload=excluded.payload,schemaVersion=excluded.schemaVersion""", draftId, draft.generation, selected.trackKey.providerId,
+                    selected.trackKey.trackId, storedOrdinal, bounded(FileOperationCodec.selected(selected), FileOperationLimits.JOURNAL_ROW_BYTES), rowSchema)
+            }
             writeDraft(next)
             next
         }
@@ -525,9 +531,16 @@ class SqliteFileOperationJournal private constructor(private val connection: SQL
         require(keys.size <= FileOperationLimits.PAGE_SIZE)
         val draft = requireDraft(draftId, expectedRevision)
         buildSet {
-            for (key in keys) if (prepared("SELECT EXISTS(SELECT 1 FROM file_draft_tracks WHERE draftId=? AND generation=? AND providerId=? AND trackId=?)",
-                draftId, draft.generation, key.providerId, key.trackId) { check(it.step())
-                    it.getLong(0) != 0L }) add(key)
+            for (key in keys) if (draftOrdinal(draft, key)?.let { it >= 0L } == true) add(key)
+        }
+    }
+
+    override fun draftBaseOmissions(draftId: String, expectedRevision: Long, keys: List<io.github.onlinemo.meloxwatch.model.TrackKey>): Set<io.github.onlinemo.meloxwatch.model.TrackKey> = access {
+        require(keys.size <= FileOperationLimits.PAGE_SIZE)
+        val draft = requireDraft(draftId, expectedRevision)
+        require(draft.allSelected)
+        buildSet {
+            for (key in keys) if (draftOrdinal(draft, key) != null) add(key)
         }
     }
 
@@ -535,11 +548,29 @@ class SqliteFileOperationJournal private constructor(private val connection: SQL
         pageLimit(limit)
         val draft = requireDraft(draftId, expectedRevision)
         require(!draft.allSelected)
-        prepared("SELECT ordinal,payload,schemaVersion FROM file_draft_tracks WHERE draftId=? AND generation=? AND ordinal>? ORDER BY ordinal LIMIT ?",
+        prepared("SELECT ordinal,payload,schemaVersion,providerId,trackId FROM file_draft_tracks WHERE draftId=? AND generation=? AND ordinal>? ORDER BY ordinal LIMIT ?",
             draftId, draft.generation, afterOrdinal ?: -1L, limit) { statement -> buildList {
                 while (statement.step()) {
-                    require(statement.getLong(2) == 1L && statement.getLong(0) >= 0L)
-                    add(FileDraftTrack(statement.getLong(0), FileOperationCodec.selected(bounded(statement.getText(1), FileOperationLimits.JOURNAL_ROW_BYTES))))
+                    requireDraftOrdinal(draft, statement.getLong(0), statement.getLong(2))
+                    add(FileDraftTrack(statement.getLong(0), readDraftSelected(statement)))
+                }
+            } }
+    }
+
+    override fun selectedDraftTailPage(draftId: String, expectedRevision: Long, afterOrdinal: Long?, limit: Int): List<FileDraftTrack> = access {
+        pageLimit(limit)
+        val draft = requireDraft(draftId, expectedRevision)
+        require(draft.allSelected && (afterOrdinal == null || afterOrdinal >= 0L))
+        val storedAfter = afterOrdinal?.let { -Math.addExact(it, 1L) } ?: 0L
+        prepared("SELECT ordinal,payload,schemaVersion,providerId,trackId FROM file_draft_tracks WHERE draftId=? AND generation=? AND ordinal<? ORDER BY ordinal DESC LIMIT ?",
+            draftId, draft.generation, storedAfter, limit) { statement -> buildList {
+                while (statement.step()) {
+                    val storedOrdinal = statement.getLong(0)
+                    requireDraftOrdinal(draft, storedOrdinal, statement.getLong(2))
+                    require(storedOrdinal < 0L)
+                    val ordinal = -storedOrdinal - 1L
+                    require(ordinal < draft.ordinalSequence)
+                    add(FileDraftTrack(ordinal, readDraftSelected(statement)))
                 }
             } }
     }
@@ -583,7 +614,47 @@ class SqliteFileOperationJournal private constructor(private val connection: SQL
     private fun readDraft(statement: SQLiteStatement): FileSelectionDraft {
         require(statement.getLong(9) == 1L && statement.getLong(4) in 0L..1L)
         return FileSelectionDraft(statement.getText(0), FileSelectionToken(statement.getText(1), statement.getLong(2), statement.getLong(3)),
-            statement.getLong(4) != 0L, statement.getLong(5), statement.getLong(6), statement.getLong(7), statement.getLong(8))
+            statement.getLong(4) != 0L, statement.getLong(5), statement.getLong(6), statement.getLong(7), statement.getLong(8)).also { draft ->
+                require(if (draft.allSelected) draft.view.totalCount - draft.selectedCount <= draft.ordinalSequence
+                    else draft.selectedCount <= draft.ordinalSequence)
+            }
+    }
+
+    private fun validateDraftRows(draft: FileSelectionDraft) {
+        // 无效 shape 的部分索引与两段 ordinal 索引范围避免每次可见读取重扫/重计整个选择集。
+        val invalidShape = prepared("SELECT EXISTS(SELECT 1 FROM file_draft_tracks INDEXED BY file_draft_invalid_shapes WHERE draftId=? AND generation=? AND ($INVALID_DRAFT_OVERRIDE))",
+            draft.draftId, draft.generation) { check(it.step()); it.getLong(0) != 0L }
+        require(!invalidShape)
+        val negativeLimit = if (draft.allSelected) -draft.ordinalSequence - 1L else -1L
+        val invalidOrdinal = prepared("""SELECT EXISTS(SELECT 1 FROM file_draft_tracks WHERE draftId=? AND generation=? AND ordinal>=?
+            UNION ALL SELECT 1 FROM file_draft_tracks WHERE draftId=? AND generation=? AND ordinal<=? LIMIT 1)""",
+            draft.draftId, draft.generation, draft.ordinalSequence, draft.draftId, draft.generation, negativeLimit) {
+            check(it.step()); it.getLong(0) != 0L
+        }
+        require(!invalidOrdinal)
+    }
+
+    private fun draftOrdinal(draft: FileSelectionDraft, key: io.github.onlinemo.meloxwatch.model.TrackKey): Long? =
+        prepared("SELECT ordinal,payload,schemaVersion,providerId,trackId FROM file_draft_tracks WHERE draftId=? AND generation=? AND providerId=? AND trackId=?",
+            draft.draftId, draft.generation, key.providerId, key.trackId) { statement ->
+            if (!statement.step()) null else statement.getLong(0).also {
+                requireDraftOrdinal(draft, it, statement.getLong(2))
+                readDraftSelected(statement)
+            }
+        }
+
+    /** Indexed identity and payload must agree before a saved selection is consumed. */
+    private fun readDraftSelected(statement: SQLiteStatement): FileSelectedTrack {
+        val selected = FileOperationCodec.selected(bounded(statement.getText(1), FileOperationLimits.JOURNAL_ROW_BYTES))
+        require(selected.trackKey.providerId == statement.getText(3) && selected.trackKey.trackId == statement.getText(4))
+        return selected
+    }
+
+    private fun requireDraftOrdinal(draft: FileSelectionDraft, ordinal: Long, schema: Long) {
+        require(if (schema == 1L) ordinal >= 0L
+            else schema == 2L && draft.allSelected && ordinal < 0L && ordinal != Long.MIN_VALUE)
+        val sequence = if (ordinal >= 0L) ordinal else -ordinal - 1L
+        require(sequence < draft.ordinalSequence)
     }
     private fun writeDraft(draft: FileSelectionDraft) {
         execute("UPDATE file_selection_drafts SET allSelected=?,generation=?,revision=?,ordinalSequence=?,selectedCount=? WHERE draftId=? AND retired=0",
@@ -701,6 +772,8 @@ class SqliteFileOperationJournal private constructor(private val connection: SQL
 
     companion object {
         const val FILE_NAME = "file-operations-v1.db"
+        private const val INVALID_DRAFT_OVERRIDE = "CASE WHEN schemaVersion=1 AND ordinal>=0 THEN 0 " +
+            "WHEN schemaVersion=2 AND ordinal<0 AND ordinal>-9223372036854775808 THEN 0 ELSE 1 END=1"
 
         /** 调用方须进入应用 worker；打开日志不执行或恢复文件变更。 */
         fun open(context: Context): SqliteFileOperationJournal {
@@ -780,6 +853,7 @@ class SqliteFileOperationJournal private constructor(private val connection: SQL
                 journal.prepared("PRAGMA foreign_key_check") {
                     if (it.step()) throw FileOperationException(FileOperationIssue.RECOVERY_REQUIRED)
                 }
+                journal.execute("CREATE INDEX IF NOT EXISTS file_draft_invalid_shapes ON file_draft_tracks(draftId,generation) WHERE ($INVALID_DRAFT_OVERRIDE)")
                 // 未知状态可能代表外部文件已改变；不能因不匹配 pending SQL 就放行保存的播放或新操作。
                 val operationPhases = FileOperationPhase.entries.joinToString(",") { "'${it.name}'" }
                 val itemPhases = FileItemPhase.entries.joinToString(",") { "'${it.name}'" }

@@ -18,6 +18,8 @@ import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReference
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistSnapshot
 import io.github.onlinemo.meloxwatch.ui.playlists.AuthorizedPlaylistDocument
 import java.io.File
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -47,8 +49,9 @@ abstract class RoomPlaylistExchangeFixture : PlaylistRecoveryRoomFixture() {
         exchange = exchangeController()
     }
 
-    protected fun exchangeController(port: LocalPlaylistRepository = playlists, cleanupTimeoutMs: Long = 5_000L) = RoomPlaylistExchangeController(
-        context, database, port, library, registry, providerIo, { elapsed }, { epoch }, cleanupTimeoutMs,
+    protected fun exchangeController(port: LocalPlaylistRepository = playlists, cleanupTimeoutMs: Long = 5_000L,
+        cleanupDispatcher: CoroutineDispatcher = Dispatchers.IO) = RoomPlaylistExchangeController(
+        context, database, port, library, registry, providerIo, { elapsed }, { epoch }, cleanupTimeoutMs, cleanupDispatcher,
     )
 
     protected suspend fun input(text: String, binding: PlaylistFolderBinding? = null): AuthorizedPlaylistDocument {

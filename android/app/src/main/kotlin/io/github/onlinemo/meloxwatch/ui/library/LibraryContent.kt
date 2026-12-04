@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationKind
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -96,6 +98,8 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchStaticListItem
 import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsControls
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileSelectionTrackChoice
+import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsUiState
+import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsViewModel
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileTrackActions
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
@@ -135,7 +139,13 @@ fun LazyListScope.libraryContent(
     onManagementToggle: () -> Unit,
     currentTrackKey: TrackKey? = null,
     isPlaying: Boolean = false,
+    fileOperations: FileOperationsUiState? = null,
+    fileOperationsModel: FileOperationsViewModel? = null,
 ) {
+    if (fileOperations?.batch != null && fileOperationsModel != null) {
+        libraryBatchContent(fileOperations, fileOperationsModel)
+        return
+    }
     if (state.level == LibraryLevel.ROOT) {
         libraryRootContent(state, model, onOnline)
         return
@@ -232,6 +242,7 @@ fun LazyListScope.libraryContent(
         item { LibraryButton(stringResource(R.string.library_more_folders), !state.loading && state.folderPage?.nextNodeId != null, model::nextFolders) }
     }
     val page = state.page
+    val canBeginBatch = state.canPlay && fileOperationsModel != null && fileOperations?.canBeginBatch == true && !playlistEntry.addPreparing
     if (page != null) {
         if (compactBrowse) {
             item(key = "library:browse-actions", contentType = WatchStaticListItem) {
@@ -253,8 +264,22 @@ fun LazyListScope.libraryContent(
                     }
                 }
                 item(key = "library:batch-add") {
-                    LibraryButton(pluralStringResource(R.plurals.playlist_entry_add_all, libraryPluralQuantity(page.view.totalCount),
-                        page.view.totalCount), state.canPlay && !playlistEntry.addPreparing) { onAddToPlaylist(page.view, null, null) }
+                    WatchNavigationRow(stringResource(R.string.watch_batch_add), WatchGlyph.PLUS,
+                        detail = stringResource(R.string.watch_batch_add_detail),
+                        enabled = canBeginBatch,
+                        onClick = { fileOperationsModel?.beginBatchAdd(page.view) })
+                }
+                item(key = "library:batch-remove") {
+                    WatchNavigationRow(stringResource(R.string.file_remove_index), WatchGlyph.CLOSE,
+                        detail = stringResource(R.string.watch_batch_remove_detail),
+                        enabled = canBeginBatch,
+                        onClick = { fileOperationsModel?.beginBatchFiles(page.view, FileOperationKind.REMOVE_FROM_INDEX) })
+                }
+                item(key = "library:batch-delete") {
+                    WatchNavigationRow(stringResource(R.string.file_delete_original), WatchGlyph.CLOSE,
+                        detail = stringResource(R.string.watch_batch_delete_detail),
+                        enabled = canBeginBatch,
+                        onClick = { fileOperationsModel?.beginBatchFiles(page.view, FileOperationKind.DELETE_ORIGINAL) })
                 }
                 item(key = "library:batch-library", contentType = WatchStaticListItem) {
                     LibraryNavigation(state, model)
@@ -270,19 +295,29 @@ fun LazyListScope.libraryContent(
                 state.artworkRefresh != null || state.artworkSourceIssue != null) {
                 item(key = "library:refresh-artwork", contentType = WatchStaticListItem) { ArtworkRefreshControls(state, model) }
             }
-        } else item(key = "library:play-all") {
-            LibraryButton(stringResource(R.string.library_play_all, page.view.totalCount), state.canPlay && !commandPending) {
-                model.preparePlay(null, onCommit = onPlay)
+        } else {
+            if (fileOperationsModel != null) item(key = "library:batch-files-entry") {
+                WatchNavigationRow(stringResource(R.string.file_remove_index), WatchGlyph.CLOSE,
+                    enabled = canBeginBatch,
+                    onClick = { fileOperationsModel.beginBatchFiles(page.view, FileOperationKind.REMOVE_FROM_INDEX) })
+                WatchNavigationRow(stringResource(R.string.file_delete_original), WatchGlyph.CLOSE,
+                    enabled = canBeginBatch,
+                    onClick = { fileOperationsModel.beginBatchFiles(page.view, FileOperationKind.DELETE_ORIGINAL) })
             }
-            LibraryButton(pluralStringResource(R.plurals.library_insert_all_next,
-                libraryPluralQuantity(page.view.totalCount), page.view.totalCount), state.canPlay && !commandPending) {
-                model.preparePlay(null, LibraryQueueAction.INSERT_NEXT, onPlay)
+            item(key = "library:play-all") {
+                LibraryButton(stringResource(R.string.library_play_all, page.view.totalCount), state.canPlay && !commandPending) {
+                    model.preparePlay(null, onCommit = onPlay)
+                }
+                LibraryButton(pluralStringResource(R.plurals.library_insert_all_next,
+                    libraryPluralQuantity(page.view.totalCount), page.view.totalCount), state.canPlay && !commandPending) {
+                    model.preparePlay(null, LibraryQueueAction.INSERT_NEXT, onPlay)
+                }
+                LibraryButton(pluralStringResource(R.plurals.playlist_entry_add_all, libraryPluralQuantity(page.view.totalCount),
+                    page.view.totalCount), state.canPlay && !playlistEntry.addPreparing) {
+                    onAddToPlaylist(page.view, null, null)
+                }
+                LibraryButton(stringResource(R.string.library_sort), state.preferencesWritable && !state.loading, model::beginSort)
             }
-            LibraryButton(pluralStringResource(R.plurals.playlist_entry_add_all, libraryPluralQuantity(page.view.totalCount),
-                page.view.totalCount), state.canPlay && !playlistEntry.addPreparing) {
-                onAddToPlaylist(page.view, null, null)
-            }
-            LibraryButton(stringResource(R.string.library_sort), state.preferencesWritable && !state.loading, model::beginSort)
         }
         state.sortEdit?.let { item(key = "library:sort-editor") { SortEditor(state, model) } }
         if (state.sections.isNotEmpty() && (!compactBrowse || managementExpanded)) {

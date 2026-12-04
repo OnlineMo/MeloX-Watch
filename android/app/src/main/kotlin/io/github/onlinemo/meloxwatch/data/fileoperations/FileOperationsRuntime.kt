@@ -110,6 +110,7 @@ class FileOperationsRuntime(
     suspend fun restoreIndex(operationId: String) = initialized().repository.restoreIndex(operationId)
     suspend fun readProgress(operationId: String) = initialized().repository.readProgress(operationId)
     suspend fun operationPreview(operationId: String) = initialized().repository.operationPreview(operationId)
+    internal suspend fun hasOperation(operationId: String) = initialized().repository.hasOperation(operationId)
     suspend fun tagDifferences(operationId: String, unitKey: String) = initialized().repository.tagDifferences(operationId, unitKey)
     suspend fun items(operationId: String, afterOrdinal: Long? = null, limit: Int = FileOperationLimits.PAGE_SIZE) = initialized().repository.items(operationId, afterOrdinal, limit)
     suspend fun pending(afterOperationId: String? = null, limit: Int = FileOperationLimits.PAGE_SIZE) = initialized().repository.pending(afterOperationId, limit)
@@ -178,6 +179,8 @@ class FileOperationsRuntime(
     suspend fun selectAllDraft(draft: FileSelectionDraft, selected: Boolean) = initialized().selections.selectAll(draft, selected)
     suspend fun selectionMembership(draft: FileSelectionDraft, keys: List<TrackKey>) = initialized().selections.membership(draft, keys)
     suspend fun selectionProducer(draft: FileSelectionDraft) = initialized().selections.producer(draft)
+    suspend fun selectionDraftPage(draft: FileSelectionDraft, after: io.github.onlinemo.meloxwatch.data.library.LibraryCursor? = null,
+        before: io.github.onlinemo.meloxwatch.data.library.LibraryCursor? = null) = initialized().selections.page(draft, after, before)
     suspend fun closeSelectionDraft(draft: FileSelectionDraft) = initialized().selections.close(draft)
     suspend fun hasPendingSource(sourceId: String): Boolean {
         val ready = initialized()
