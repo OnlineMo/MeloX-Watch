@@ -35,7 +35,6 @@
     <string name="watch_track_tag_single_scope">只在当前音频上生效；此处不写入 CUE 逻辑分段标签。</string>
     <string name="watch_track_no_readable_tags">这个文件没有可读标签</string>
     <string name="watch_track_playlists">歌单</string>
-    <string name="watch_track_add_playlist">加入歌单</string>
     <string name="watch_track_create_playlist">新建歌单并加入</string>
     <string name="watch_track_playlist_empty">还没有歌单，可在首页新建。</string>
     <string name="watch_track_playlist_suggested_name">%1$s 相关</string>

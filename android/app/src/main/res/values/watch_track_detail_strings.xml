@@ -35,7 +35,6 @@
     <string name="watch_track_tag_single_scope">Applies to this audio file. CUE segment tags cannot be written here.</string>
     <string name="watch_track_no_readable_tags">This file has no readable tags</string>
     <string name="watch_track_playlists">Playlists</string>
-    <string name="watch_track_add_playlist">Add to playlist</string>
     <string name="watch_track_create_playlist">Create playlist and add</string>
     <string name="watch_track_playlist_empty">No playlists yet. Create one from the home page.</string>
     <string name="watch_track_playlist_suggested_name">%1$s related</string>
