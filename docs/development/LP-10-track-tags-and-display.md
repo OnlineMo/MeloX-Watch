@@ -20,7 +20,7 @@ CSET 支持 65001/28591/1252；没有 CSET 使用 ISO-8859-1。已有 INFO 全�
 
 ## 历史字节和主库迁移
 
-主库 schema12 从 11 只增加可空 TEXT `year`、`genre`、`displayTitleOverride`，旧行不猜测新增值。Room JSON 必须由下一次真实云端 KSP 导出并采集，没有手工生成 schema12 文件。
+主库 schema12 从 11 只增加可空 TEXT `year`、`genre`、`displayTitleOverride`，旧行不猜测新增值。Room JSON 已由 run47436150010/1 的 acquire 和 fresh STRICT 两阶段导出并独立审阅；四份原件相同，SHA-256 为 `1e6c6e19d537c10c646df5b2b4bd08c9846c98340810964800f66ea42c79819f`。准入保留全部13份旧输入及58个未变实体，只复制真实12.json 原字节；实际 Room 迁移仍由后继完整应用测试核验。
 
 扫描 metadata 仅有年份/流派时写 schema2 并保存两个明确键；没有新增值继续输出原 schema1 字节。旧 metadata/outcome 入口仍可读。文件 command 仅使用新增字段时写 schema2；旧六字段 command、候选 artifact 原 schema1 及字段顺序保持。旧候选只核对其原来的完整六字段，新增读回中的年份/流派仍是旧未声明内容；八字段候选要求八字段完整且精确，不能接受缺字段读回。
 
@@ -30,4 +30,4 @@ CSET 支持 65001/28591/1252；没有 CSET 使用 ISO-8859-1。已有 INFO 全�
 
 新增或扩充的定义覆盖真实 SAF 三格式标签写入与独立 reader、WAVE 奇数 PCM/padding/未知块、损坏/只读/取消、旧六字段日志精确编码、新八字段边界、metadata1/2 往返、显示名 CAS/扫描保留、实际只读标签入口、旧逻辑字节及备份合并/替换、schema11→12 两驱动失败回滚。原 MP3/FLAC 的未知内容及音频断言全部保留；Debug 明确 instrumentation 的 `all` 增加 WAVE，实际 MMR 与 PCM 解码前后仍独立检查。
 
-本地仅进行文本和 diff 检查，没有 Gradle、Kotlin/Java 编译、Android 测试、lint、APK 或设备操作。本批云端测试和 schema12 采集尚未执行，设备原件/权限/升级/解码、圆屏/矩形可达性与性能为 NOT_RUN。下一次云验须绑定本批 source/run/attempt/artifact/hash；稳定旧双包不属于本批，原 AC-063-N/E 仍未通过。
+本地仅进行文本和 diff 检查，没有 Gradle、Kotlin/Java 编译、Android 测试、lint、APK 或设备操作。schema12 的云端编译/lint、四份导出及严格输入核验已通过，完整应用测试和 APK 仍待后继正常构建；设备原件/权限/升级/解码、圆屏/矩形可达性与性能为 NOT_RUN。下一次云验须绑定本批 source/run/attempt/artifact/hash；稳定旧双包不属于本批，原 AC-063-N/E 仍未通过。
