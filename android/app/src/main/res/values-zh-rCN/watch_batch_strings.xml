@@ -22,7 +22,27 @@
     <string name="watch_batch_more_targets">更多歌单</string>
     <string name="watch_batch_empty_selection">还没有选择曲目</string>
     <string name="watch_batch_choose_target">请选择目标歌单</string>
-    <string name="watch_batch_result_added">已加入 %1$d 首</string>
+    <plurals name="watch_batch_result_added">
+        <item quantity="other">已加入 %1$d 首</item>
+    </plurals>
     <string name="watch_batch_result_duplicate">所选歌曲已在歌单中</string>
     <string name="watch_batch_result_replay">此前结果：新增 %1$d 项 · 已存在 %2$d 项</string>
+    <string name="watch_batch_remove_detail">移出选择，保留原文件</string>
+    <string name="watch_batch_delete_detail">审阅并删除所选原文件</string>
+    <string name="watch_batch_remove_selected">移出所选</string>
+    <string name="watch_batch_delete_selected">删除所选</string>
+    <string name="watch_batch_remove_order">仅移出所选索引项，保留原文件及歌单身份。</string>
+    <string name="watch_batch_delete_order">批量删除会逐个处理；被占用或没有写权限的文件会如实失败，不会扩大范围。</string>
+    <string name="watch_batch_result">执行结果</string>
+    <plurals name="watch_batch_file_result_counts">
+        <item quantity="other">完成 %1$d 个操作项 · 失败 %2$d · 未执行 %3$d · 需恢复 %4$d</item>
+    </plurals>
+    <string name="watch_batch_original_files">原文件</string>
+    <string name="watch_batch_index_entries">索引项</string>
+    <plurals name="watch_batch_result_removed">
+        <item quantity="other">已移出 %1$d 个索引项</item>
+    </plurals>
+    <plurals name="watch_batch_result_deleted">
+        <item quantity="other">已删除 %1$d 个原文件</item>
+    </plurals>
 </resources>

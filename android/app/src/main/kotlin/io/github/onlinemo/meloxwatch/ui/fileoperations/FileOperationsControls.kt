@@ -248,7 +248,7 @@ private fun kindText(kind: FileOperationKind): Int = when (kind) {
     FileOperationKind.MOVE -> R.string.file_move
     FileOperationKind.DELETE_COMPLETED_MOVE_SOURCE -> R.string.file_review_source_delete
 }
-private fun confirmText(kind: FileOperationKind): Int = when (kind) {
+internal fun confirmText(kind: FileOperationKind): Int = when (kind) {
     FileOperationKind.DELETE_ORIGINAL, FileOperationKind.DELETE_COMPLETED_MOVE_SOURCE -> R.string.file_confirm_delete_original
     FileOperationKind.DELETE_APP_COPY -> R.string.file_confirm_delete_copy
     FileOperationKind.REMOVE_FROM_INDEX -> R.string.file_confirm_remove_index
@@ -265,7 +265,7 @@ private fun tagFieldText(field: AudioTagField): Int = when (field) {
     AudioTagField.TRACK_NUMBER -> R.string.file_tag_track
     AudioTagField.DISC_NUMBER -> R.string.file_tag_disc
 }
-private fun phaseText(phase: FileOperationPhase): Int = when (phase) {
+internal fun phaseText(phase: FileOperationPhase): Int = when (phase) {
     FileOperationPhase.REQUESTED, FileOperationPhase.PREVIEW -> R.string.file_waiting_confirmation
     FileOperationPhase.CONFIRMED, FileOperationPhase.RUNNING -> R.string.file_running
     FileOperationPhase.WAITING_SOURCE_CONFIRMATION -> R.string.file_waiting_source
@@ -275,7 +275,7 @@ private fun phaseText(phase: FileOperationPhase): Int = when (phase) {
     FileOperationPhase.FAILED -> R.string.file_failed
     FileOperationPhase.NEEDS_RECOVERY -> R.string.file_recovery_block
 }
-private fun itemPhaseText(phase: FileItemPhase): Int = when (phase) {
+internal fun itemPhaseText(phase: FileItemPhase): Int = when (phase) {
     FileItemPhase.REQUESTED -> R.string.file_not_executed
     FileItemPhase.STAGING, FileItemPhase.VALIDATED -> R.string.file_staging
     FileItemPhase.APPLYING -> R.string.file_running
