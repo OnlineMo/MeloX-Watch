@@ -5,7 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontIssue
 import io.github.onlinemo.meloxwatch.playback.dsp.DspLimits
 import io.github.onlinemo.meloxwatch.ui.library.LibraryUiState
-import io.github.onlinemo.meloxwatch.ui.fileoperations.LibraryBatchAddState
+import io.github.onlinemo.meloxwatch.ui.fileoperations.LibraryBatchState
+import io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationItem
 import io.github.onlinemo.meloxwatch.ui.library.ListeningUiState
 import io.github.onlinemo.meloxwatch.ui.online.OnlineScreen
 import io.github.onlinemo.meloxwatch.ui.online.OnlineUiState
@@ -140,7 +141,8 @@ internal fun probePageVisibleText(
     about: AboutUiState? = null,
     dspText: DspFontTextSnapshot? = null,
     listening: ListeningUiState? = null,
-    libraryBatch: LibraryBatchAddState? = null,
+    libraryBatch: LibraryBatchState? = null,
+    batchFileItems: List<FileOperationItem> = emptyList(),
 ): List<String> = buildList {
     val keys = visibleKeys.toSet()
     if (page == ProbePage.LIBRARY && libraryBatch != null) {
@@ -152,6 +154,11 @@ internal fun probePageVisibleText(
                 add(track.title)
                 track.displayArtist?.let(::add)
                 track.displayAlbum?.let(::add)
+            }
+        }
+        batchFileItems.forEach { item ->
+            if ("library:batch:result:${item.target.unitKey}" in keys) {
+                (item.target.proof?.displayName ?: item.target.displayName)?.let(::add)
             }
         }
     }

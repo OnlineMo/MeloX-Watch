@@ -78,6 +78,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.pluralStringResource
@@ -1207,7 +1208,7 @@ private fun ProbeApp(
         retryStorage = backupViewModel::retryStorage)
     val back: () -> Unit = {
         when {
-            state.page == ProbePage.LIBRARY && fileOperationsViewModel.state.value.batch != null -> fileOperationsViewModel.closeBatchAdd()
+            state.page == ProbePage.LIBRARY && fileOperationsViewModel.state.value.batch != null -> fileOperationsViewModel.closeBatchSelection()
             state.page == ProbePage.RADIO && radioViewModel.back() -> Unit
             state.page == ProbePage.BACKUP && backup.targetPickerPending -> {
                 backupViewModel.pendingRelinkTargetRequest?.let { backupViewModel.relinkTargetPicked(it, null) }
@@ -1341,11 +1342,28 @@ private fun ProbeApp(
                 playlistEntryViewModel.onVisible(if (visibleFileManagement?.batch != null) PlaylistEntrySurface.OTHER else PlaylistEntrySurface.LIBRARY)
             }
         }
-        LaunchedEffect(exactPage, visiblePage, visibleFileManagement?.batchAddResult, visibleFileManagement?.batchMessage) {
+        LaunchedEffect(exactPage, visiblePage, visibleFileManagement?.batchRefreshOperationId) {
+            val operationId = visibleFileManagement?.batchRefreshOperationId
+            if (operationId != null && page == ProbePage.LIBRARY && visiblePage && exactPage?.visibleNow == true) {
+                libraryViewModel.reload()
+                fileOperationsViewModel.acknowledgeBatchRefresh(operationId)
+            }
+        }
+        LaunchedEffect(exactPage, visiblePage, visibleFileManagement?.batchAddResult, visibleFileManagement?.batchFileResult,
+            visibleFileManagement?.batchMessage) {
             val result = visibleFileManagement?.batchAddResult
+            val fileResult = visibleFileManagement?.batchFileResult
             val message = visibleFileManagement?.batchMessage
             if (page == ProbePage.LIBRARY && visiblePage && exactPage?.visibleNow == true) {
-                if (result != null) {
+                if (fileResult != null) {
+                    val text = batchResultResources.getQuantityString(
+                        if (fileResult.kind == io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationKind.DELETE_ORIGINAL)
+                            R.plurals.watch_batch_result_deleted else R.plurals.watch_batch_result_removed,
+                        fileResult.completed.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), fileResult.completed)
+                    toast.submit("batch-file-result:${fileResult.operationId}", text) {
+                        fileOperationsViewModel.acknowledgeBatchFileResult(fileResult.operationId)
+                    }
+                } else if (result != null) {
                     val commit = result.commit
                     val text = when {
                         commit.wasReplay -> batchResultResources.getString(R.string.watch_batch_result_replay, commit.addedCount, commit.duplicateCount)
@@ -1480,7 +1498,7 @@ private fun ProbeApp(
                     lane to queue.pageStart
                 }
                 ProbePage.LIBRARY -> visibleFileManagement?.batch?.let { batch ->
-                    "batch-add:${batch.draft.draftId}" to batch.pageStart
+                    "batch:${batch.fileKind ?: "ADD"}:${batch.draft.draftId}" to batch.pageStart
                 } ?: if (library.level != LibraryLevel.BROWSE) library.level.name to 0L
                     else "${library.level}:${library.screen}:${library.page?.view?.viewId}:${library.artworkRefreshPreview?.refreshId}" to library.pageStart
                 ProbePage.APPEARANCE -> appearanceSection.name to 0L
@@ -1603,7 +1621,11 @@ private fun ProbeApp(
                             (library.level != LibraryLevel.LOCAL_HOME || (!listening.loading && !listening.previousData && listening.issue == null)),
                         transparent = page == ProbePage.QUEUE,
                         headerTitle = stringResource(when (page) {
-                            ProbePage.LIBRARY -> if (visibleFileManagement?.batch != null) R.string.watch_batch_add else libraryPageTitle(library)
+                            ProbePage.LIBRARY -> visibleFileManagement?.batch?.let { batch -> when (batch.fileKind) {
+                                io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationKind.REMOVE_FROM_INDEX -> R.string.file_remove_index
+                                io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationKind.DELETE_ORIGINAL -> R.string.file_delete_original
+                                else -> R.string.watch_batch_add
+                            } } ?: libraryPageTitle(library)
                             ProbePage.APPEARANCE -> appearancePageTitle(appearanceSection)
                             else -> pageTitle(page)
                         }),
@@ -2064,7 +2086,9 @@ private fun ProbeApp(
                     queuePanels.SaveableStateProvider(lane, listContent)
                 } else if (page == ProbePage.LIBRARY) {
                     // 固定三层各留一份滚动状态；搜索、视图换代仍按原分页围栏重置浏览层。
-                    libraryPanels.SaveableStateProvider(if (visibleFileManagement?.batch != null) "BATCH_ADD" else library.level.name, listContent)
+                    libraryPanels.SaveableStateProvider(visibleFileManagement?.batch?.let {
+                        "BATCH:${it.fileKind ?: "ADD"}"
+                    } ?: library.level.name, listContent)
                 } else listContent()
             }
             }
@@ -2074,7 +2098,8 @@ private fun ProbeApp(
             else ProbeThemeUiFonts(app, exactPage, appearance.theme,
                 probePageVisibleText(page, state, library, queue, playlists, playlistEntry, visibleKeys,
                     online = online, meting = meting, about = about, dspText = dspText, listening = listening,
-                    libraryBatch = visibleFileManagement?.batch) + listOfNotNull(toast.message?.text.takeIf { visiblePage }),
+                    libraryBatch = visibleFileManagement?.batch,
+                    batchFileItems = visibleFileManagement?.items.orEmpty()) + listOfNotNull(toast.message?.text.takeIf { visiblePage }),
                 textIssue = dspText.issue, onRetireText = retireDspText, content = renderContent)
         }
     }

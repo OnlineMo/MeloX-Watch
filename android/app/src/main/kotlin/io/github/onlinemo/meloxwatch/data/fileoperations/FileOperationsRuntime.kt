@@ -110,6 +110,7 @@ class FileOperationsRuntime(
     suspend fun restoreIndex(operationId: String) = initialized().repository.restoreIndex(operationId)
     suspend fun readProgress(operationId: String) = initialized().repository.readProgress(operationId)
     suspend fun operationPreview(operationId: String) = initialized().repository.operationPreview(operationId)
+    internal suspend fun hasOperation(operationId: String) = initialized().repository.hasOperation(operationId)
     suspend fun tagDifferences(operationId: String, unitKey: String) = initialized().repository.tagDifferences(operationId, unitKey)
     suspend fun items(operationId: String, afterOrdinal: Long? = null, limit: Int = FileOperationLimits.PAGE_SIZE) = initialized().repository.items(operationId, afterOrdinal, limit)
     suspend fun pending(afterOperationId: String? = null, limit: Int = FileOperationLimits.PAGE_SIZE) = initialized().repository.pending(afterOperationId, limit)

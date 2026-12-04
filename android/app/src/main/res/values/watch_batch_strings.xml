@@ -30,4 +30,25 @@
     </plurals>
     <string name="watch_batch_result_duplicate">The selected songs are already in the playlist</string>
     <string name="watch_batch_result_replay">Previous result: added %1$d · already present %2$d</string>
+    <string name="watch_batch_remove_detail">Hide a selection without deleting original files</string>
+    <string name="watch_batch_delete_detail">Review and delete the selected original files</string>
+    <string name="watch_batch_remove_selected">Remove Selection</string>
+    <string name="watch_batch_delete_selected">Delete Selection</string>
+    <string name="watch_batch_remove_order">Only the selected entries leave the index. Original files and playlist identities stay.</string>
+    <string name="watch_batch_delete_order">Files are processed individually. Busy files or missing write permission produce real failures without expanding the selection.</string>
+    <string name="watch_batch_result">Execution Result</string>
+    <plurals name="watch_batch_file_result_counts">
+        <item quantity="one">Completed %1$d item · Failed %2$d · Not run %3$d · Recovery needed %4$d</item>
+        <item quantity="other">Completed %1$d items · Failed %2$d · Not run %3$d · Recovery needed %4$d</item>
+    </plurals>
+    <string name="watch_batch_original_files">Original Files</string>
+    <string name="watch_batch_index_entries">Index Entries</string>
+    <plurals name="watch_batch_result_removed">
+        <item quantity="one">Removed %1$d entry from the index</item>
+        <item quantity="other">Removed %1$d entries from the index</item>
+    </plurals>
+    <plurals name="watch_batch_result_deleted">
+        <item quantity="one">Deleted %1$d original file</item>
+        <item quantity="other">Deleted %1$d original files</item>
+    </plurals>
 </resources>
