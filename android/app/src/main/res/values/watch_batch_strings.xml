@@ -24,7 +24,10 @@
     <string name="watch_batch_more_targets">More playlists</string>
     <string name="watch_batch_empty_selection">No songs selected yet</string>
     <string name="watch_batch_choose_target">Choose a target playlist</string>
-    <string name="watch_batch_result_added">Added %1$d songs</string>
+    <plurals name="watch_batch_result_added">
+        <item quantity="one">Added %1$d song</item>
+        <item quantity="other">Added %1$d songs</item>
+    </plurals>
     <string name="watch_batch_result_duplicate">The selected songs are already in the playlist</string>
     <string name="watch_batch_result_replay">Previous result: added %1$d · already present %2$d</string>
 </resources>

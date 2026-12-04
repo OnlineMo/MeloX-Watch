@@ -22,7 +22,9 @@
     <string name="watch_batch_more_targets">更多歌单</string>
     <string name="watch_batch_empty_selection">还没有选择曲目</string>
     <string name="watch_batch_choose_target">请选择目标歌单</string>
-    <string name="watch_batch_result_added">已加入 %1$d 首</string>
+    <plurals name="watch_batch_result_added">
+        <item quantity="other">已加入 %1$d 首</item>
+    </plurals>
     <string name="watch_batch_result_duplicate">所选歌曲已在歌单中</string>
     <string name="watch_batch_result_replay">此前结果：新增 %1$d 项 · 已存在 %2$d 项</string>
 </resources>

@@ -1349,7 +1349,8 @@ private fun ProbeApp(
                     val commit = result.commit
                     val text = when {
                         commit.wasReplay -> batchResultContext.getString(R.string.watch_batch_result_replay, commit.addedCount, commit.duplicateCount)
-                        commit.addedCount > 0 -> batchResultContext.getString(R.string.watch_batch_result_added, commit.addedCount)
+                        commit.addedCount > 0 -> batchResultContext.resources.getQuantityString(R.plurals.watch_batch_result_added,
+                            commit.addedCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), commit.addedCount)
                         else -> batchResultContext.getString(R.string.watch_batch_result_duplicate)
                     }
                     toast.submit("batch-result:${result.operationId}", text) {
