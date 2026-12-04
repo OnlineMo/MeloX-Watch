@@ -264,7 +264,8 @@ internal class RoomBackupMaterializer(
                         BackupLogicalSchema.artists(row.text("artists")), row.optionalText("album"), row.optionalText("albumArtist"),
                         row.optionalLong("durationMs"), row.optionalLong("discNumber")?.toInt(), row.optionalLong("trackNumber")?.toInt(),
                         row.flag("compilation"), row.optionalText("mimeType"), row.long("parserVersion").toInt(),
-                        codecParameters = row.optionalText("codecParameters")?.let(LocalCodecParametersCodec::decode))
+                        codecParameters = row.optionalText("codecParameters")?.let(LocalCodecParametersCodec::decode),
+                        year = row.trackExtensionText("year"), genre = row.trackExtensionText("genre"))
                     val version = trackVersion(run, row, sequence, metadata, old, write)
                     putTrackVersion(version, old)
                 }
@@ -343,7 +344,7 @@ internal class RoomBackupMaterializer(
     private fun trackVersion(run: BackupRestoreRun, row: BackupRecord, sequence: Long, metadata: LocalAudioMetadata,
         old: LibraryTrackVersionEntity?, write: LibraryWrite): LibraryTrackVersionEntity {
         val filename = row.text("filename")
-        val title = metadata.title?.takeIf { it.isNotBlank() } ?: filename
+        val title = row.trackExtensionText("displayTitleOverride") ?: metadata.title?.takeIf { it.isNotBlank() } ?: filename
         val artists = metadata.artists.ifEmpty { metadata.artist?.takeIf { it.isNotBlank() }?.let(::listOf).orEmpty() }
         return LibraryTrackVersionEntity(stableUuid(run.id, "track-version", row.key), row.key, TrackKey.LOCAL_PROVIDER,
             write.revision, null, row.flag("member"), row.long("firstAddedEpochMs"), sequence, filename, title,
@@ -355,7 +356,8 @@ internal class RoomBackupMaterializer(
             LibrarySortKeys.section(title), LibrarySortKeys.section(artists.firstOrNull()), LibrarySortKeys.section(metadata.album),
             LibrarySortKeys.section(filename), old?.playCount ?: 0L, old?.listeningMs ?: 0L, old?.statisticsEpoch ?: write.statisticsEpoch,
             codecParameters = metadata.codecParameters?.let(LocalCodecParametersCodec::encode),
-            cueReference = row.portableCueReference()?.let(CueReferenceCodec::encode))
+            cueReference = row.portableCueReference()?.let(CueReferenceCodec::encode),
+            year = metadata.year, genre = metadata.genre, displayTitleOverride = row.trackExtensionText("displayTitleOverride"))
     }
 
     private suspend fun putTrackVersion(next: LibraryTrackVersionEntity, old: LibraryTrackVersionEntity?) {

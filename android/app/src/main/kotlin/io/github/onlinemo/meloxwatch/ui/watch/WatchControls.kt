@@ -202,6 +202,8 @@ fun WatchNavigationRow(
     enabled: Boolean = true,
     selected: Boolean? = null,
     detail: String? = null,
+    accent: Boolean = false,
+    disclosure: Boolean = true,
     onClick: () -> Unit,
 ) {
     val colors = LocalWatchThemeColors.current
@@ -232,7 +234,8 @@ fun WatchNavigationRow(
         val labelText: @Composable (Modifier) -> Unit = { modifier ->
             Column(modifier, verticalArrangement = Arrangement.spacedBy(watchSpacing(2.dp))) {
                 BasicText(label, style = TextStyle(
-                    color = if (enabled) colors.text else colors.disabled,
+                    color = if (!enabled) colors.disabled else if (accent && themeContrast(colors.accent.toArgb(),
+                        (if (pressed) colors.pressed else colors.surface).toArgb()) >= 4.5) colors.accent else if (accent) colors.error else colors.text,
                     fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight,
                     fontSynthesis = FontSynthesis.None, fontSize = 16.sp, lineHeight = 20.sp))
                 if (detail != null) BasicText(detail, style = TextStyle(
@@ -242,14 +245,14 @@ fun WatchNavigationRow(
             }
         }
         // 大字保留换行；窄列让出披露图标和横向装饰，不压缩文字或触区。
-        if (maxWidth - horizontal * 2f >= iconSize + disclosureSize + gap * 2f + 48.dp) {
+        if (maxWidth - horizontal * 2f >= iconSize + gap + 48.dp + if (disclosure) disclosureSize + gap else 0.dp) {
             Row(contentModifier, verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(gap)) {
                 Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
                     WatchSymbol(glyph, if (enabled) colors.accent else colors.disabled, Modifier.size(watchSpacing(20.dp)))
                 }
                 labelText(Modifier.weight(1f))
-                WatchSymbol(WatchGlyph.CHEVRON, if (enabled) colors.text.copy(alpha = 0.36f) else colors.disabled,
+                if (disclosure) WatchSymbol(WatchGlyph.CHEVRON, if (enabled) colors.text.copy(alpha = 0.36f) else colors.disabled,
                     Modifier.size(disclosureSize))
             }
         } else {
@@ -497,7 +500,7 @@ enum class WatchGlyph {
     MENU, BACK, PLAY, PAUSE, PREVIOUS, NEXT, QUEUE, MUSIC, LIBRARY, ALBUM, ARTIST, FOLDER,
     LYRICS, SETTINGS, VOLUME, TIMER, TRANSFER, BACKUP, SEARCH, HELP, INFO, CHEVRON,
     HEART, HEART_FILLED, SHUFFLE, REPEAT, REPEAT_ONE, SEQUENCE, MOON, OUTPUT, RADIO, SORT,
-    CHECK, CLOSE, PLUS,
+    CHECK, CLOSE, PLUS, DOWNLOAD, EYE,
 }
 
 @Composable
@@ -551,6 +554,8 @@ internal fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
         WatchGlyph.CHECK -> R.drawable.watch_check
         WatchGlyph.CLOSE -> R.drawable.watch_close
         WatchGlyph.PLUS -> R.drawable.watch_plus
+        WatchGlyph.DOWNLOAD -> R.drawable.watch_download
+        WatchGlyph.EYE -> R.drawable.watch_eye
         WatchGlyph.HEART -> R.drawable.watch_heart
         WatchGlyph.HEART_FILLED -> R.drawable.watch_heart_filled
         WatchGlyph.SHUFFLE -> R.drawable.watch_shuffle
@@ -707,7 +712,7 @@ internal fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
             WatchGlyph.NEXT -> { triangle(0.21f, 0.72f); line(0.84f, 0.16f, 0.84f, 0.84f) }
             WatchGlyph.HEART, WatchGlyph.HEART_FILLED, WatchGlyph.SHUFFLE, WatchGlyph.REPEAT,
             WatchGlyph.REPEAT_ONE, WatchGlyph.MOON, WatchGlyph.OUTPUT, WatchGlyph.RADIO, WatchGlyph.SORT,
-            WatchGlyph.CHECK, WatchGlyph.CLOSE, WatchGlyph.PLUS -> Unit
+            WatchGlyph.CHECK, WatchGlyph.CLOSE, WatchGlyph.PLUS, WatchGlyph.DOWNLOAD, WatchGlyph.EYE -> Unit
         }
     }
 }

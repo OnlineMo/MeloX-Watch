@@ -14,7 +14,7 @@ import org.json.JSONObject
 /** 私有操作日志 schema；记录不进入诊断或显式备份，不能作为恢复 URI 权限的能力。 */
 internal object FileOperationCodec {
     fun command(command: FileOperationCommand): String = JSONObject().apply {
-        put("schema", 1)
+        put("schema", if (command.tags?.values?.keys?.any { it !in LEGACY_AUDIO_TAG_FIELDS } == true) 2 else 1)
         put("kind", command.kind.name)
         put("tags", command.tags?.values?.let(::tags))
         put("name", command.displayName)
@@ -30,13 +30,14 @@ internal object FileOperationCodec {
     }.toString()
 
     fun command(value: String): FileOperationCommand = JSONObject(value).let { json ->
-        require(json.getInt("schema") == 1)
+        val schema = json.getInt("schema")
+        require(schema in 1..2)
         when (FileOperationKind.valueOf(json.getString("kind"))) {
             FileOperationKind.REMOVE_FROM_INDEX -> FileOperationCommand.removeFromIndex()
             FileOperationKind.REMOVE_SOURCE -> FileOperationCommand.removeSource(json.getString("removedSource"), json.getLong("removedSourceAuth"))
             FileOperationKind.DELETE_ORIGINAL -> FileOperationCommand.deleteOriginal()
             FileOperationKind.DELETE_APP_COPY -> FileOperationCommand.deleteAppCopy()
-            FileOperationKind.WRITE_TAGS -> FileOperationCommand.writeTags(AudioTagPatch(tags(json.getJSONObject("tags"))))
+            FileOperationKind.WRITE_TAGS -> FileOperationCommand.writeTags(AudioTagPatch(tags(json.getJSONObject("tags"), schema)))
             FileOperationKind.RENAME -> FileOperationCommand.rename(json.getString("name"))
             FileOperationKind.MOVE -> json.getJSONObject("destination").let { destination -> FileOperationCommand.move(
                 FileOperationDestination(destination.getString("source"), destination.getString("tree"), destination.getString("parent"),
@@ -113,7 +114,7 @@ internal object FileOperationCodec {
     }
 
     fun artifacts(value: FileOperationArtifacts): String = JSONObject().apply {
-        put("schema", 1)
+        put("schema", if (value.tagValues?.keys?.any { it !in LEGACY_AUDIO_TAG_FIELDS } == true) 2 else 1)
         put("stagingName", value.stagingName)
         put("staged", value.staged?.let(::document))
         put("backupName", value.backupName)
@@ -129,10 +130,13 @@ internal object FileOperationCodec {
     }.toString()
 
     fun artifacts(value: String): FileOperationArtifacts = JSONObject(value).let { json ->
-        require(json.getInt("schema") == 1)
+        val schema = json.getInt("schema")
+        require(schema in 1..2)
+        val tagValues = json.optionalObject("tags")?.let { tags(it, schema) }
+        if (schema == 2) require(tagValues?.keys == AudioTagField.entries.toSet())
         FileOperationArtifacts(json.optionalString("stagingName"), json.optionalObject("staged")?.let(::document),
             json.optionalString("backupName"), json.optionalObject("backup")?.let(::document),
-            json.optionalObject("published")?.let(::document), json.optionalObject("tags")?.let(::tags),
+            json.optionalObject("published")?.let(::document), tagValues,
             json.optionalString("audioHash"), json.getBoolean("deleted"), json.getBoolean("differentName"), json.getBoolean("restoredOriginal"),
             json.getBoolean("sourceDeletionStarted"), json.optionalObject("systemDeletion")?.let(::systemDeletion))
     }
@@ -237,8 +241,12 @@ internal object FileOperationCodec {
     private fun tags(value: Map<AudioTagField, List<String>?>): JSONObject = JSONObject().apply {
         for (field in AudioTagField.entries) if (field in value) put(field.name, value[field]?.let(::JSONArray) ?: JSONObject.NULL)
     }
-    private fun tags(json: JSONObject): Map<AudioTagField, List<String>?> = AudioTagField.entries.filter { json.has(it.name) }.associateWith {
-        if (json.isNull(it.name)) null else json.getJSONArray(it.name).let { array -> List(array.length()) { index -> array.getString(index) } }
+    private fun tags(json: JSONObject, schema: Int): Map<AudioTagField, List<String>?> {
+        val accepted = if (schema == 1) LEGACY_AUDIO_TAG_FIELDS else AudioTagField.entries.toSet()
+        require(json.keys().asSequence().all { key -> accepted.any { it.name == key } })
+        return AudioTagField.entries.filter { json.has(it.name) }.associateWith {
+            if (json.isNull(it.name)) null else json.getJSONArray(it.name).let { array -> List(array.length()) { index -> array.getString(index) } }
+        }
     }
     private fun JSONObject.optionalObject(key: String): JSONObject? = if (!has(key) || isNull(key)) null else getJSONObject(key)
     private fun JSONObject.optionalString(key: String): String? = if (!has(key) || isNull(key)) null else getString(key)

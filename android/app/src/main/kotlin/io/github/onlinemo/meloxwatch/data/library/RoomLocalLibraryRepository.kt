@@ -121,6 +121,57 @@ class RoomLocalLibraryRepository(
     }
 
     override suspend fun overview(): LibraryOverview = access { database.withPreservedTransaction { overviewUnlocked() } }
+
+    suspend fun readTrackDisplayName(key: TrackKey): TrackDisplayNameSnapshot = libraryTransaction {
+        if (key.providerId != TrackKey.LOCAL_PROVIDER) fail(LibraryIssue.INVALID_INPUT)
+        val current = dao.currentTrack(key.trackId) ?: fail(LibraryIssue.SOURCE_CHANGED)
+        TrackDisplayNameSnapshot(key, meta().revision, current.displayTitleOverride, current.displayTitle)
+    }
+
+    /** The caller holds the original mutation guard; the captured UI/restore epoch is rechecked in this writer. */
+    internal suspend fun commitTrackDisplayName(key: TrackKey, expectedRevision: Long, name: String?, stillCurrent: () -> Boolean): TrackDisplayNameSnapshot =
+        libraryTransaction {
+            if (key.providerId != TrackKey.LOCAL_PROVIDER || expectedRevision < 0L || name != null &&
+                (name.isBlank() || name.length > 4096 || name.any(Char::isISOControl) || !Charsets.UTF_8.newEncoder().canEncode(name))) fail(LibraryIssue.INVALID_INPUT)
+            val head = meta()
+            if (!stillCurrent() || head.revision != expectedRevision) fail(LibraryIssue.CONFLICT)
+            val current = dao.currentTrack(key.trackId) ?: fail(LibraryIssue.SOURCE_CHANGED)
+            if (!current.member) fail(LibraryIssue.SOURCE_CHANGED)
+            if (current.displayTitleOverride == name) return@libraryTransaction TrackDisplayNameSnapshot(key, head.revision, name, current.displayTitle)
+            val revision = increment(head.revision)
+            writeTrackVersion(current.copy(displayTitleOverride = name), current.metadata(), current.filename, current.metadataIssue, revision)
+            if (!stillCurrent()) fail(LibraryIssue.CONFLICT)
+            if (dao.updateMeta(head.copy(revision = revision)) != 1) fail(LibraryIssue.RECOVERY_REQUIRED)
+            val committed = dao.currentTrack(key.trackId) ?: fail(LibraryIssue.RECOVERY_REQUIRED)
+            TrackDisplayNameSnapshot(key, revision, committed.displayTitleOverride, committed.displayTitle)
+        }
+
+    /** Relative names come from registered node ancestry; URI text never becomes a filesystem path. */
+    suspend fun readTrackDetailFacts(key: TrackKey): TrackDetailFacts = libraryTransaction {
+        if (key.providerId != TrackKey.LOCAL_PROVIDER) fail(LibraryIssue.INVALID_INPUT)
+        val row = relinkRowUnlocked(key) ?: fail(LibraryIssue.SOURCE_CHANGED)
+        val source = row.selectedSourceId?.let { dao.source(it) }
+        val spec = source?.let { LibraryCodec.source(it.spec) }
+        val sourceName = source?.let { sourceModel(it).displayName }
+        val names = ArrayList<String>()
+        val visited = HashSet<String>()
+        var nodeId = row.selectedNodeId
+        var reachedRoot = false
+        var characters = 0
+        while (nodeId != null && visited.size < 4096 && visited.add(nodeId)) {
+            val node = dao.nodeById(nodeId) ?: break
+            val version = dao.currentNode(nodeId) ?: break
+            if (node.sourceId != row.selectedSourceId) break
+            if (node.objectId == spec?.rootObjectId) { reachedRoot = true; break }
+            val name = version.name ?: break
+            characters += name.length + 1
+            if (characters > 8192) break
+            names += name
+            nodeId = version.parentNodeId
+        }
+        val relative = if (reachedRoot) names.asReversed().joinToString("/").ifEmpty { row.track.filename } else null
+        TrackDetailFacts(sourceName, relative, row.selectedSizeBytes)
+    }
     override fun observeOverview(): Flow<LibraryOverview> = flow {
         val barrier = database.backupMutationBarrier
         barrier.readBackupProjection { Unit }
@@ -1489,7 +1540,7 @@ class RoomLocalLibraryRepository(
 
     internal suspend fun writeTrackVersion(old: LibraryTrackVersionEntity, metadata: LocalAudioMetadata, filename: String, issue: String?, revision: Long, displayFallback: String? = null) {
         val current = dao.currentTrack(old.trackId) ?: fail(LibraryIssue.RECOVERY_REQUIRED)
-        val title = metadata.title?.takeIf { it.isNotBlank() } ?: displayFallback ?: filename
+        val title = old.displayTitleOverride ?: metadata.title?.takeIf { it.isNotBlank() } ?: displayFallback ?: filename
         val artists = metadata.artists.ifEmpty { metadata.artist?.takeIf { it.isNotBlank() }?.let(::listOf).orEmpty() }
         val primaryArtist = artists.firstOrNull()
         val version = old.copy(versionId = if (current.validFrom == revision) current.versionId else id(), validFrom = revision, validTo = null,
@@ -1497,6 +1548,7 @@ class RoomLocalLibraryRepository(
             album = metadata.album, albumArtist = metadata.albumArtist, durationMs = metadata.durationMs, discNumber = metadata.discNumber,
             trackNumber = metadata.trackNumber, compilation = metadata.compilation, mimeType = metadata.mimeType, parserVersion = metadata.parserVersion,
             codecParameters = metadata.codecParameters?.let(LocalCodecParametersCodec::encode),
+            year = metadata.year, genre = metadata.genre,
             metadataIssue = issue, titleKey = LibrarySortKeys.text(title), artistKey = LibrarySortKeys.text(primaryArtist), albumSortKey = LibrarySortKeys.text(metadata.album),
             filenameKey = LibrarySortKeys.natural(filename), albumKey = LibrarySortKeys.album(metadata.copy(artists = artists)),
             searchText = LibrarySortKeys.normalize(listOfNotNull(title, metadata.artist, artists.joinToString(" "), metadata.album, filename).joinToString("\n")),

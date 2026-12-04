@@ -43,6 +43,34 @@ def declaration(qualified, version, exported, modifier=''):
 
 
 class MultiCurrentSchemaTests(unittest.TestCase):
+    def test_schema12_request_preserves_eleven_and_collects_only_new_current(self):
+        self.add_cache(main_version=12)
+        for version in (7, 8, 9, 10, 11):
+            self.admit_input('android/' + contract.SCHEMA_DIRECTORY + '/' + str(version) + '.json',
+                             ('synthetic admitted schema ' + str(version)).encode())
+        self.admit_input('android/' + CACHE_SCHEMA, b'synthetic admitted online schema one')
+        before = copy.deepcopy(self.base_inputs)
+        current = contract.SCHEMA_DIRECTORY + '/12.json'
+        predecessor = contract.SCHEMA_DIRECTORY + '/11.json'
+        request = self.make_request()
+        self.assertEqual(request['schema_version'], 4)
+        self.assertEqual(request['schemas_to_collect'], [current])
+        self.assertEqual(set(request['reviewed_input_hashes']),
+                         {name.removeprefix('android/') for name in before})
+        self.assertEqual(request['reviewed_input_hashes'][predecessor], digest(before['android/' + predecessor]))
+        self.assertNotIn(predecessor, contract.historical_schema_paths(11))
+        self.assertIn(predecessor, contract.required_inputs(self.root))
+        for name, raw in before.items():
+            self.assertEqual((self.root / name).read_bytes(), raw)
+        self.assertFalse((self.root / 'android' / current).exists())
+        (self.root / 'android' / predecessor).unlink()
+        with self.assertRaisesRegex(ValueError, 'Admitted Watch history cannot be removed or recollected'):
+            self.make_request()
+        self.write('android/' + predecessor, before['android/' + predecessor])
+        self.write('android/' + contract.SCHEMA_DIRECTORY + '/13.json', b'unregistered future schema')
+        with self.assertRaisesRegex(ValueError, 'Unregistered or noncurrent Room schema output'):
+            contract.input_hashes(self.root)
+
     def test_new_current_retains_admitted_schema_six_without_inventing_four_or_five(self):
         admitted = ADMITTED_SIX
         legacy = self.write('android/' + HISTORY_SCHEMA_SIX, admitted)

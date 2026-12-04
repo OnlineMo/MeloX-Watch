@@ -24,11 +24,14 @@ internal object LibraryMetadataJson {
     private const val OUTCOME_BYTES = 8 * 1024 * 1024
     private val metadataFields = setOf("schema", "title", "artist", "artists", "album", "albumArtist", "durationMs",
         "discNumber", "trackNumber", "compilation", "mimeType", "parserVersion", "codecParameters")
+    private val extendedMetadataFields = metadataFields + setOf("year", "genre")
     private val outcomeFields = setOf("schema", "objectId", "metadata", "issue", "verifiedContentToken")
 
     fun metadata(value: String): LocalAudioMetadata = checked {
-        val record = parse(value, JsonBounds(METADATA_BYTES, depth = 3, nodes = 160, stringChars = 4096, members = 128))
-        require(record.fields.keys.all { it in metadataFields } && integer(record["schema"]) == 1)
+        val record = parse(value, JsonBounds(METADATA_BYTES, depth = 3, nodes = 164, stringChars = 4096, members = 128))
+        val schema = integer(record["schema"])
+        require(schema in 1..2 && record.fields.keys.all { it in if (schema == 1) metadataFields else extendedMetadataFields })
+        if (schema == 2) require("year" in record.fields && "genre" in record.fields)
         val artists = (record["artists"] as? JsonArray)?.values ?: malformed()
         require(artists.size <= 128)
         val parameters = when (val raw = record["codecParameters"]) {
@@ -47,6 +50,7 @@ internal object LibraryMetadataJson {
             discNumber = optionalInt(record["discNumber"]), trackNumber = optionalInt(record["trackNumber"]),
             compilation = (record["compilation"] as? JsonBoolean)?.value ?: malformed(),
             mimeType = optionalText(record["mimeType"]), parserVersion = integer(record["parserVersion"]), codecParameters = parameters,
+            year = optionalText(record["year"]), genre = optionalText(record["genre"]),
         )
     }
 

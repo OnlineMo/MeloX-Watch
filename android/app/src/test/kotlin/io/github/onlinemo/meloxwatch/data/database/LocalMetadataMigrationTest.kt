@@ -131,7 +131,7 @@ class LocalMetadataMigrationTest {
 
     private fun open(file: File, last: Migration = MeloXDatabase.MIGRATION_8_9): MeloXDatabase = Room.databaseBuilder(
         context, MeloXDatabase::class.java, file.absolutePath,
-    ).setDriver(BundledSQLiteDriver()).addMigrations(last, MeloXDatabase.MIGRATION_9_10, MeloXDatabase.MIGRATION_10_11).build()
+    ).setDriver(BundledSQLiteDriver()).addMigrations(last, MeloXDatabase.MIGRATION_9_10, MeloXDatabase.MIGRATION_10_11, MeloXDatabase.MIGRATION_11_12).build()
 
     private fun supportOpen(file: File, fail: Boolean = false,
         onMigrated: (SupportSQLiteDatabase) -> Unit = {}): SupportSQLiteOpenHelper =
@@ -148,7 +148,7 @@ class LocalMetadataMigrationTest {
 
     private suspend fun assertCurrent(current: MeloXDatabase, before: Before) = current.withTestWriterSql {
         schema.assertRowsPreserved(before.rows, this)
-        assertEquals(11L, scalarLong("PRAGMA user_version"))
+        assertEquals(12L, scalarLong("PRAGMA user_version"))
         assertEquals(0L, scalarLong("SELECT COUNT(*) FROM local_metadata_associations"))
         assertEquals("ok", scalarText("PRAGMA integrity_check"))
         query("PRAGMA foreign_key_check") { assertFalse(it.step()) }

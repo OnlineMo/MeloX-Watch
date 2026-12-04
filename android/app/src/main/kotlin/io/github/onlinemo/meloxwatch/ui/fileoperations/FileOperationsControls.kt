@@ -238,7 +238,7 @@ internal fun fileIssueText(issue: FileOperationIssue): Int = when (issue) {
     FileOperationIssue.STORAGE_UNAVAILABLE -> R.string.library_storage_unavailable
 }
 
-private fun kindText(kind: FileOperationKind): Int = when (kind) {
+internal fun kindText(kind: FileOperationKind): Int = when (kind) {
     FileOperationKind.REMOVE_FROM_INDEX -> R.string.file_remove_index
     FileOperationKind.REMOVE_SOURCE -> R.string.library_remove_source
     FileOperationKind.DELETE_ORIGINAL -> R.string.file_delete_original
@@ -257,13 +257,15 @@ internal fun confirmText(kind: FileOperationKind): Int = when (kind) {
     FileOperationKind.RENAME -> R.string.file_confirm_rename
     FileOperationKind.MOVE -> R.string.file_confirm_move
 }
-private fun tagFieldText(field: AudioTagField): Int = when (field) {
+internal fun tagFieldText(field: AudioTagField): Int = when (field) {
     AudioTagField.TITLE -> R.string.file_tag_title
     AudioTagField.ARTISTS -> R.string.file_tag_artists
     AudioTagField.ALBUM -> R.string.file_tag_album
     AudioTagField.ALBUM_ARTIST -> R.string.file_tag_album_artist
     AudioTagField.TRACK_NUMBER -> R.string.file_tag_track
     AudioTagField.DISC_NUMBER -> R.string.file_tag_disc
+    AudioTagField.YEAR -> R.string.watch_track_year
+    AudioTagField.GENRE -> R.string.watch_track_genre
 }
 internal fun phaseText(phase: FileOperationPhase): Int = when (phase) {
     FileOperationPhase.REQUESTED, FileOperationPhase.PREVIEW -> R.string.file_waiting_confirmation

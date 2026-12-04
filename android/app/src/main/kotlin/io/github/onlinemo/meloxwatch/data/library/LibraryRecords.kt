@@ -80,11 +80,13 @@ internal object LibraryCodec {
     }
 
     fun metadata(value: LocalAudioMetadata): String = JSONObject().apply {
-        put("schema", 1); put("title", value.title); put("artist", value.artist); put("artists", JSONArray(value.artists))
+        put("schema", if (value.year != null || value.genre != null) 2 else 1)
+        put("title", value.title); put("artist", value.artist); put("artists", JSONArray(value.artists))
         put("album", value.album); put("albumArtist", value.albumArtist); put("durationMs", value.durationMs)
         put("discNumber", value.discNumber); put("trackNumber", value.trackNumber); put("compilation", value.compilation)
         put("mimeType", value.mimeType); put("parserVersion", value.parserVersion)
         value.codecParameters?.let { put("codecParameters", codecParameters(it)) }
+        if (value.year != null || value.genre != null) { put("year", value.year ?: JSONObject.NULL); put("genre", value.genre ?: JSONObject.NULL) }
     }.toString()
 
     fun metadata(value: String): LocalAudioMetadata = LibraryMetadataJson.metadata(value)
@@ -187,7 +189,7 @@ internal fun LibraryScanEntity.withCoverage(value: ScanCoverage) = copy(enumerat
 
 internal fun LibraryTrackVersionEntity.metadata() = LocalAudioMetadata(title, artist, LibraryCodec.strings(artists), album, albumArtist,
     durationMs, discNumber, trackNumber, compilation, mimeType, parserVersion,
-    codecParameters?.let(LocalCodecParametersCodec::decode))
+    codecParameters?.let(LocalCodecParametersCodec::decode), year, genre)
 
 internal fun LibraryRowRecord.cueReference(): LocalCueReference? = track.cueReference?.let {
     CueReferenceCodec.decode(it).also { reference ->

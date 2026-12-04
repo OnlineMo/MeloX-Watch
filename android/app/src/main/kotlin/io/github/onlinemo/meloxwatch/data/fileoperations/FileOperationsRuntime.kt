@@ -11,6 +11,10 @@ import io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor
 import io.github.onlinemo.meloxwatch.data.library.RoomLocalLibraryRepository
 import io.github.onlinemo.meloxwatch.data.local.LocalProviderIo
 import io.github.onlinemo.meloxwatch.data.local.SourceReadException
+import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
+import io.github.onlinemo.meloxwatch.data.local.AndroidLocalSources
+import io.github.onlinemo.meloxwatch.data.local.AudioTagReader
+import io.github.onlinemo.meloxwatch.data.local.AudioTextTags
 import io.github.onlinemo.meloxwatch.data.queue.RoomQueueStore
 import io.github.onlinemo.meloxwatch.data.storage.FileStoragePhysical
 import io.github.onlinemo.meloxwatch.data.storage.StorageCategory
@@ -112,6 +116,49 @@ class FileOperationsRuntime(
     suspend fun operationPreview(operationId: String) = initialized().repository.operationPreview(operationId)
     internal suspend fun hasOperation(operationId: String) = initialized().repository.hasOperation(operationId)
     suspend fun tagDifferences(operationId: String, unitKey: String) = initialized().repository.tagDifferences(operationId, unitKey)
+    suspend fun readTagFields(selected: FileSelectedTrack, viewRevision: Long): FileTagReadResult {
+        if (viewRevision < 0L || viewRevision > library.overview().revision) throw FileOperationException(FileOperationIssue.SOURCE_CHANGED)
+        return initialized().repository.readTagFields(selected) { descriptor ->
+            val before = validateRead(descriptor)
+            val result = try {
+                val facts = readTagsFromDescriptor(before) { input, signal -> AudioTagFileCodec().inspect(input, signal) }
+                FileTagReadResult(selected, facts.values, writableFormat = true)
+            } catch (unsupported: FileOperationException) {
+                if (unsupported.issue != FileOperationIssue.UNSUPPORTED_FORMAT) throw unsupported
+                val tags = readTagsFromDescriptor(before, AudioTagReader::readText)
+                FileTagReadResult(selected, textTagFields(tags), writableFormat = false)
+            }
+            if (validateRead(descriptor) != before) throw FileOperationException(FileOperationIssue.SOURCE_CHANGED)
+            result
+        }
+    }
+
+    suspend fun commitTrackDisplayName(key: TrackKey, expectedRevision: Long, name: String?, stillCurrent: () -> Boolean): io.github.onlinemo.meloxwatch.data.library.TrackDisplayNameSnapshot {
+        val ready = initialized()
+        return ready.guard.originalMutation {
+            requireFileMutationReady()
+            if (!stillCurrent()) throw LibraryException(LibraryIssue.CONFLICT)
+            library.commitTrackDisplayName(key, expectedRevision, name, stillCurrent)
+        }
+    }
+
+    private suspend fun <T> readTagsFromDescriptor(descriptor: LocalReadDescriptor, read: (java.io.InputStream, CancellationSignal) -> T): T =
+        io.read { signal ->
+            context.contentResolver.openAssetFileDescriptor(AndroidLocalSources.contentUri(descriptor.location.uri), "r", signal)?.use { file ->
+                file.createInputStream().use { read(it, signal) }
+            } ?: throw SourceReadException(SourceReadIssue.SOURCE_UNAVAILABLE)
+        }
+
+    private fun textTagFields(tags: AudioTextTags): Map<AudioTagField, List<String>?> = java.util.Collections.unmodifiableMap(mapOf(
+        AudioTagField.TITLE to tags.title?.let(::listOf),
+        AudioTagField.ARTISTS to tags.artists.takeIf { it.isNotEmpty() }?.toList(),
+        AudioTagField.ALBUM to tags.album?.let(::listOf),
+        AudioTagField.ALBUM_ARTIST to tags.albumArtist?.let(::listOf),
+        AudioTagField.TRACK_NUMBER to tags.trackNumber?.let(::listOf),
+        AudioTagField.DISC_NUMBER to tags.discNumber?.let(::listOf),
+        AudioTagField.YEAR to tags.year?.let(::listOf),
+        AudioTagField.GENRE to tags.genre?.let(::listOf),
+    ).mapValues { (_, values) -> values?.let { java.util.Collections.unmodifiableList(it) } })
     suspend fun items(operationId: String, afterOrdinal: Long? = null, limit: Int = FileOperationLimits.PAGE_SIZE) = initialized().repository.items(operationId, afterOrdinal, limit)
     suspend fun pending(afterOperationId: String? = null, limit: Int = FileOperationLimits.PAGE_SIZE) = initialized().repository.pending(afterOperationId, limit)
     suspend fun ignoredTracks(afterTrackId: String? = null, limit: Int = FileOperationLimits.PAGE_SIZE) = initialized().library.ignoredTracks(afterTrackId, limit)

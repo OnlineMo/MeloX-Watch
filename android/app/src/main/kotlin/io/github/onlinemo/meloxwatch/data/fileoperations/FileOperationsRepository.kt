@@ -36,6 +36,25 @@ class FileOperationsRepository(
     private val mutableProgress = MutableStateFlow<FileOperationProgress?>(null)
     val progress = mutableProgress.asStateFlow()
 
+    /** Explicit inspection owns only its reads and never creates an executable journal request. */
+    internal suspend fun readTagFields(selected: FileSelectedTrack, read: suspend (io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor) -> FileTagReadResult): FileTagReadResult {
+        val reads = io.trackReads()
+        return withContext(reads) { guard.originalMutation {
+            try {
+                requireMutationReady()
+                val target = library.snapshot(selected, FileOperationKind.WRITE_TAGS)
+                library.check(target)
+                val descriptor = target.descriptor ?: fail(FileOperationIssue.SOURCE_UNAVAILABLE)
+                requireUnoccupiedSource(descriptor.source.spec.sourceId)
+                val result = read(descriptor)
+                library.check(target)
+                result
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { throw map(failure) }
+            finally { withContext(NonCancellable) { reads.awaitRetired() } }
+        } }
+    }
+
     suspend fun prepare(operationId: String, selection: FileSelectionToken, command: FileOperationCommand,
         producer: FileSelectionPageSource): FileOperationPreview = guard.originalMutation {
         var primaryFailure: Throwable? = null

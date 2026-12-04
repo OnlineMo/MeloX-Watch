@@ -27,4 +27,18 @@ class ReferenceGatedLyricsTrackStore(
             LyricsTrackCommitResult.Failed(null, LyricsTrackIssue.BUSY)
         }
     }
+
+    override suspend fun commitLibrary(expectedRevision: Long, next: LyricsTrackPreferences,
+        fence: LyricsLibraryWriteFence, stillCurrent: suspend () -> Boolean): LyricsTrackCommitResult {
+        var entered = false
+        return try {
+            copies.withReferenceWrite {
+                entered = true
+                delegate.commitLibrary(expectedRevision, next, fence, stillCurrent)
+            }
+        } catch (error: SourceReadException) {
+            if (entered || error.issue != SourceReadIssue.BUSY) throw error
+            LyricsTrackCommitResult.Failed(null, LyricsTrackIssue.BUSY)
+        }
+    }
 }

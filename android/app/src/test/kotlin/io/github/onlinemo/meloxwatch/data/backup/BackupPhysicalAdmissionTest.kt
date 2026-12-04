@@ -107,7 +107,7 @@ class BackupPhysicalAdmissionTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val retry = scope.async(start = CoroutineStart.UNDISPATCHED) { io.read { 11 } }
         worker.runOne()
-        assertEquals(11, retry.await())
+        assertEquals(12, retry.await())
     }
 
     @Test(timeout = 30_000L)

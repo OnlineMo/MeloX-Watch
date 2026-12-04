@@ -8,6 +8,7 @@ import io.github.onlinemo.meloxwatch.data.library.LibrarySql
 import io.github.onlinemo.meloxwatch.data.library.RoomLocalLibraryRepository
 import io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor
 import io.github.onlinemo.meloxwatch.data.library.LocalContentValidation
+import io.github.onlinemo.meloxwatch.data.library.LibraryTrack
 import io.github.onlinemo.meloxwatch.data.local.LocalInputLimits
 import io.github.onlinemo.meloxwatch.data.local.LocalSourceKind
 import io.github.onlinemo.meloxwatch.data.lyrics.load.LyricsSiblingScope
@@ -26,6 +27,8 @@ data class LocalLyricsContext(
     val cueReference: LocalCueReference? = null,
 )
 
+data class LibraryLyricsContext(val local: LocalLyricsContext, val trackVersionId: String)
+
 /** Indexed parent edges grant no access; the loader independently observes and opens each input. */
 class RoomLyricsContextResolver(
     private val database: MeloXDatabase,
@@ -33,18 +36,34 @@ class RoomLyricsContextResolver(
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
     private val cueReadValidator: (suspend (LocalReadDescriptor) -> LocalReadDescriptor)? = null,
 ) {
-    suspend fun resolve(entry: QueueEntry): LocalLyricsContext = withContext(dispatcher) {
-        if (entry.trackKey.providerId != TrackKey.LOCAL_PROVIDER) fail(LibraryIssue.INVALID_INPUT)
-        if (entry.trackKey.trackId.startsWith("cue-v1-") && entry.cueReference == null) fail(LibraryIssue.SOURCE_UNAVAILABLE)
-        val location = entry.location ?: fail(LibraryIssue.SOURCE_UNAVAILABLE)
-        val cue = entry.cueReference?.let { expected ->
-            library.resolveCueRead(entry.trackKey, expected).also { read ->
+    suspend fun resolve(entry: QueueEntry): LocalLyricsContext =
+        resolve(entry.trackKey, entry.location, entry.cueReference)
+
+    /** A Library selection proves its own row; it never borrows or creates a playback instance. */
+    suspend fun resolveLibrary(track: LibraryTrack): LibraryLyricsContext {
+        val local = resolve(track.trackKey, track.location, track.cueReference)
+        return database.withPreservedTransaction {
+            val row = database.libraryDao().currentTrack(track.trackKey.trackId) ?: fail(LibraryIssue.SOURCE_CHANGED)
+            if (!row.member || row.providerId != track.trackKey.providerId ||
+                track.aliasId != local.audio.aliasId || !database.libraryDao().hasTrackLocationRelation(
+                    track.trackKey.trackId, local.audio.location.locationId)) fail(LibraryIssue.SOURCE_CHANGED)
+            LibraryLyricsContext(local, row.versionId)
+        }
+    }
+
+    private suspend fun resolve(key: TrackKey, selectedLocation: io.github.onlinemo.meloxwatch.model.LocalLocationReference?,
+        selectedCue: LocalCueReference?): LocalLyricsContext = withContext(dispatcher) {
+        if (key.providerId != TrackKey.LOCAL_PROVIDER) fail(LibraryIssue.INVALID_INPUT)
+        if (key.trackId.startsWith("cue-v1-") && selectedCue == null) fail(LibraryIssue.SOURCE_UNAVAILABLE)
+        val location = selectedLocation ?: fail(LibraryIssue.SOURCE_UNAVAILABLE)
+        val cue = selectedCue?.let { expected ->
+            library.resolveCueRead(key, expected).also { read ->
                 validateCueRead(read.cue);
                 validateCueRead(read.audio)
-                if (library.resolveCueRead(entry.trackKey, expected) != read) fail(LibraryIssue.SOURCE_CHANGED)
+                if (library.resolveCueRead(key, expected) != read) fail(LibraryIssue.SOURCE_CHANGED)
             }
         }
-        val audio = cue?.audio ?: library.resolveLocalRead(entry.trackKey, location.locationId, location.contentRevision)
+        val audio = cue?.audio ?: library.resolveLocalRead(key, location.locationId, location.contentRevision)
         if (audio.location != location) fail(LibraryIssue.SOURCE_CHANGED)
         database.withPreservedTransaction {
             val dao = database.libraryDao()

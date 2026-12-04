@@ -378,7 +378,7 @@ class SafOriginalFileAdapter(context: Context, private val tags: AudioTagFileCod
         val expected = artifacts.tagValues ?: throw FileOperationException(FileOperationIssue.INTEGRITY_FAILED)
         val actual = files.read(document.treeUri, document.parentObjectId, document.proof.uri, cancellation) { tags.inspect(it, cancellation) }
         SafDocumentFileAccess.requireExact(document.proof, actual.proof)
-        if (actual.result.values != expected || actual.result.audioSha256 != artifacts.audioSha256) {
+        if (!matchesStoredTagFields(expected, actual.result.values) || actual.result.audioSha256 != artifacts.audioSha256) {
             throw FileOperationException(FileOperationIssue.INTEGRITY_FAILED)
         }
     }

@@ -13,6 +13,7 @@ internal object IndependentAudioTagReader {
     fun read(bytes: ByteArray): IndependentTagFile = when {
         bytes.take(4).toByteArray().contentEquals("fLaC".toByteArray(Charsets.US_ASCII)) -> flac(bytes)
         bytes.take(3).toByteArray().contentEquals("ID3".toByteArray(Charsets.US_ASCII)) -> id3(bytes)
+        bytes.take(4).toByteArray().contentEquals("RIFF".toByteArray(Charsets.US_ASCII)) -> wave(bytes)
         else -> IndependentTagFile(emptyMap(), bytes, emptyList(), null)
     }
 
@@ -46,7 +47,7 @@ internal object IndependentAudioTagReader {
                     val separator = entry.indexOf('=')
                     check(separator > 0)
                     val key = entry.substring(0, separator).uppercase(Locale.ROOT)
-                    if (key in setOf("TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "TRACKNUMBER", "DISCNUMBER")) {
+                    if (key in setOf("TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "TRACKNUMBER", "DISCNUMBER", "DATE", "GENRE")) {
                         fields.getOrPut(key, ::ArrayList).add(entry.substring(separator + 1))
                     } else retained += IndependentTagRecord("FLAC-COMMENT:$key", raw)
                 }
@@ -79,6 +80,8 @@ internal object IndependentAudioTagReader {
                 "TPE2" -> "ALBUMARTIST"
                 "TRCK" -> "TRACKNUMBER"
                 "TPOS" -> "DISCNUMBER"
+                "TDRC" -> "DATE"
+                "TCON" -> "GENRE"
                 else -> null
             }
             if (name == null) retained += IndependentTagRecord("ID3:$id", bytes.copyOfRange(position, next))
@@ -100,6 +103,79 @@ internal object IndependentAudioTagReader {
             value = value * 128 + octet
         }
         return value
+    }
+
+    private fun wave(bytes: ByteArray): IndependentTagFile {
+        check(bytes.size >= 12 && String(bytes, 8, 4, Charsets.US_ASCII) == "WAVE")
+        val input = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        check((input.getInt(4).toLong() and 0xffffffffL) == bytes.size - 8L)
+        val chunks = ArrayList<Pair<String, ByteArray>>()
+        var offset = 12
+        while (offset < bytes.size) {
+            check(offset + 8 <= bytes.size)
+            val name = String(bytes, offset, 4, Charsets.US_ASCII)
+            val count = input.getInt(offset + 4)
+            check(count >= 0 && count <= bytes.size - offset - 8)
+            val end = offset + 8 + count + (count and 1)
+            check(end <= bytes.size)
+            chunks += name to bytes.copyOfRange(offset, end)
+            offset = end
+        }
+        val charset = chunks.singleOrNull { it.first == "CSET" }?.second?.let { raw ->
+            when (ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getShort(8).toInt() and 0xffff) {
+                65001 -> Charsets.UTF_8
+                28591 -> Charsets.ISO_8859_1
+                1252 -> java.nio.charset.Charset.forName("windows-1252")
+                else -> error("Unknown fixture code page")
+            }
+        } ?: Charsets.ISO_8859_1
+        val fields = LinkedHashMap<String, MutableList<String>>()
+        val retained = ArrayList<IndependentTagRecord>()
+        var audio: ByteArray? = null
+        var embedded: IndependentTagFile? = null
+        for ((name, raw) in chunks) when {
+            name == "data" -> {
+                check(audio == null)
+                // Include the data header and odd-byte pad in the independent preservation proof.
+                audio = raw
+            }
+            name == "CSET" -> Unit
+            name in setOf("ID3 ", "id3 ") -> {
+                val count = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(4)
+                val tag = id3(raw.copyOfRange(8, 8 + count))
+                check(tag.audio.isEmpty())
+                embedded = tag
+            }
+            name == "LIST" && raw.size >= 12 && String(raw, 8, 4, Charsets.US_ASCII) == "INFO" -> {
+                val limit = 8 + ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(4)
+                var position = 12
+                while (position < limit) {
+                    check(position + 8 <= limit)
+                    val id = String(raw, position, 4, Charsets.US_ASCII)
+                    val length = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(position + 4)
+                    check(length >= 0)
+                    val end = position + 8 + length + (length and 1)
+                    check(end <= limit)
+                    val key = when (id) {
+                        "INAM" -> "TITLE"; "IART" -> "ARTIST"; "IPRD" -> "ALBUM"
+                        "ITRK" -> "TRACKNUMBER"; "ICRD" -> "DATE"; "IGNR" -> "GENRE"
+                        else -> null
+                    }
+                    if (key == null) retained += IndependentTagRecord("WAVE-INFO:$id", raw.copyOfRange(position, end))
+                    else {
+                        val value = String(raw, position + 8, length, charset).trimEnd('\u0000')
+                        if (value.isNotEmpty()) fields.getOrPut(key, ::ArrayList).add(value)
+                    }
+                    position = end
+                }
+            }
+            else -> retained += IndependentTagRecord("WAVE:$name", raw)
+        }
+        embedded?.let { tag ->
+            for ((field, values) in tag.fields) fields[field] = values.toMutableList()
+            retained += tag.retained
+        }
+        return IndependentTagFile(fields, checkNotNull(audio), retained, null)
     }
 
     fun requirePreserved(before: IndependentTagFile, after: IndependentTagFile) {

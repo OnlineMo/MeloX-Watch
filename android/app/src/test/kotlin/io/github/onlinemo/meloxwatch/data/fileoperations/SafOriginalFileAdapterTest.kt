@@ -7,6 +7,8 @@ import android.provider.DocumentsContract
 import io.github.onlinemo.meloxwatch.data.fileoperations.fixture.AudioWriteFixtures
 import io.github.onlinemo.meloxwatch.data.fileoperations.fixture.FixtureDocumentTree
 import io.github.onlinemo.meloxwatch.data.fileoperations.fixture.IndependentAudioTagReader
+import io.github.onlinemo.meloxwatch.data.fileoperations.fixture.WaveWriteFixtures
+import io.github.onlinemo.meloxwatch.data.local.AudioTagReader
 import io.github.onlinemo.meloxwatch.data.fileoperations.fixture.fixtureFileTarget
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -28,6 +30,7 @@ class SafOriginalFileAdapterTest : FileOperationPhysicalTestFixture() {
             val command = FileOperationCommand.writeTags(AudioTagPatch(mapOf(
                 AudioTagField.TITLE to listOf("After 中文"), AudioTagField.ARTISTS to listOf("A", "B"),
                 AudioTagField.TRACK_NUMBER to listOf("8/16"), AudioTagField.DISC_NUMBER to listOf("2"),
+                AudioTagField.YEAR to listOf("2026-12-05"), AudioTagField.GENRE to listOf("声乐"),
             )))
             val initial = item(target)
             var recorded = initial
@@ -44,6 +47,9 @@ class SafOriginalFileAdapterTest : FileOperationPhysicalTestFixture() {
             assertEquals(listOf("A", "B"), after.fields["ARTIST"])
             assertEquals(listOf("Keep album"), after.fields["ALBUM"])
             assertEquals(listOf("8/16"), after.fields["TRACKNUMBER"])
+            assertEquals(listOf("2"), after.fields["DISCNUMBER"])
+            assertEquals(listOf("2026-12-05"), after.fields["DATE"])
+            assertEquals(listOf("声乐"), after.fields["GENRE"])
             val finished = adapter.finishArtifacts(applied.copy(phase = FileItemPhase.INDEX_RECONCILED), CancellationSignal())
             assertEquals(FileItemPhase.INDEX_RECONCILED, finished.phase)
             assertEquals(null, tree.idNamed(backup.proof.displayName))
@@ -52,6 +58,69 @@ class SafOriginalFileAdapterTest : FileOperationPhysicalTestFixture() {
         assertEquals(2, tree.creates.get())
         assertEquals(4, tree.renames.get())
         assertEquals(2, tree.deletes.get())
+    }
+
+    @Test fun waveInfoAndEmbeddedId3WriteAllFieldsAndPreservePcmFormatOpaqueChunksAndOddPadding() {
+        for (eightBit in listOf(false, true)) {
+            val bytes = WaveWriteFixtures.pcm(eightBit)
+            val id = tree.putAudio("source-$eightBit.wav", bytes, "audio/wav")
+            val target = provedTarget(id, FileOperationKind.WRITE_TAGS)
+            val patch = AudioTagPatch(mapOf(AudioTagField.TITLE to listOf("After 中文"),
+                AudioTagField.ARTISTS to listOf("A", "B"), AudioTagField.ALBUM_ARTIST to listOf("合集艺人"),
+                AudioTagField.TRACK_NUMBER to listOf("8/16"), AudioTagField.DISC_NUMBER to listOf("2/3"),
+                AudioTagField.YEAR to listOf("2026-12-05"), AudioTagField.GENRE to listOf("声乐")))
+            val applied = adapter.apply(item(target), FileOperationCommand.writeTags(patch), false, CancellationSignal()) {}
+            val published = checkNotNull(applied.artifacts.published)
+            val written = tree.bytes(published.proof.objectId)
+            val before = IndependentAudioTagReader.read(bytes)
+            val after = IndependentAudioTagReader.read(written)
+            IndependentAudioTagReader.requirePreserved(before, after)
+            assertEquals(listOf("After 中文"), after.fields["TITLE"])
+            assertEquals(listOf("A", "B"), after.fields["ARTIST"])
+            assertEquals(listOf("Keep album"), after.fields["ALBUM"])
+            assertEquals(listOf("合集艺人"), after.fields["ALBUMARTIST"])
+            assertEquals(listOf("8/16"), after.fields["TRACKNUMBER"])
+            assertEquals(listOf("2/3"), after.fields["DISCNUMBER"])
+            assertEquals(listOf("2026-12-05"), after.fields["DATE"])
+            assertEquals(listOf("声乐"), after.fields["GENRE"])
+            val actual = AudioTagReader.readText(written.inputStream(), CancellationSignal())
+            assertEquals("After 中文", actual.title)
+            assertEquals(listOf("A", "B"), actual.artists)
+            assertEquals("2/3", actual.discNumber)
+            assertEquals("2026-12-05", actual.year)
+            assertEquals("声乐", actual.genre)
+            assertArrayEquals(bytes, tree.bytes(checkNotNull(applied.artifacts.originalBackup).proof.objectId))
+            assertEquals(AudioTagField.entries.toSet(), checkNotNull(applied.artifacts.tagValues).keys)
+            adapter.finishArtifacts(applied.copy(phase = FileItemPhase.INDEX_RECONCILED), CancellationSignal())
+        }
+    }
+
+    @Test fun malformedAndReadonlyWaveNeverCreateReplacementAndInterruptedWriteKeepsOriginal() {
+        val bytes = WaveWriteFixtures.pcm()
+        val bad = bytes.copyOf().apply { this[4] = (this[4].toInt() xor 1).toByte() }
+        val badId = tree.putAudio("broken.wav", bad, "audio/wav")
+        expectIssue(FileOperationIssue.INVALID_FORMAT) {
+            adapter.inspect(fixtureFileTarget(context, authority, tree, badId), FileOperationKind.WRITE_TAGS, CancellationSignal())
+        }
+        val id = tree.putAudio("readonly.wav", bytes, "audio/wav")
+        val target = provedTarget(id, FileOperationKind.WRITE_TAGS)
+        tree.writable = false
+        expectIssue(FileOperationIssue.PERMISSION_DENIED) {
+            adapter.inspect(target, FileOperationKind.WRITE_TAGS, CancellationSignal())
+        }
+        tree.writable = true
+        assertEquals(0, tree.creates.get())
+        val cancelled = CancellationSignal()
+        try {
+            adapter.apply(item(target), FileOperationCommand.writeTags(AudioTagPatch(mapOf(AudioTagField.YEAR to listOf("2026")))),
+                false, cancelled) { changed -> if (changed.phase == FileItemPhase.STAGING) cancelled.cancel() }
+            throw AssertionError("Expected interrupted WAV candidate")
+        } catch (_: OperationCanceledException) {
+            assertArrayEquals(bytes, tree.bytes(id))
+            assertArrayEquals(bad, tree.bytes(badId))
+            assertEquals(0, tree.renames.get())
+            assertEquals(0, tree.deletes.get())
+        }
     }
 
     @Test fun untaggedMpegGetsId3WithoutChangingItsAudio() {

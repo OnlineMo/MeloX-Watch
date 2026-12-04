@@ -51,6 +51,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -101,6 +102,21 @@ data class FileEditor(
     val name: String = "",
     val destination: LibrarySource? = null,
 )
+
+data class FileTrackOperation(
+    val ownerId: String,
+    val track: FileSelectedTrack,
+    val title: String,
+    val viewRevision: Long,
+    val kind: FileOperationKind,
+    val readEpoch: Any?,
+    val operationId: String? = null,
+    val wholeFileAccepted: Boolean = false,
+    val playbackClosedAccepted: Boolean = false,
+    val closeRequired: Boolean = false,
+)
+data class FileTrackRefresh(val operationId: String, val trackKey: TrackKey, val returnToBrowse: Boolean)
+data class FileTagReadMessage(val id: String, val fieldCount: Int)
 data class FileOperationsUiState(
     val runtime: FileOperationsState = FileOperationsState.Loading,
     val draft: FileSelectionDraft? = null,
@@ -125,9 +141,21 @@ data class FileOperationsUiState(
     val batchRefreshOperationId: String? = null,
     val batchMessage: LibraryBatchMessage? = null,
     val selectionCleanup: Boolean = false,
+    val single: FileTrackOperation? = null,
+    val singleRefresh: FileTrackRefresh? = null,
+    val tagWritable: Boolean? = null,
+    val tagDiscExpanded: Boolean = false,
+    val tagReadMessage: FileTagReadMessage? = null,
 ) {
     val busy: Boolean get() = working || selectionCleanup
-    val canBeginBatch: Boolean get() = !busy && batch == null && draft == null && preview == null && editor == null && recovery == null
+    val canBeginBatch: Boolean get() = !busy && batch == null && single == null && draft == null && preview == null && editor == null && recovery == null
+    val singleStage: String get() = when {
+        recovery != null -> "recovery"
+        preview != null -> "preview:${preview.binding}"
+        progress != null -> "result"
+        editor != null -> "editor"
+        else -> "reading"
+    }
 }
 
 /** ViewModel 仅持显式草稿与命令；重建读取私有日志，不重放操作。 */
@@ -163,7 +191,8 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
             }
         } else {
             if (!preserveSystemConfirmation) cancel()
-            mutableState.update { it.copy(editor = null, recovery = null,
+            mutableState.update { it.copy(editor = if (preserveSystemConfirmation) it.editor else null,
+                recovery = if (preserveSystemConfirmation) it.recovery else null,
                 visibleSelected = if (preserveSystemConfirmation) it.visibleSelected else emptySet()) }
             if (!preserveSystemConfirmation) retireSelections()
         }
@@ -352,7 +381,7 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
                     app.fileOperations.selectionProducer(intent.draft))
                 publishPreview(preview)
             } catch (failure: Throwable) {
-                projectBatchFailure(intent.operationId, failure, closePrepared = true)
+                projectOperationFailure(intent.operationId, failure, closePrepared = true)
                 throw failure
             }
         }
@@ -397,6 +426,30 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
     fun acknowledgeBatchRefresh(operationId: String) {
         mutableState.update { if (it.batchRefreshOperationId == operationId) it.copy(batchRefreshOperationId = null) else it }
     }
+    fun acknowledgeSingleRefresh(operationId: String) {
+        mutableState.update { if (it.singleRefresh?.operationId == operationId) it.copy(singleRefresh = null) else it }
+    }
+    fun acknowledgeTagReadMessage(id: String) {
+        mutableState.update { if (it.tagReadMessage?.id == id) it.copy(tagReadMessage = null) else it }
+    }
+
+    /** Navigation waits for its accepted command and reads before retiring this exact single-track pane. */
+    fun closeTrackOperation() {
+        if (mutableState.value.single == null) return
+        cancel()
+        retireSelections()
+    }
+
+    fun acceptTrackWholeFile(value: Boolean) = updateTrackAcceptance(whole = value)
+    fun acceptTrackPlaybackClose(value: Boolean) = updateTrackAcceptance(playback = value)
+    private fun updateTrackAcceptance(whole: Boolean? = null, playback: Boolean? = null) {
+        val state = mutableState.value
+        val single = state.single ?: return
+        val preview = state.preview ?: return
+        if (!visible || state.busy || single.operationId != preview.operationId) return
+        mutableState.update { it.copy(single = single.copy(wholeFileAccepted = whole ?: single.wholeFileAccepted,
+            playbackClosedAccepted = playback ?: single.playbackClosedAccepted)) }
+    }
 
     /** Back/STOP retires the physical read before releasing either the draft or the target catalog. */
     fun closeBatchSelection() {
@@ -410,7 +463,8 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
         val stoppingCommand = command
         val regularId = mutableState.value.draft?.draftId
         val batchId = mutableState.value.batch?.draft?.draftId
-        if (regularId == null && batchId == null && stoppingCommand?.isCompleted != false) return
+        val singleId = mutableState.value.single?.ownerId
+        if (regularId == null && batchId == null && singleId == null && stoppingCommand?.isCompleted != false) return
         retirementRequired = true
         mutableState.update { it.copy(selectionCleanup = true) }
         val cleanup = viewModelScope.launch(NonCancellable, start = CoroutineStart.LAZY) {
@@ -423,15 +477,48 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
                     }
                 }
                 batchId?.let { closeBatch(it) }
+                singleId?.let { closeSingle(it) }
                 retirementRequired = false
             } catch (failure: Exception) {
-                mutableState.update { state -> state.copy(batch = state.batch?.copy(closeRequired = true)) }
+                mutableState.update { state -> state.copy(batch = state.batch?.copy(closeRequired = true),
+                    single = state.single?.copy(closeRequired = true)) }
                 publish(failure)
             }
             finally { mutableState.update { it.copy(selectionCleanup = false, visibleSelected = emptySet()) } }
         }
         selectionCleanup = cleanup
         cleanup.start()
+    }
+
+    private suspend fun closeSingle(ownerId: String) = withContext(NonCancellable) {
+        val single = mutableState.value.single?.takeIf { it.ownerId == ownerId } ?: return@withContext
+        currentCoroutineContext()[LocalProviderIo.ReadRetirement]?.awaitRetired()
+        val id = single.operationId
+        var progress = id?.takeIf { app.fileOperations.hasOperation(it) }?.let { app.fileOperations.readProgress(it) }
+        val preview = mutableState.value.preview?.takeIf { it.operationId == id }
+            ?: id?.takeIf { progress?.phase == FileOperationPhase.PREVIEW }?.let { app.fileOperations.operationPreview(it) }
+        if (preview != null && (progress?.phase == FileOperationPhase.PREVIEW || mutableState.value.retrying)) {
+            val rejected = FileOperationConfirmation(preview.operationId, preview.binding, preview.kind, false, false, false)
+            progress = if (mutableState.value.retrying) app.fileOperations.retry(rejected) else app.fileOperations.confirm(rejected)
+        }
+        val changed = progress?.let { it.completed > 0L || it.needsRecovery > 0L || it.copiedWithSourceRetained > 0L } == true
+        mutableState.update { state -> if (state.single?.ownerId != ownerId) state else state.copy(
+            single = null, editor = null, preview = null, progress = null, items = emptyList(), recovery = null,
+            destinations = null, tagDifferences = emptyList(), tagWritable = null, tagDiscExpanded = false,
+            tagReadMessage = null, retrying = false, issue = null,
+            singleRefresh = if (changed && id != null) FileTrackRefresh(id, single.track.trackKey,
+                single.kind in setOf(FileOperationKind.REMOVE_FROM_INDEX, FileOperationKind.DELETE_ORIGINAL, FileOperationKind.DELETE_APP_COPY))
+                else state.singleRefresh) }
+    }
+
+    private suspend fun finishSingle(progress: FileOperationProgress) {
+        val single = mutableState.value.single ?: return
+        if (single.operationId != progress.operationId || progress.phase != FileOperationPhase.COMPLETED) return
+        try { closeSingle(single.ownerId) }
+        catch (failure: Exception) {
+            mutableState.update { state -> state.copy(single = state.single?.copy(closeRequired = true)) }
+            throw failure
+        }
     }
 
     private suspend fun closeBatch(draftId: String) = withContext(NonCancellable) {
@@ -503,43 +590,91 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun beginTags(track: LibraryTrack, revision: Long) {
-        if (command?.isCompleted == false) return
-        val before = mapOf(AudioTagField.TITLE to track.metadata.title.orEmpty(), AudioTagField.ARTISTS to
-            track.metadata.artists.ifEmpty { listOfNotNull(track.metadata.artist) }.joinToString("\n"),
-            AudioTagField.ALBUM to track.metadata.album.orEmpty(), AudioTagField.ALBUM_ARTIST to track.metadata.albumArtist.orEmpty(),
-            AudioTagField.TRACK_NUMBER to track.metadata.trackNumber?.toString().orEmpty(), AudioTagField.DISC_NUMBER to track.metadata.discNumber?.toString().orEmpty())
-        mutableState.update { it.copy(editor = FileEditor(FileEditorKind.TAGS, selected(track), revision, before, before), preview = null) }
+        val single = beginSingle(track, revision, FileOperationKind.WRITE_TAGS) ?: return
+        run { readSingleTags(single, replaceDraft = true) }
     }
     fun beginRename(track: LibraryTrack, revision: Long) {
-        if (command?.isCompleted != false) mutableState.update { it.copy(editor = FileEditor(FileEditorKind.RENAME, selected(track), revision,
-            oldName = track.filename, name = track.filename), preview = null) }
+        val single = beginSingle(track, revision, FileOperationKind.RENAME) ?: return
+        mutableState.update { it.copy(editor = FileEditor(FileEditorKind.RENAME, single.track, revision,
+            oldName = track.filename, name = track.filename)) }
     }
-    fun beginMove(track: LibraryTrack? = null, revision: Long = 0L) = run {
-        if (track == null && (mutableState.value.draft?.selectedCount ?: 0L) == 0L) throw FileOperationException(FileOperationIssue.EMPTY_SELECTION)
-        val destinations = app.library.sourcesPage()
-        mutableState.update { it.copy(editor = FileEditor(FileEditorKind.MOVE, track?.let(::selected), revision), destinations = destinations, preview = null) }
+    fun beginMove(track: LibraryTrack? = null, revision: Long = 0L) {
+        val single = if (track != null) beginSingle(track, revision, FileOperationKind.MOVE) ?: return else null
+        run {
+            if (track == null && (mutableState.value.draft?.selectedCount ?: 0L) == 0L) throw FileOperationException(FileOperationIssue.EMPTY_SELECTION)
+            val destinations = app.library.sourcesPage()
+            mutableState.update { it.copy(editor = FileEditor(FileEditorKind.MOVE, single?.track, revision), destinations = destinations, preview = null) }
+        }
+    }
+
+    private fun beginSingle(track: LibraryTrack, revision: Long, kind: FileOperationKind): FileTrackOperation? {
+        if (!visible || retirementRequired || !mutableState.value.canBeginBatch) return null
+        val single = FileTrackOperation(UUID.randomUUID().toString(), selected(track), track.title, revision, kind,
+            app.backupMutationBarrier.captureReadyEpoch())
+        mutableState.update { it.copy(single = single, editor = null, preview = null, progress = null, kind = kind,
+            items = emptyList(), issue = null, recovery = null, tagDifferences = emptyList(), tagWritable = null,
+            tagReadMessage = null, tagDiscExpanded = false, retrying = false) }
+        return single
+    }
+
+    fun readTags() {
+        val single = mutableState.value.single ?: return
+        if (single.kind != FileOperationKind.WRITE_TAGS || single.operationId != null) return
+        run { readSingleTags(single, replaceDraft = mutableState.value.editor == null) }
+    }
+
+    private suspend fun readSingleTags(single: FileTrackOperation, replaceDraft: Boolean) {
+        val epoch = visibilityEpoch
+        val result = app.fileOperations.readTagFields(single.track, single.viewRevision)
+        if (!app.backupMutationBarrier.matchesReadyEpoch(single.readEpoch)) throw FileOperationException(FileOperationIssue.SOURCE_CHANGED)
+        if (!visible || visibilityEpoch != epoch || mutableState.value.single?.ownerId != single.ownerId || result.selected != single.track) return
+        val values = result.values.mapValues { (field, value) -> value?.joinToString(if (field in setOf(AudioTagField.ARTISTS, AudioTagField.YEAR, AudioTagField.GENRE)) "\n" else "").orEmpty() }
+        mutableState.update { state -> state.copy(tagWritable = result.writableFormat,
+            editor = if (replaceDraft) FileEditor(FileEditorKind.TAGS, single.track, single.viewRevision, values, values) else state.editor,
+            tagReadMessage = if (replaceDraft) null else FileTagReadMessage(UUID.randomUUID().toString(), result.fieldCount)) }
     }
     fun moreDestinations() = run {
         val after = mutableState.value.destinations?.nextSourceId ?: return@run
         val page = app.library.sourcesPage(after)
         mutableState.update { it.copy(destinations = page) }
     }
-    fun destination(source: LibrarySource) { mutableState.update { it.copy(editor = it.editor?.copy(destination = source)) } }
-    fun editName(value: String) { if (value.length <= 255) mutableState.update { it.copy(editor = it.editor?.copy(name = value)) } }
+    fun firstDestinations() = run {
+        val page = app.library.sourcesPage()
+        mutableState.update { it.copy(destinations = page) }
+    }
+    fun destination(source: LibrarySource) {
+        if (!visible || mutableState.value.busy || mutableState.value.single?.operationId != null || mutableState.value.editor?.kind != FileEditorKind.MOVE ||
+            mutableState.value.destinations?.sources?.none { it == source } != false) return
+        mutableState.update { it.copy(editor = it.editor?.copy(destination = source)) }
+    }
+    fun editName(value: String) {
+        if (!visible || mutableState.value.busy || mutableState.value.single?.operationId != null || mutableState.value.editor?.kind != FileEditorKind.RENAME) return
+        if (value.length <= 255) mutableState.update { it.copy(editor = it.editor?.copy(name = value)) }
+    }
     fun editTag(field: AudioTagField, value: String) {
-        val limit = if (field == AudioTagField.ARTISTS) 128 * 4096 else 4096
+        if (!visible || mutableState.value.busy || mutableState.value.single?.operationId != null ||
+            mutableState.value.single?.closeRequired == true || mutableState.value.editor?.kind != FileEditorKind.TAGS) return
+        val limit = if (field in setOf(AudioTagField.ARTISTS, AudioTagField.YEAR, AudioTagField.GENRE)) 128 * 4096 else 4096
         if (value.length <= limit) mutableState.update { it.copy(editor = it.editor?.let { draft -> draft.copy(tags = draft.tags + (field to value)) }) }
     }
-    fun cancelEditor() { mutableState.update { it.copy(editor = null) } }
+    fun toggleDiscField() {
+        if (!visible || mutableState.value.busy || mutableState.value.single?.operationId != null || mutableState.value.editor?.kind != FileEditorKind.TAGS) return
+        mutableState.update { it.copy(tagDiscExpanded = !it.tagDiscExpanded) }
+    }
+    fun cancelEditor() {
+        if (mutableState.value.single != null) closeTrackOperation() else mutableState.update { it.copy(editor = null) }
+    }
     fun prepareEditor() {
+        if (mutableState.value.single?.closeRequired == true || mutableState.value.single?.operationId != null) return
         val editor = mutableState.value.editor ?: return
+        if (editor.kind == FileEditorKind.TAGS && mutableState.value.single != null && mutableState.value.tagWritable != true) return
         run {
             val command = when (editor.kind) {
                 FileEditorKind.TAGS -> {
                     val changed = editor.tags.filter { (field, value) -> value != editor.beforeTags[field] }
                     if (changed.isEmpty()) throw FileOperationException(FileOperationIssue.INVALID_INPUT)
                     FileOperationCommand.writeTags(AudioTagPatch(changed.mapValues { (field, value) ->
-                        if (value.isBlank()) null else if (field == AudioTagField.ARTISTS) value.lines().map(String::trim).filter(String::isNotEmpty)
+                        if (value.isBlank()) null else if (field in setOf(AudioTagField.ARTISTS, AudioTagField.YEAR, AudioTagField.GENRE)) value.lines().map(String::trim).filter(String::isNotEmpty)
                         else listOf(value)
                     }))
                 }
@@ -552,23 +687,35 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
                 }
             }
             prepare(command, editor.track, editor.viewRevision)
-            mutableState.update { it.copy(editor = null) }
+            mutableState.update { if (it.single == null) it.copy(editor = null) else it }
         }
     }
 
     fun prepareSelection(kind: FileOperationKind) = run { prepare(command(kind), null, 0L) }
-    fun prepareTrack(track: LibraryTrack, revision: Long, kind: FileOperationKind) = run { prepare(command(kind), selected(track), revision) }
+    fun prepareTrack(track: LibraryTrack, revision: Long, kind: FileOperationKind) {
+        val single = beginSingle(track, revision, kind) ?: return
+        run { prepare(command(kind), single.track, revision) }
+    }
 
     private suspend fun prepare(command: FileOperationCommand, single: FileSelectedTrack?, revision: Long) {
-        val operationId = UUID.randomUUID().toString()
+        val singlePane = mutableState.value.single?.takeIf { it.track == single && it.viewRevision == revision && it.kind == command.kind }
+        val operationId = singlePane?.operationId ?: UUID.randomUUID().toString()
+        if (singlePane != null) mutableState.update { it.copy(single = singlePane.copy(operationId = operationId)) }
         val draft = if (single == null) mutableState.value.draft ?: throw FileOperationException(FileOperationIssue.EMPTY_SELECTION) else null
         val selection = draft?.selection ?: FileSelectionToken("single:$operationId", revision, 1L)
         val producer = draft?.let { app.fileOperations.selectionProducer(it) } ?: FileSelectionPageSource { offset, limit ->
+            if (singlePane != null && (!app.backupMutationBarrier.matchesReadyEpoch(singlePane.readEpoch) ||
+                    mutableState.value.single?.ownerId != singlePane.ownerId)) throw FileOperationException(FileOperationIssue.SOURCE_CHANGED)
             if (offset != 0L || limit < 1) throw FileOperationException(FileOperationIssue.INVALID_INPUT)
             FileSelectionPage(selection, 0L, listOf(checkNotNull(single)), true)
         }
-        val preview = app.fileOperations.prepare(operationId, selection, command, producer)
-        publishPreview(preview)
+        try {
+            val preview = app.fileOperations.prepare(operationId, selection, command, producer)
+            publishPreview(preview)
+        } catch (failure: Throwable) {
+            projectOperationFailure(operationId, failure, closePrepared = true)
+            throw failure
+        }
         if (draft != null) { app.fileOperations.closeSelectionDraft(draft)
             mutableState.update { it.copy(draft = null, visibleSelected = emptySet()) } }
     }
@@ -579,10 +726,13 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
         val differences = if (preview.kind == FileOperationKind.WRITE_TAGS && items.size == 1)
             app.fileOperations.tagDifferences(operationId, items.single().target.unitKey) else emptyList()
         val progress = app.fileOperations.readProgress(operationId)
+        currentCoroutineContext().ensureActive()
         mutableState.update { state -> state.copy(preview = preview, kind = preview.kind, retrying = retrying,
             progress = progress, items = items, tagDifferences = differences,
             batch = state.batch?.let { batch -> if (batch.fileIntent?.operationId == operationId)
-                batch.copy(wholeFileAccepted = false, playbackClosedAccepted = false) else batch }) }
+                batch.copy(wholeFileAccepted = false, playbackClosedAccepted = false) else batch },
+            single = state.single?.let { single -> if (single.operationId == operationId)
+                single.copy(wholeFileAccepted = false, playbackClosedAccepted = false) else single }) }
     }
     fun confirm(wholeFileAccepted: Boolean, playbackClosedAccepted: Boolean) = run {
         val preview = mutableState.value.preview ?: return@run
@@ -592,15 +742,16 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
             mutableState.update { it.copy(preview = null, progress = progress, tagDifferences = emptyList()) }
             loadItems(progress.operationId)
             finishBatchFiles(progress)
+            finishSingle(progress)
         } catch (failure: Throwable) {
-            projectBatchFailure(preview.operationId, failure)
+            projectOperationFailure(preview.operationId, failure)
             throw failure
         }
     }
 
     /** 系统取消也可能已有真实部分结果；先等本读取退休，再从日志投影同一操作。 */
-    private suspend fun projectBatchFailure(operationId: String, failure: Throwable, closePrepared: Boolean = false) {
-        if (mutableState.value.batch?.fileIntent?.operationId != operationId) return
+    private suspend fun projectOperationFailure(operationId: String, failure: Throwable, closePrepared: Boolean = false) {
+        if (mutableState.value.batch?.fileIntent?.operationId != operationId && mutableState.value.single?.operationId != operationId) return
         val reads = currentCoroutineContext()[LocalProviderIo.ReadRetirement]
         try {
             withContext(NonCancellable) {
@@ -610,13 +761,16 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
                 val items = app.fileOperations.items(operationId, limit = RESULT_PAGE_SIZE)
                 mutableState.update { state ->
                     val batch = state.batch
-                    if (batch == null || batch.fileIntent?.operationId != operationId) state else
+                    val single = state.single
+                    if (batch?.fileIntent?.operationId != operationId && single?.operationId != operationId) state else
                         state.copy(preview = null, progress = progress, items = items, tagDifferences = emptyList(),
-                            batch = batch.copy(closeRequired = batch.closeRequired || closePrepared))
+                            batch = if (batch?.fileIntent?.operationId == operationId) batch.copy(closeRequired = batch.closeRequired || closePrepared) else batch,
+                            single = if (single?.operationId == operationId) single.copy(closeRequired = single.closeRequired || closePrepared) else single)
                 }
             }
         } catch (reporting: Throwable) {
-            mutableState.update { state -> state.copy(preview = null, batch = state.batch?.copy(closeRequired = true)) }
+            mutableState.update { state -> state.copy(preview = null, batch = state.batch?.copy(closeRequired = true),
+                single = state.single?.copy(closeRequired = true)) }
             if (reporting !== failure) failure.addSuppressed(reporting)
         }
     }
@@ -625,6 +779,7 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
         val confirmation = FileOperationConfirmation(preview.operationId, preview.binding, preview.kind, false, false, false)
         val progress = if (mutableState.value.retrying) app.fileOperations.retry(confirmation) else app.fileOperations.confirm(confirmation)
         mutableState.update { it.copy(preview = null, progress = progress, tagDifferences = emptyList()) }
+        mutableState.value.single?.takeIf { it.operationId == progress.operationId }?.let { closeSingle(it.ownerId) }
         if (progress.phase == FileOperationPhase.CANCELLED && progress.completed == 0L && progress.needsRecovery == 0L) {
             mutableState.update { state -> state.copy(batch = state.batch?.let { batch ->
                 if (batch.fileIntent?.operationId == progress.operationId) batch.copy(fileIntent = null,
@@ -636,13 +791,14 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
     fun sourceDeletionPreview() = run {
         val id = mutableState.value.progress?.operationId ?: return@run
         val preview = app.fileOperations.sourceDeletionPreview(id)
-        mutableState.update { it.copy(preview = preview, retrying = false) }
+        publishPreview(preview)
     }
     fun keepCompletedCopies() = run {
         val id = mutableState.value.progress?.operationId ?: return@run
         val preview = app.fileOperations.sourceDeletionPreview(id)
         val progress = app.fileOperations.confirm(FileOperationConfirmation(id, preview.binding, preview.kind, false, false, false))
         mutableState.update { it.copy(progress = progress, preview = null) }
+        finishSingle(progress)
     }
     fun pending(afterOperationId: String? = null) = run {
         val page = app.fileOperations.pending(afterOperationId, RESULT_PAGE_SIZE)
@@ -675,8 +831,9 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
             mutableState.update { it.copy(progress = progress) }
             loadItems(id)
             finishBatchFiles(progress)
+            finishSingle(progress)
         } catch (failure: Throwable) {
-            projectBatchFailure(id, failure)
+            projectOperationFailure(id, failure)
             throw failure
         }
     }
@@ -705,6 +862,7 @@ class FileOperationsViewModel(application: Application) : AndroidViewModel(appli
         }
         mutableState.update { it.copy(recovery = null, progress = progress) }
         loadItems(draft.operationId)
+        finishSingle(progress)
     }
     fun cancel() { app.fileOperations.systemDeletion.retire()
         if (command?.isCompleted == false) { mutableState.update { it.copy(stopping = true) }
