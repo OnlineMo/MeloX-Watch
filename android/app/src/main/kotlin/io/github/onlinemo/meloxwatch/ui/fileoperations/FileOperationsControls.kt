@@ -79,16 +79,19 @@ fun FileOperationsControls(viewId: String?, model: FileOperationsViewModel = rem
             val wholeRequired = preview.mayPauseAndClosePlayback && (preview.affectedAliases > 1L || preview.affectedCueSegments > 0L ||
                 preview.affectedTracks > preview.selectedCount)
             WatchText(stringResource(kindText(preview.kind)), primary = true)
-            WatchText(stringResource(R.string.file_preview_count, preview.selectedCount, preview.physicalCount))
-            WatchText(stringResource(R.string.file_preview_impact, preview.affectedTracks, preview.affectedAliases, preview.affectedCueSegments))
-            WatchText(stringResource(when (preview.kind) {
-                FileOperationKind.REMOVE_FROM_INDEX -> R.string.file_index_scope
-                FileOperationKind.REMOVE_SOURCE -> R.string.file_source_scope
-                FileOperationKind.DELETE_ORIGINAL, FileOperationKind.DELETE_COMPLETED_MOVE_SOURCE -> R.string.file_delete_scope
-                FileOperationKind.DELETE_APP_COPY -> R.string.file_copy_delete_scope
-                FileOperationKind.WRITE_TAGS -> R.string.file_tag_scope
-                FileOperationKind.RENAME, FileOperationKind.MOVE -> R.string.file_move_scope
-            }))
+            WatchText(previewCountText(state))
+            RelatedLyricsConfirmation(state, model)
+            if (!relatedLyricsOnlyRetry(state)) {
+                WatchText(stringResource(R.string.file_preview_impact, preview.affectedTracks, preview.affectedAliases, preview.affectedCueSegments))
+                WatchText(stringResource(when (preview.kind) {
+                    FileOperationKind.REMOVE_FROM_INDEX -> R.string.file_index_scope
+                    FileOperationKind.REMOVE_SOURCE -> R.string.file_source_scope
+                    FileOperationKind.DELETE_ORIGINAL, FileOperationKind.DELETE_COMPLETED_MOVE_SOURCE -> R.string.file_delete_scope
+                    FileOperationKind.DELETE_APP_COPY -> R.string.file_copy_delete_scope
+                    FileOperationKind.WRITE_TAGS -> R.string.file_tag_scope
+                    FileOperationKind.RENAME, FileOperationKind.MOVE -> R.string.file_move_scope
+                }))
+            }
             for (difference in state.tagDifferences) {
                 WatchText(stringResource(R.string.file_tag_difference, stringResource(tagFieldText(difference.field)),
                     difference.before?.joinToString(" / ") ?: stringResource(R.string.file_tag_empty),
@@ -98,7 +101,7 @@ fun FileOperationsControls(viewId: String?, model: FileOperationsViewModel = rem
                 WatchSwitchRow(stringResource(R.string.file_accept_playback_close), playbackAccepted, idle, { playbackAccepted = it })
                 if (wholeRequired) WatchSwitchRow(stringResource(R.string.file_accept_whole_file), wholeAccepted, idle, { wholeAccepted = it })
             }
-            WatchActionRow(stringResource(confirmText(preview.kind)), idle &&
+            WatchActionRow(stringResource(deletionConfirmationText(state, preview.kind)), idle &&
                 (!preview.mayPauseAndClosePlayback || playbackAccepted && (!wholeRequired || wholeAccepted)),
                 onClick = { model.confirm(wholeAccepted, playbackAccepted) })
             WatchActionRow(stringResource(R.string.probe_cancel), idle, onClick = model::cancelPreview)
@@ -131,6 +134,7 @@ fun FileOperationsControls(viewId: String?, model: FileOperationsViewModel = rem
             WatchText(stringResource(itemPhaseText(item.phase)))
             item.artifacts.published?.proof?.displayName?.let { actual -> WatchText(stringResource(R.string.file_actual_name, actual)) }
             item.issue?.let { WatchText(stringResource(fileIssueText(it)), error = true) }
+            if (state.preview == null) item.artifacts.relatedLyrics?.let { RelatedLyricsResult(it) }
             if (item.phase == FileItemPhase.NEEDS_RECOVERY) {
                 if (item.artifacts.originalBackup != null && item.artifacts.published == null) WatchActionRow(
                     stringResource(R.string.file_review_restore_original), idle, onClick = { model.recovery(item, FileRecoveryAction.RESTORE_RETAINED_ORIGINAL) })

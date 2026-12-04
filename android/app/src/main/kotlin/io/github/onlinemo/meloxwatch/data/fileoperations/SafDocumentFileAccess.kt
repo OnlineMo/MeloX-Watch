@@ -14,6 +14,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
+import io.github.onlinemo.meloxwatch.data.local.LocalInputLimits
 import java.io.FileNotFoundException
 import java.io.InputStream
 import java.io.OutputStream
@@ -114,15 +115,17 @@ internal class SafDocumentFileAccess(private val context: Context) {
     }
 
     /** 只持一个游标；不物化完整目录，也不设产品条数上限。 */
-    private fun <T> children(treeText: String, parentId: String, cancellation: CancellationSignal,
+    private fun <T> children(treeText: String, parentId: String, cancellation: CancellationSignal, maximum: Int? = null,
         action: (String, String?) -> T?): T? {
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(treeText.toUri(), parentId)
         val cursor = resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null, cancellation)
             ?: fail(FileOperationIssue.SOURCE_UNAVAILABLE)
         return cursor.use {
+            var count = 0
             while (it.moveToNext()) {
                 cancellation.throwIfCanceled()
+                if (maximum != null && ++count > maximum) fail(FileOperationIssue.INCOMPLETE_SCOPE)
                 val id = it.getString(0) ?: fail(FileOperationIssue.SOURCE_CHANGED)
                 action(id, if (it.isNull(1)) null else it.getString(1))?.let { result -> return@use result }
             }
@@ -130,8 +133,8 @@ internal class SafDocumentFileAccess(private val context: Context) {
         }
     }
 
-    fun requireChild(treeText: String, parentId: String, objectId: String, cancellation: CancellationSignal) {
-        if (children(treeText, parentId, cancellation) { id, _ -> true.takeIf { id == objectId } } != true) {
+    fun requireChild(treeText: String, parentId: String, objectId: String, cancellation: CancellationSignal, maximum: Int? = null) {
+        if (children(treeText, parentId, cancellation, maximum) { id, _ -> true.takeIf { id == objectId } } != true) {
             fail(FileOperationIssue.SOURCE_CHANGED)
         }
     }
@@ -139,6 +142,26 @@ internal class SafDocumentFileAccess(private val context: Context) {
     fun absent(treeText: String, parentId: String, objectId: String, cancellation: CancellationSignal): Boolean {
         requireParent(treeText, parentId, cancellation, create = false)
         return children(treeText, parentId, cancellation) { id, _ -> true.takeIf { id == objectId } } != true
+    }
+    fun absentBounded(treeText: String, parentId: String, objectId: String, cancellation: CancellationSignal, maximum: Int): Boolean {
+        requireParent(treeText, parentId, cancellation, create = false)
+        return children(treeText, parentId, cancellation, maximum) { id, _ -> true.takeIf { id == objectId } } != true
+    }
+
+    /** 完整父目录仍只有冻结名称和对象才可删附属项；新增大小写/NFC 歧义不继承旧确认。 */
+    fun requireUniqueNameBounded(resource: WrittenDocument, cancellation: CancellationSignal, maximum: Int) {
+        var found = false
+        val expected = canonicalRelatedName(resource.proof.displayName)
+        children<Unit>(resource.treeUri, resource.parentObjectId, cancellation, maximum) { id, name ->
+            if (name == null || name.length >= LocalInputLimits.NAME_CHARACTERS) fail(FileOperationIssue.INCOMPLETE_SCOPE)
+            if (id == resource.proof.objectId && name != resource.proof.displayName) fail(FileOperationIssue.SOURCE_CHANGED)
+            if (canonicalRelatedName(name) == expected) {
+                if (id != resource.proof.objectId) fail(FileOperationIssue.SOURCE_CHANGED)
+                found = true
+            }
+            null
+        }
+        if (!found) fail(FileOperationIssue.SOURCE_CHANGED)
     }
 
     fun requireNameFree(treeText: String, parentId: String, name: String, cancellation: CancellationSignal, exceptId: String? = null) {
@@ -192,17 +215,33 @@ internal class SafDocumentFileAccess(private val context: Context) {
 
     /** 回调须消耗完整文件；证明来自同一打开的描述符，不是前缀摘要。 */
     fun <T> read(treeText: String, parentId: String, uriText: String, cancellation: CancellationSignal,
-        action: (InputStream) -> T): CheckedFileRead<T> {
+        action: (InputStream) -> T): CheckedFileRead<T> = readChecked(treeText, parentId, uriText, cancellation, null, Long.MAX_VALUE, action)
+
+    fun boundedProof(treeText: String, parentId: String, uriText: String, cancellation: CancellationSignal,
+        maximumChildren: Int, maximumBytes: Long): PhysicalFileProof =
+        readChecked(treeText, parentId, uriText, cancellation, maximumChildren, maximumBytes) { input ->
+            val buffer = ByteArray(FileOperationLimits.BUFFER_BYTES)
+            while (true) {
+                val read = input.read(buffer)
+                if (read == -1) break
+                if (read <= 0) fail(FileOperationIssue.INTEGRITY_FAILED)
+                cancellation.throwIfCanceled()
+            }
+        }.proof
+
+    private fun <T> readChecked(treeText: String, parentId: String, uriText: String, cancellation: CancellationSignal,
+        maximumChildren: Int?, maximumBytes: Long, action: (InputStream) -> T): CheckedFileRead<T> {
         requireTree(treeText, write = false)
         val uri = uriText.toUri()
         val row = document(uri, cancellation)
         requireRoute(treeText, uriText, row.objectId)
-        requireChild(treeText, parentId, row.objectId, cancellation)
+        requireChild(treeText, parentId, row.objectId, cancellation, maximumChildren)
         val descriptor = resolver.openFileDescriptor(uri, "r", cancellation) ?: fail(FileOperationIssue.SOURCE_UNAVAILABLE)
         val observed = ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { raw ->
             val before = regular(descriptor)
+            if (before.st_size > maximumBytes) fail(FileOperationIssue.UNSUPPORTED_FORMAT)
             val hash = MessageDigest.getInstance("SHA-256")
-            val counted = CountingFileInput(DigestInputStream(raw, hash), cancellation)
+            val counted = CountingFileInput(DigestInputStream(raw, hash), cancellation, maximumBytes)
             val result = action(counted)
             if (counted.read() != -1) fail(FileOperationIssue.INTEGRITY_FAILED)
             val after = regular(descriptor)
@@ -216,7 +255,7 @@ internal class SafDocumentFileAccess(private val context: Context) {
         if (after.objectId != row.objectId || after.name != row.name || after.bytes != null && after.bytes != observed.proof.bytes) {
             fail(FileOperationIssue.SOURCE_CHANGED)
         }
-        requireChild(treeText, parentId, row.objectId, cancellation)
+        requireChild(treeText, parentId, row.objectId, cancellation, maximumChildren)
         return observed
     }
 
@@ -295,6 +334,34 @@ internal class SafDocumentFileAccess(private val context: Context) {
         if (!absent(resource.treeUri, resource.parentObjectId, current.objectId, cancellation)) fail(FileOperationIssue.RECOVERY_REQUIRED)
     }
 
+    fun deleteBounded(resource: WrittenDocument, cancellation: CancellationSignal, maximumChildren: Int, maximumBytes: Long) {
+        requireParent(resource.treeUri, resource.parentObjectId, cancellation, create = false)
+        val current = boundedProof(resource.treeUri, resource.parentObjectId, resource.proof.uri, cancellation, maximumChildren, maximumBytes)
+        requireExact(resource.proof, current)
+        requireFlags(document(current.uri.toUri(), cancellation), DocumentsContract.Document.FLAG_SUPPORTS_DELETE)
+        requireUniqueNameBounded(resource, cancellation, maximumChildren)
+        cancellation.throwIfCanceled()
+        if (!DocumentsContract.deleteDocument(resolver, current.uri.toUri())) fail(FileOperationIssue.RECOVERY_REQUIRED)
+        if (!absentBounded(resource.treeUri, resource.parentObjectId, current.objectId, cancellation, maximumChildren)) fail(FileOperationIssue.RECOVERY_REQUIRED)
+        if (containsKnownObjectBounded(resource, cancellation, maximumChildren)) fail(FileOperationIssue.SOURCE_CHANGED)
+    }
+
+    /** DocID 缺失仍须排除同父目录中的原 native 对象；只观察，不把新名称授予删除。 */
+    fun containsKnownObjectBounded(resource: WrittenDocument, cancellation: CancellationSignal, maximumChildren: Int): Boolean {
+        requireParent(resource.treeUri, resource.parentObjectId, cancellation, create = false)
+        return children(resource.treeUri, resource.parentObjectId, cancellation, maximumChildren) { id, _ ->
+            val uri = route(resource.treeUri, id)
+            val row = document(uri, cancellation)
+            if (row.mime == DocumentsContract.Document.MIME_TYPE_DIR) null else {
+                val descriptor = resolver.openFileDescriptor(uri, "r", cancellation) ?: fail(FileOperationIssue.SOURCE_UNAVAILABLE)
+                descriptor.use {
+                    val stat = regular(it)
+                    true.takeIf { stat.st_dev == resource.proof.device && stat.st_ino == resource.proof.inode }
+                }
+            }
+        } == true
+    }
+
     /** 仅在原授权且已证明的父对象中查找改名后的已知 inode。 */
     fun findRetained(resource: WrittenDocument, cancellation: CancellationSignal): WrittenDocument? {
         requireParent(resource.treeUri, resource.parentObjectId, cancellation, create = false)
@@ -357,6 +424,8 @@ internal class SafDocumentFileAccess(private val context: Context) {
         private fun fail(issue: FileOperationIssue): Nothing = throw FileOperationException(issue)
         private fun equivalentName(left: String, right: String) = Normalizer.normalize(left, Normalizer.Form.NFC).lowercase(Locale.ROOT) ==
             Normalizer.normalize(right, Normalizer.Form.NFC).lowercase(Locale.ROOT)
+        private fun canonicalRelatedName(name: String) = Normalizer.normalize(
+            Normalizer.normalize(name, Normalizer.Form.NFC).lowercase(Locale.ROOT), Normalizer.Form.NFC)
 
         fun <T> providerCall(action: () -> T): T = try { action() }
         catch (failure: FileOperationException) { throw failure }
@@ -376,15 +445,22 @@ internal class SafDocumentFileAccess(private val context: Context) {
     }
 }
 
-private class CountingFileInput(private val input: InputStream, private val cancellation: CancellationSignal) : InputStream() {
+private class CountingFileInput(private val input: InputStream, private val cancellation: CancellationSignal,
+    private val maximumBytes: Long = Long.MAX_VALUE) : InputStream() {
     var count = 0L
         private set
     override fun read(): Int {
         cancellation.throwIfCanceled()
-        return input.read().also { if (it >= 0) count = Math.addExact(count, 1L) }
+        return input.read().also { if (it >= 0) record(1L) }
     }
     override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
         cancellation.throwIfCanceled()
-        return input.read(bytes, offset, length).also { if (it > 0) count = Math.addExact(count, it.toLong()) }
+        // 有界路径最多读预算再加一个 EOF 探测字节，增长中的文件也不能持续读过上限。
+        val requested = if (maximumBytes == Long.MAX_VALUE) length else minOf(length.toLong(), maximumBytes - count + 1L).toInt()
+        return input.read(bytes, offset, requested).also { if (it > 0) record(it.toLong()) }
+    }
+    private fun record(bytes: Long) {
+        count = Math.addExact(count, bytes)
+        if (count > maximumBytes) throw FileOperationException(FileOperationIssue.UNSUPPORTED_FORMAT)
     }
 }

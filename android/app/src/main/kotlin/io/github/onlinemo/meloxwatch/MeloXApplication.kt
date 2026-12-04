@@ -265,6 +265,7 @@ class MeloXApplication : Application() {
         FileOperationsRuntime(this, library, roomQueues, localProviderIo, filePlaybackHost,
             cancelScan = { scanId -> if (scansOwner.isInitialized()) scans.cancelAndAwait(scanId) },
             validateRead = localSources::validateRead,
+            relatedLyricsSources = localSources,
             requireFileMutationReady = {
                 try { backupMutationBarrier.requireReadyForFileMutation() }
                 catch (failure: BackupException) {

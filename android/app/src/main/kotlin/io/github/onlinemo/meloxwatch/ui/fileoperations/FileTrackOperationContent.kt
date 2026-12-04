@@ -97,19 +97,23 @@ internal fun LazyListScope.fileTrackOperationContent(state: FileOperationsUiStat
     val preview = state.preview?.takeIf { it.operationId == single.operationId }
     if (preview != null) {
         item(key = "file-single:preview", contentType = WatchStaticListItem) {
-            WatchReferenceNote(stringResource(confirmText(preview.kind))) {
-                WatchReferenceNoteText(stringResource(R.string.file_preview_count, preview.selectedCount, preview.physicalCount))
-                WatchReferenceNoteText(stringResource(R.string.file_preview_impact, preview.affectedTracks, preview.affectedAliases, preview.affectedCueSegments))
-                WatchReferenceNoteText(stringResource(when (preview.kind) {
-                    FileOperationKind.REMOVE_FROM_INDEX -> R.string.file_index_scope
-                    FileOperationKind.DELETE_ORIGINAL, FileOperationKind.DELETE_COMPLETED_MOVE_SOURCE -> R.string.file_delete_scope
-                    FileOperationKind.DELETE_APP_COPY -> R.string.file_copy_delete_scope
-                    FileOperationKind.WRITE_TAGS -> R.string.file_tag_scope
-                    FileOperationKind.RENAME, FileOperationKind.MOVE -> R.string.file_move_scope
-                    FileOperationKind.REMOVE_SOURCE -> R.string.file_source_scope
-                }))
+            WatchReferenceNote(stringResource(deletionConfirmationText(state, preview.kind))) {
+                WatchReferenceNoteText(previewCountText(state))
+                if (!relatedLyricsOnlyRetry(state)) {
+                    WatchReferenceNoteText(stringResource(R.string.file_preview_impact, preview.affectedTracks, preview.affectedAliases, preview.affectedCueSegments))
+                    WatchReferenceNoteText(stringResource(when (preview.kind) {
+                        FileOperationKind.REMOVE_FROM_INDEX -> R.string.file_index_scope
+                        FileOperationKind.DELETE_ORIGINAL, FileOperationKind.DELETE_COMPLETED_MOVE_SOURCE -> R.string.file_delete_scope
+                        FileOperationKind.DELETE_APP_COPY -> R.string.file_copy_delete_scope
+                        FileOperationKind.WRITE_TAGS -> R.string.file_tag_scope
+                        FileOperationKind.RENAME, FileOperationKind.MOVE -> R.string.file_move_scope
+                        FileOperationKind.REMOVE_SOURCE -> R.string.file_source_scope
+                    }))
+                }
             }
         }
+        if (state.items.singleOrNull()?.artifacts?.relatedLyrics != null)
+            item(key = "file-single:related-lyrics", contentType = WatchStaticListItem) { RelatedLyricsConfirmation(state, model) }
         for (difference in state.tagDifferences) item(key = "file-single:difference:${difference.field.name}", contentType = WatchStaticListItem) {
             WatchReferenceValueRow(stringResource(tagFieldText(difference.field)),
                 "${difference.before?.joinToString(" · ") ?: "—"} → ${difference.after?.joinToString(" · ") ?: "—"}")
@@ -120,7 +124,7 @@ internal fun LazyListScope.fileTrackOperationContent(state: FileOperationsUiStat
         if (wholeRequired) item(key = "file-single:accept-whole") { WatchSwitchRow(stringResource(R.string.file_accept_whole_file),
             single.wholeFileAccepted, idle, model::acceptTrackWholeFile) }
         item(key = "file-single:confirm", contentType = WatchStaticListItem) {
-            WatchActionCapsule(stringResource(confirmText(preview.kind)), WatchGlyph.CHECK,
+            WatchActionCapsule(stringResource(deletionConfirmationText(state, preview.kind)), WatchGlyph.CHECK,
                 { model.confirm(single.wholeFileAccepted, single.playbackClosedAccepted) }, Modifier.fillMaxWidth(),
                 idle && (!preview.mayPauseAndClosePlayback || single.playbackClosedAccepted && (!wholeRequired || single.wholeFileAccepted)))
             WatchActionRow(stringResource(R.string.probe_cancel), idle, onClick = model::cancelPreview)
@@ -149,6 +153,7 @@ internal fun LazyListScope.fileTrackOperationContent(state: FileOperationsUiStat
             Column(Modifier.fillMaxWidth()) {
                 WatchReferenceValueRow(item.target.proof?.displayName ?: item.target.displayName ?: stringResource(R.string.library_unnamed_file), stringResource(itemPhaseText(item.phase)))
                 item.issue?.let { WatchText(stringResource(fileIssueText(it)), error = true) }
+                if (preview == null) item.artifacts.relatedLyrics?.let { RelatedLyricsResult(it) }
                 if (item.phase == FileItemPhase.NEEDS_RECOVERY) {
                     if (item.artifacts.originalBackup != null && item.artifacts.published == null) WatchActionRow(stringResource(R.string.file_review_restore_original), idle,
                         onClick = { model.recovery(item, FileRecoveryAction.RESTORE_RETAINED_ORIGINAL) })

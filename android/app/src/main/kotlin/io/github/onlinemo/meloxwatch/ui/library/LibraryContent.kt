@@ -161,7 +161,7 @@ internal fun LazyListScope.libraryContent(
         return
     }
     val compactBrowse = state.screen in setOf(LibraryScreen.ALL, LibraryScreen.RECENT, LibraryScreen.SEARCH)
-    if (fileOperations?.single != null && fileOperationsModel != null) {
+    if (fileOperations?.single != null && fileOperationsModel != null && !isInlineTrackDeletion(state, fileOperations)) {
         fileTrackOperationContent(fileOperations, fileOperationsModel)
         return
     }
@@ -349,6 +349,10 @@ internal fun LazyListScope.libraryContent(
         }
     }
 }
+
+internal fun isInlineTrackDeletion(state: LibraryUiState, files: FileOperationsUiState?): Boolean =
+    state.screen == LibraryScreen.DETAIL && state.detailPanel == LibraryDetailPanel.TRACK && state.detailSection == LibraryDetailSection.MORE &&
+        files?.single?.kind == FileOperationKind.DELETE_ORIGINAL && files.single.track.trackKey == state.detail?.trackKey
 
 /** The unified search uses the same durable view and queue confirmation, with a compact result surface. */
 internal fun LazyListScope.librarySearchResults(

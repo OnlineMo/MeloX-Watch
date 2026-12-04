@@ -36,6 +36,10 @@ import io.github.onlinemo.meloxwatch.playback.LibraryQueueAction
 import io.github.onlinemo.meloxwatch.playback.LibraryQueueCommand
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsUiState
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsViewModel
+import io.github.onlinemo.meloxwatch.ui.fileoperations.inlineTrackDeletionContent
+import io.github.onlinemo.meloxwatch.ui.fileoperations.canConfirmInlineDeletion
+import io.github.onlinemo.meloxwatch.ui.fileoperations.deletionConfirmationText
+import io.github.onlinemo.meloxwatch.ui.fileoperations.relatedLyricsOnlyRetry
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryUiState
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryViewModel
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
@@ -72,6 +76,8 @@ internal fun LazyListScope.libraryTrackDetailContent(state: LibraryUiState, mode
         item(key = "library:detail:missing", contentType = WatchStaticListItem) { WatchReferenceFoot(stringResource(R.string.library_detail_missing)) }
         return
     }
+    val actionsEnabled = files?.single == null
+    val inlineDeletion = files?.takeIf { isInlineTrackDeletion(state, it) }
     if (state.detailPanel == LibraryDetailPanel.DISPLAY_NAME) {
         libraryDisplayNameContent(state, model)
         return
@@ -103,7 +109,7 @@ internal fun LazyListScope.libraryTrackDetailContent(state: LibraryUiState, mode
         }
     }
     item(key = "library:detail:actions", contentType = WatchStaticListItem) {
-        val canPlay = state.canPlay && track.availability == LibraryAvailability.AVAILABLE && !pending
+        val canPlay = actionsEnabled && state.canPlay && track.availability == LibraryAvailability.AVAILABLE && !pending
         val exactFavorite = playlistEntry.favoriteReference?.trackKey == track.trackKey
         val playLabel = stringResource(R.string.watch_track_play)
         val favoriteLabel = stringResource(if (exactFavorite && playlistEntry.favorite == true) R.string.watch_track_favorited else R.string.watch_track_favorite)
@@ -114,15 +120,15 @@ internal fun LazyListScope.libraryTrackDetailContent(state: LibraryUiState, mode
             val favorite: @Composable (Modifier) -> Unit = { modifier -> WatchActionCapsule(
                 favoriteLabel,
                 if (exactFavorite && playlistEntry.favorite == true) WatchGlyph.HEART_FILLED else WatchGlyph.HEART,
-                playlistModel::toggleFavorite, modifier, exactFavorite && playlistEntry.favorite != null && !playlistEntry.favoritePending,
+                playlistModel::toggleFavorite, modifier, actionsEnabled && exactFavorite && playlistEntry.favorite != null && !playlistEntry.favoritePending,
                 selected = exactFavorite && playlistEntry.favorite == true) }
             val lyric: @Composable (Modifier) -> Unit = { modifier -> WatchActionCapsule(lyricsLabel, WatchGlyph.LYRICS,
-                { onLyrics(track) }, modifier, !state.loading) }
+                { onLyrics(track) }, modifier, actionsEnabled && !state.loading) }
             WatchReferenceCapsuleGroup(listOf(playLabel, favoriteLabel, lyricsLabel), listOf(play, favorite, lyric))
         }
     }
     item(key = "library:detail:segments", contentType = WatchStaticListItem) {
-        DetailSections(state.detailSection) { model.chooseDetailSection(track.trackKey, it) }
+        DetailSections(state.detailSection, actionsEnabled) { model.chooseDetailSection(track.trackKey, it) }
     }
     when (state.detailSection) {
         LibraryDetailSection.INFO -> {
@@ -164,7 +170,7 @@ internal fun LazyListScope.libraryTrackDetailContent(state: LibraryUiState, mode
             item(key = "library:detail:playlist-title", contentType = WatchStaticListItem) { WatchSectionTitle(stringResource(R.string.watch_track_playlists)) }
             val exactPlaylists = trackPlaylists?.takeIf { it.trackKey == track.trackKey }
             if (exactPlaylists != null && trackPlaylistsModel != null) {
-                val playlistIdle = !exactPlaylists.busy && exactPlaylists.issue == null && exactPlaylists.add == null
+                val playlistIdle = actionsEnabled && !exactPlaylists.busy && exactPlaylists.issue == null && exactPlaylists.add == null
                 val page = exactPlaylists.page
                 if (page?.view?.totalCount == 0L) item(key = "library:detail:playlist-empty", contentType = WatchStaticListItem) {
                     WatchReferenceFoot(stringResource(R.string.watch_track_playlist_empty))
@@ -183,16 +189,16 @@ internal fun LazyListScope.libraryTrackDetailContent(state: LibraryUiState, mode
                 }
                 item(key = "library:detail:playlist-pages", contentType = WatchStaticListItem) {
                     if (!exactPlaylists.firstPage || exactPlaylists.issue != null) WatchActionRow(stringResource(R.string.watch_track_first_playlists),
-                        !exactPlaylists.busy && exactPlaylists.add == null, onClick = trackPlaylistsModel::firstPage)
+                        actionsEnabled && !exactPlaylists.busy && exactPlaylists.add == null, onClick = trackPlaylistsModel::firstPage)
                     if (page?.nextCursor != null) WatchActionRow(stringResource(R.string.watch_track_more_playlists), playlistIdle, onClick = trackPlaylistsModel::nextPage)
                     exactPlaylists.issue?.let { WatchText(stringResource(trackPlaylistIssueText(it)), error = true) }
                     if (exactPlaylists.busy) WatchReferenceFoot(stringResource(if (exactPlaylists.retiring) R.string.library_stopping else R.string.library_reading))
                     if (exactPlaylists.add != null) {
                         exactPlaylists.add.target?.let { WatchReferenceValueRow(stringResource(R.string.watch_track_playlist_target), it.name) }
-                        WatchActionRow(stringResource(R.string.watch_batch_retry), !exactPlaylists.busy, onClick = trackPlaylistsModel::retryAdd)
+                        WatchActionRow(stringResource(R.string.watch_batch_retry), actionsEnabled && !exactPlaylists.busy, onClick = trackPlaylistsModel::retryAdd)
                         if (exactPlaylists.issue == PlaylistIssue.CONFLICT) WatchActionRow(stringResource(R.string.watch_track_reload_target_playlist),
-                            !exactPlaylists.busy, onClick = trackPlaylistsModel::reloadAddTarget)
-                        WatchActionRow(stringResource(R.string.probe_cancel), !exactPlaylists.busy, onClick = { trackPlaylistsModel.back() })
+                            actionsEnabled && !exactPlaylists.busy, onClick = trackPlaylistsModel::reloadAddTarget)
+                        WatchActionRow(stringResource(R.string.probe_cancel), actionsEnabled && !exactPlaylists.busy, onClick = { trackPlaylistsModel.back() })
                     }
                 }
             }
@@ -209,9 +215,18 @@ internal fun LazyListScope.libraryTrackDetailContent(state: LibraryUiState, mode
             item(key = "library:detail:remove") { WatchNavigationRow(stringResource(R.string.file_remove_index), WatchGlyph.QUEUE,
                 detail = stringResource(R.string.watch_track_remove_note), enabled = canBegin, disclosure = false,
                 onClick = { fileModel?.prepareTrack(track, state.page?.view?.revision ?: 0L, FileOperationKind.REMOVE_FROM_INDEX) }) }
-            item(key = "library:detail:delete") { WatchNavigationRow(stringResource(R.string.file_delete_original), WatchGlyph.CLOSE,
-                detail = stringResource(R.string.watch_track_delete_note), enabled = canBegin, accent = true, disclosure = false,
-                onClick = { fileModel?.prepareTrack(track, state.page?.view?.revision ?: 0L, FileOperationKind.DELETE_ORIGINAL) }) }
+            item(key = "library:detail:delete") {
+                val confirmedItem = inlineDeletion?.items?.singleOrNull()
+                val confirmedName = if (inlineDeletion != null && relatedLyricsOnlyRetry(inlineDeletion))
+                    confirmedItem?.artifacts?.relatedLyrics?.candidate?.document?.proof?.displayName else confirmedItem?.target?.proof?.displayName
+                WatchNavigationRow(stringResource(if (inlineDeletion != null) deletionConfirmationText(inlineDeletion, FileOperationKind.DELETE_ORIGINAL) else R.string.file_delete_original), WatchGlyph.CLOSE,
+                    detail = if (confirmedName != null) stringResource(R.string.file_related_delete_confirm, confirmedName) else stringResource(R.string.watch_track_delete_note),
+                    enabled = if (inlineDeletion != null) canConfirmInlineDeletion(inlineDeletion) else canBegin, accent = true, disclosure = false,
+                    onClick = { if (inlineDeletion != null) inlineDeletion.single?.let { selected ->
+                        fileModel?.confirm(selected.wholeFileAccepted, selected.playbackClosedAccepted, inlineDeletion.relatedLyricsAccepted)
+                    } else fileModel?.prepareTrack(track, state.page?.view?.revision ?: 0L, FileOperationKind.DELETE_ORIGINAL) })
+            }
+            if (inlineDeletion != null && fileModel != null) inlineTrackDeletionContent(inlineDeletion, fileModel)
             item(key = "library:detail:file-impact", contentType = WatchStaticListItem) {
                 WatchReferenceFoot(stringResource(R.string.watch_track_file_impact))
             }
@@ -221,11 +236,11 @@ internal fun LazyListScope.libraryTrackDetailContent(state: LibraryUiState, mode
                 enabled = canBegin, onClick = { fileModel?.beginMove(track, state.page?.view?.revision ?: 0L) }) }
             if (track.cueReference == null && track.availability != LibraryAvailability.REMOVED &&
                 track.availability != LibraryAvailability.AVAILABLE) item(key = "library:detail:relink") {
-                WatchNavigationRow(stringResource(R.string.library_relink_title), WatchGlyph.FOLDER, enabled = !pending,
+                WatchNavigationRow(stringResource(R.string.library_relink_title), WatchGlyph.FOLDER, enabled = actionsEnabled && !pending,
                     onClick = { sources.beginRelink(track.trackKey, track.title); model.show(LibraryScreen.SOURCES) })
             }
             item(key = "library:detail:next") { WatchNavigationRow(stringResource(R.string.library_insert_next), WatchGlyph.NEXT,
-                enabled = state.canPlay && !pending, onClick = { model.preparePlay(track.trackKey, LibraryQueueAction.INSERT_NEXT, onPlay) }) }
+                enabled = actionsEnabled && state.canPlay && !pending, onClick = { model.preparePlay(track.trackKey, LibraryQueueAction.INSERT_NEXT, onPlay) }) }
         }
     }
 }
@@ -274,7 +289,7 @@ private fun LazyListScope.detailValue(key: String, label: Int, value: String?) {
 }
 
 @Composable
-private fun DetailSections(selected: LibraryDetailSection, onSelect: (LibraryDetailSection) -> Unit) {
+private fun DetailSections(selected: LibraryDetailSection, enabled: Boolean, onSelect: (LibraryDetailSection) -> Unit) {
     val colors = LocalWatchThemeColors.current
     val fonts = LocalWatchThemeFonts.current
     val interaction = LocalWatchItemInteraction.current
@@ -284,7 +299,7 @@ private fun DetailSections(selected: LibraryDetailSection, onSelect: (LibraryDet
         Row(Modifier.fillMaxWidth().padding(horizontal = watchSpacing(2.5.dp)),
             horizontalArrangement = Arrangement.spacedBy(watchSpacing(3.dp))) {
             for (section in LibraryDetailSection.entries) Box(Modifier.weight(1f).heightIn(min = 48.dp)
-                .selectable(selected == section, enabled = interaction?.enabled != false, role = Role.Tab,
+                .selectable(selected == section, enabled = enabled && interaction?.enabled != false, role = Role.Tab,
                     onClick = { if (interaction?.allowsInput() != false) onSelect(section) }), contentAlignment = Alignment.Center) {
                 Box(Modifier.fillMaxWidth().height(watchSpacing(27.dp))
                     .background(if (selected == section) colors.pressed else colors.surface, RoundedCornerShape(watchSpacing(10.5.dp))),
