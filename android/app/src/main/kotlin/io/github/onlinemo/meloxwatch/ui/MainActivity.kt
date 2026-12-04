@@ -77,7 +77,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.pluralStringResource
@@ -1335,7 +1335,7 @@ private fun ProbeApp(
                 it.runtime is io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationsState.Unavailable ||
                 (it.runtime as? io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationsState.Ready)?.recoveryRequired == true
         } == true
-        val batchResultContext = LocalContext.current
+        val batchResultResources = LocalResources.current
         LaunchedEffect(exactPage, visiblePage, visibleFileManagement?.batch != null) {
             if (page == ProbePage.LIBRARY && visiblePage && exactPage?.visibleNow == true) {
                 playlistEntryViewModel.onVisible(if (visibleFileManagement?.batch != null) PlaylistEntrySurface.OTHER else PlaylistEntrySurface.LIBRARY)
@@ -1355,7 +1355,7 @@ private fun ProbeApp(
             val message = visibleFileManagement?.batchMessage
             if (page == ProbePage.LIBRARY && visiblePage && exactPage?.visibleNow == true) {
                 if (fileResult != null) {
-                    val text = batchResultContext.resources.getQuantityString(
+                    val text = batchResultResources.getQuantityString(
                         if (fileResult.kind == io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationKind.DELETE_ORIGINAL)
                             R.plurals.watch_batch_result_deleted else R.plurals.watch_batch_result_removed,
                         fileResult.completed.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), fileResult.completed)
@@ -1365,10 +1365,10 @@ private fun ProbeApp(
                 } else if (result != null) {
                     val commit = result.commit
                     val text = when {
-                        commit.wasReplay -> batchResultContext.getString(R.string.watch_batch_result_replay, commit.addedCount, commit.duplicateCount)
-                        commit.addedCount > 0 -> batchResultContext.resources.getQuantityString(R.plurals.watch_batch_result_added,
+                        commit.wasReplay -> batchResultResources.getString(R.string.watch_batch_result_replay, commit.addedCount, commit.duplicateCount)
+                        commit.addedCount > 0 -> batchResultResources.getQuantityString(R.plurals.watch_batch_result_added,
                             commit.addedCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), commit.addedCount)
-                        else -> batchResultContext.getString(R.string.watch_batch_result_duplicate)
+                        else -> batchResultResources.getString(R.string.watch_batch_result_duplicate)
                     }
                     toast.submit("batch-result:${result.operationId}", text) {
                         fileOperationsViewModel.acknowledgeBatchAddResult(result.operationId)
@@ -1379,7 +1379,7 @@ private fun ProbeApp(
                         io.github.onlinemo.meloxwatch.ui.fileoperations.LibraryBatchNotice.CHOOSE_TARGET -> R.string.watch_batch_choose_target
                         io.github.onlinemo.meloxwatch.ui.fileoperations.LibraryBatchNotice.READ_ONLY_TARGET -> R.string.playlist_error_automatic
                     }
-                    toast.submit("batch-notice:${message.id}", batchResultContext.getString(text)) {
+                    toast.submit("batch-notice:${message.id}", batchResultResources.getString(text)) {
                         fileOperationsViewModel.acknowledgeBatchMessage(message.id)
                     }
                 }
