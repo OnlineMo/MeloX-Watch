@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
@@ -67,6 +68,8 @@ internal class WatchItemInteraction(val enabled: Boolean, private val readCurren
 
 internal val LocalWatchItemInteraction = staticCompositionLocalOf<WatchItemInteraction?> { null }
 
+internal val LocalWatchListItemVisible = staticCompositionLocalOf<((Any, Rect?) -> Boolean)?> { null }
+
 /** Both saved states belong to the same page; changing layout does not create a navigation owner. */
 internal class WatchListState(
     internal val plain: LazyListState,
@@ -90,6 +93,25 @@ internal class WatchListState(
     val scrollable: ScrollableState get() = if (transforms) transformed else plain
     val visibleKeys: List<Any> get() = if (transforms) transformed.layoutInfo.visibleItems.map { it.key }
         else plain.layoutInfo.visibleItemsInfo.map { it.key }
+
+    internal fun itemVisible(key: Any, drawBounds: Rect?): Boolean {
+        if (!isPresentedNow() || drawBounds == null || drawBounds.isEmpty) return false
+        val geometry = geometryKey as? WatchListGeometry
+        geometry?.circle?.let { circle ->
+            val dx = circle.centerX - circle.centerX.coerceIn(drawBounds.left, drawBounds.right)
+            val dy = circle.centerY - circle.centerY.coerceIn(drawBounds.top, drawBounds.bottom)
+            if (dx * dx + dy * dy >= circle.radius * circle.radius) return false
+        }
+        return if (transforms) {
+            if (geometry == null) return false
+            transformed.layoutInfo.visibleItems.any {
+                it.key == key && it.transformedHeight > 0 && it.offset < viewportHeight && it.offset + it.transformedHeight > 0 &&
+                    geometry.alpha(it.measuredHeight, it.offset, it.transformedHeight, it.contentType !== WatchStaticListItem) > 0f
+            }
+        } else plain.layoutInfo.visibleItemsInfo.any {
+            it.key == key && it.size > 0 && it.offset < viewportHeight && it.offset + it.size > 0
+        }
+    }
 
     internal fun configure(transform: Boolean, height: Int, geometry: Any?, viewport: Any, commitMode: Boolean,
         owner: Any, isPresentedNow: () -> Boolean) {
@@ -327,7 +349,8 @@ internal fun WatchTransformingList(
         val rotary = rememberWatchRotaryScroll(if (transform) state.transformed else state.plain, visible)
         val input = Modifier.watchRotaryInput(visible, ownerKey, onInputFocus, rotary)
         // The item root is the sole transform. Descendant surfaces never clear or scale the parent.
-        CompositionLocalProvider(LocalWatchRowEdgeContext provides null) {
+        CompositionLocalProvider(LocalWatchRowEdgeContext provides null,
+            LocalWatchListItemVisible provides state::itemVisible) {
             if (transform) {
                 val parentHeight = (height - with(density) {
                     contentPadding.calculateTopPadding().toPx() + contentPadding.calculateBottomPadding().toPx()

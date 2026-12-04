@@ -509,6 +509,51 @@ class PlaylistEntryViewModelTest {
     }
 
     @Test(timeout = 30_000L)
+    fun libraryCurrentMetadataFailuresKeepTheIndependentDetailFavoriteAndItsWriteError() = runBlocking {
+        val fixture = PlaylistEntryTestFixture(this)
+        try {
+            val detail = fixture.library.track().playlistReference()
+            val current = fixture.queues.current(fixture.library.track(4L).trackKey)
+            fixture.entry.setLibraryFavorite(detail)
+            fixture.entry.setPlayingEntry("current")
+            fixture.entry.onVisible(PlaylistEntrySurface.LIBRARY)
+            fixture.await { it.favorite == false && it.playingTrack == fixture.library.track(4L) }
+            fixture.ui.ports.playlists.mutation = { _, _ -> throw PlaylistException(PlaylistIssue.STORAGE_FULL) }
+            fixture.entry.toggleFavorite()
+            fixture.await { it.favoriteIssue == PlaylistUiIssue.STORAGE_FULL && !it.favoritePending }
+
+            val libraryRevision = fixture.ui.ports.library.overviewState.value
+            val failedRead = CompletableDeferred<Pair<EntryLibrary.TrackRevisionRead, Job>>()
+            fixture.library.beforeTrackAtRevision = { read ->
+                failedRead.complete(read to checkNotNull(currentCoroutineContext()[Job]))
+                throw LibraryException(LibraryIssue.SOURCE_CHANGED)
+            }
+            fixture.queues.state.value = current.copy(queueRevision = current.queueRevision + 1L)
+            withTimeout(5_000L) {
+                val (read, owner) = failedRead.await()
+                assertEquals(EntryLibrary.TrackRevisionRead(fixture.library.track(4L).trackKey,
+                    libraryRevision.revision, libraryRevision.rulesRevision), read)
+                owner.join()
+                assertFalse(owner.isCancelled)
+                fixture.await { it.queue?.revision == current.queueRevision + 1L && it.playingTrack == null }
+            }
+            assertEquals(detail, fixture.entry.uiState.value.favoriteReference)
+            assertEquals(false, fixture.entry.uiState.value.favorite)
+            assertEquals(PlaylistUiIssue.STORAGE_FULL, fixture.entry.uiState.value.favoriteIssue)
+
+            fixture.library.overviewFailure = LibraryIssue.STORAGE_UNAVAILABLE
+            val overview = fixture.ui.ports.library.overviewState.value
+            fixture.ui.ports.library.overviewState.value = overview.copy(revision = overview.revision + 1L)
+            awaitEntryCondition { fixture.library.observedFailures == 1 }
+            assertNull(fixture.entry.uiState.value.playingTrack)
+            assertEquals(detail, fixture.entry.uiState.value.favoriteReference)
+            assertEquals(PlaylistUiIssue.STORAGE_FULL, fixture.entry.uiState.value.favoriteIssue)
+            assertEquals(1, fixture.ui.ports.playlists.favoriteState.subscriptionCount.value)
+            assertEquals(0, fixture.library.openViewCalls)
+        } finally { fixture.close() }
+    }
+
+    @Test(timeout = 30_000L)
     fun backgroundMetadataUsesTheExactKeyAndRevisionsWithoutListReadsOrFavoriteSubscriptions() = runBlocking {
         val fixture = PlaylistEntryTestFixture(this)
         try {

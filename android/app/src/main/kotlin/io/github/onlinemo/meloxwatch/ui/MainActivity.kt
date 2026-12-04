@@ -133,6 +133,7 @@ import io.github.onlinemo.meloxwatch.ui.storage.StorageControls
 import io.github.onlinemo.meloxwatch.model.ScreenShape
 import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
 import io.github.onlinemo.meloxwatch.model.TrackKey
+import io.github.onlinemo.meloxwatch.model.LibraryLayout
 import io.github.onlinemo.meloxwatch.model.PlaybackBackendKind
 import io.github.onlinemo.meloxwatch.model.QueueMode
 import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
@@ -1298,6 +1299,15 @@ private fun ProbeApp(
     val renderPage: @Composable (ProbePage, Boolean, ProbePageRuntime.SelectionBinding?) -> Unit = { page, active, selection ->
         val exactPage = rememberProbePresentedPage(pageRuntime, page.presentationKind(), selection, active && presented)
         val visiblePage = exactPage?.visibleNow == true
+        var libraryManagementExpanded by rememberSaveable(page) { mutableStateOf(false) }
+        val visibleFileManagement = if (visiblePage && page == ProbePage.LIBRARY) {
+            fileOperationsViewModel.state.collectAsStateWithLifecycle().value
+        } else null
+        val libraryManagementVisible = libraryManagementExpanded || visibleFileManagement?.let {
+            it.working || it.preview != null || it.progress != null || it.editor != null || it.draft != null || it.issue != null ||
+                it.runtime is io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationsState.Unavailable ||
+                (it.runtime as? io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationsState.Ready)?.recoveryRequired == true
+        } == true
         val headerBackdropHost = remember(exactPage, edgeDrawing) {
             WatchHeaderBackdropHost(exactPage, edgeDrawing, activity::currentEdgeBackDrawingScope)
         }
@@ -1341,7 +1351,7 @@ private fun ProbeApp(
                 entryStarted = true
                 playlistEntryViewModel.onVisible(when (page) {
                     ProbePage.PLAYLISTS -> PlaylistEntrySurface.PLAYLISTS
-                    ProbePage.LIBRARY -> PlaylistEntrySurface.LIBRARY
+                    ProbePage.LIBRARY, ProbePage.SEARCH -> PlaylistEntrySurface.LIBRARY
                     ProbePage.QUEUE, ProbePage.LYRICS -> PlaylistEntrySurface.PLAYBACK_BACKGROUND
                     ProbePage.HOME, ProbePage.PLAYBACK, ProbePage.PLAYBACK_ACTIONS, ProbePage.PLAYBACK_DETAILS -> PlaylistEntrySurface.PLAYBACK
                     else -> PlaylistEntrySurface.OTHER
@@ -1512,11 +1522,18 @@ private fun ProbeApp(
                         },
                         onVisibleKeys = recordVisibleKeys,
                         compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE, ProbePage.LISTEN_NOW, ProbePage.SEARCH, ProbePage.OUTPUT) || page.isSettingsRoute(),
-                        ordinaryCardMenu = page == ProbePage.LIBRARY && library.level != LibraryLevel.BROWSE &&
+                        ordinaryCardMenu = (page == ProbePage.LIBRARY &&
+                            (library.level != LibraryLevel.BROWSE || library.layout == LibraryLayout.LIST &&
+                                library.screen in setOf(LibraryScreen.ALL, LibraryScreen.RECENT, LibraryScreen.SEARCH)) ||
+                            page == ProbePage.SEARCH && library.searchSubmitted &&
+                                online.screen in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG) &&
+                                !online.busy && online.issue == null && online.searchHistoryIssue == null && online.submission == null) &&
                             !hasOperationStatus && !library.loading && !library.showingPreviousData &&
                             library.issue == null && library.importRecoveryIssue == null && !library.hasNewData &&
                             library.searchInputValid && !library.playPreparing && library.playDraft == null &&
                             library.playIssue == null && library.sortEdit == null &&
+                            library.favoriteProjectionIssue == null &&
+                            visibleFileManagement?.let { !it.working && it.preview == null && it.editor == null && it.draft == null && it.issue == null } != false &&
                             (library.level != LibraryLevel.LOCAL_HOME || (!listening.loading && !listening.previousData && listening.issue == null)),
                         transparent = page == ProbePage.QUEUE,
                         headerTitle = stringResource(when (page) {
@@ -1608,7 +1625,7 @@ private fun ProbeApp(
                                         onlineViewModel.searchShared(library.searchDraft)
                                     }
                                 }
-                                if (resultsVisible) item(key = "search:input") {
+                                if (resultsVisible) item(key = "search:input", contentType = WatchStaticListItem) {
                                     WatchSearchField(library.searchDraft, { value ->
                                         if (exactPage?.visibleNow == true) {
                                             libraryViewModel.updateSearch(value)
@@ -1624,15 +1641,16 @@ private fun ProbeApp(
                                         }
                                     }
                                 }
-                                if (resultsVisible) item(key = "search:online-title") {
+                                if (resultsVisible) item(key = "search:online-title", contentType = WatchStaticListItem) {
                                     WatchSectionTitle(stringResource(R.string.watch_search_online))
                                 }
                                 onlineContent(online, onlineViewModel, visiblePage, visibleKeys = visibleKeys, sharedSearch = true,
                                     onSearchHistorySelection = libraryViewModel::updateSearch)
                                 if (resultsVisible) {
-                                    item(key = "search:local-title") { WatchSectionTitle(stringResource(R.string.watch_search_local)) }
+                                    item(key = "search:local-title", contentType = WatchStaticListItem) { WatchSectionTitle(stringResource(R.string.watch_search_local)) }
                                     librarySearchResults(library, libraryViewModel, state.playbackCommandPending || !state.playback.isConnected,
-                                        viewModel::playLibraryView, onDetail = { track -> if (exactPage?.visibleNow == true) {
+                                        viewModel::playLibraryView, currentTrackKey = libraryCurrentTrackKey(state, playlistEntry),
+                                        isPlaying = state.playback.isPlaying, onDetail = { track -> if (exactPage?.visibleNow == true) {
                                             libraryViewModel.openDetail(track)
                                             if (libraryViewModel.uiState.value.screen == LibraryScreen.DETAIL) viewModel.showPage(ProbePage.LIBRARY)
                                         } }, onSources = { if (exactPage?.visibleNow == true) {
@@ -1930,6 +1948,9 @@ private fun ProbeApp(
                                 onAddToPlaylist = { view, track, label -> playlistEntryViewModel.addFromLibrary(view, track, label, showAddTargets) },
                                 onSourceHelp = { viewModel.showPage(ProbePage.HELP) },
                                 onSourceTransfer = { viewModel.showPage(ProbePage.TRANSFER) },
+                                currentTrackKey = libraryCurrentTrackKey(state, playlistEntry), isPlaying = state.playback.isPlaying,
+                                managementExpanded = libraryManagementExpanded, managementVisible = libraryManagementVisible,
+                                onManagementToggle = { if (exactPage?.visibleNow == true) libraryManagementExpanded = !libraryManagementExpanded },
                                 onOnline = {
                                     if (exactPage?.visibleNow == true && viewModel.canUsePage(ProbePage.LIBRARY)) {
                                         if (onlineViewModel.prepareListenNow()) viewModel.showPage(ProbePage.ONLINE)
@@ -2135,23 +2156,25 @@ private fun ProbePageContent(
             ProbePage.SETTINGS_BATTERY, ProbePage.QUEUE, ProbePage.OUTPUT, ProbePage.MEDIA,
             ProbePage.TREE, ProbePage.HELP, ProbePage.SLEEP_TIMER_NOTIFICATIONS))
         val headerBackdrop = rememberWatchHeaderBackdrop(verticalInset, listState, fixedHeader && !transparent)
-        WatchHeaderBackdropSource(headerBackdrop) {
-            io.github.onlinemo.meloxwatch.ui.watch.WatchTransformingList(
-                modifier = Modifier.width(contentWidth).height(maxHeight).align(Alignment.TopCenter),
-                state = listState, allowTransform = transformRows, visible = visible, ownerKey = ownerKey,
-                onInputFocus = onInputFocus, isPresentedNow = headerMayUse,
-                contentPadding = PaddingValues(top = verticalInset, bottom = footerInset),
-                verticalArrangement = Arrangement.spacedBy(watchSpacing(if (transformRows || compactRows) 4.dp else 10.dp)),
-            ) {
-                if (!fixedHeader && headerTitle != null && onHeaderLeft != null) item(key = "page:scrolling-header") {
-                    val topLabel = stringResource(R.string.watch_scroll_to_top)
-                    WatchScrollingHeader(headerTitle.takeIf { showHeaderTitle }, headerLeftLabel, headerLeftGlyph,
-                        onLeft = { if (headerMayUse()) onHeaderLeft() }, clockDescription = { "$it, $topLabel" },
-                        onScrollToTop = { if (headerMayUse()) listState.requestScrollToItem(0) })
-                    if (headerRightLabel != null && onHeaderRight != null) WatchActionRow(headerRightLabel,
-                        enabled = headerRightEnabled, onClick = { if (headerMayUse()) onHeaderRight() })
+        androidx.compose.runtime.CompositionLocalProvider(io.github.onlinemo.meloxwatch.ui.watch.LocalWatchListRound provides protectsRoundBounds) {
+            WatchHeaderBackdropSource(headerBackdrop) {
+                io.github.onlinemo.meloxwatch.ui.watch.WatchTransformingList(
+                    modifier = Modifier.width(contentWidth).height(maxHeight).align(Alignment.TopCenter),
+                    state = listState, allowTransform = transformRows, visible = visible, ownerKey = ownerKey,
+                    onInputFocus = onInputFocus, isPresentedNow = headerMayUse,
+                    contentPadding = PaddingValues(top = verticalInset, bottom = footerInset),
+                    verticalArrangement = Arrangement.spacedBy(watchSpacing(if (transformRows || compactRows) 4.dp else 10.dp)),
+                ) {
+                    if (!fixedHeader && headerTitle != null && onHeaderLeft != null) item(key = "page:scrolling-header") {
+                        val topLabel = stringResource(R.string.watch_scroll_to_top)
+                        WatchScrollingHeader(headerTitle.takeIf { showHeaderTitle }, headerLeftLabel, headerLeftGlyph,
+                            onLeft = { if (headerMayUse()) onHeaderLeft() }, clockDescription = { "$it, $topLabel" },
+                            onScrollToTop = { if (headerMayUse()) listState.requestScrollToItem(0) })
+                        if (headerRightLabel != null && onHeaderRight != null) WatchActionRow(headerRightLabel,
+                            enabled = headerRightEnabled, onClick = { if (headerMayUse()) onHeaderRight() })
+                    }
+                    content()
                 }
-                content()
             }
         }
         if (fixedHeader) {
@@ -2511,6 +2534,13 @@ private fun LazyListScope.treeContent(state: ProbeUiState, viewModel: ProbeViewM
 }
 
 private data class PlaybackMetadataLabels(val title: String, val artist: String, val album: String, val localTrack: Boolean)
+
+private fun libraryCurrentTrackKey(state: ProbeUiState, entry: PlaylistEntryUiState): TrackKey? {
+    val playback = state.playback
+    if (!playback.isConnected || !playback.hasMedia || playback.mediaId.isNullOrBlank() ||
+        entry.queueIssue != null || entry.queue?.currentEntryId != playback.mediaId) return null
+    return entry.playingTrack?.trackKey
+}
 
 @Composable
 private fun playbackMetadataLabels(state: ProbeUiState, entry: PlaylistEntryUiState): PlaybackMetadataLabels {

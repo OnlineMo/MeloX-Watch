@@ -34,13 +34,17 @@ import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchViewModel
 
 /** Activity 管理可见性；滚动导致 lazy 行摘除时不丢弃选择。 */
 @Composable
-fun FileOperationsControls(viewId: String?, model: FileOperationsViewModel = rememberWatchViewModel(FileOperationsViewModel::class.java)) {
+fun FileOperationsControls(viewId: String?, model: FileOperationsViewModel = rememberWatchViewModel(FileOperationsViewModel::class.java),
+    expanded: Boolean? = null, showToggle: Boolean = true) {
     val state by model.state.collectAsStateWithLifecycle()
-    var expanded by remember { mutableStateOf(false) }
+    var internalExpanded by remember { mutableStateOf(false) }
+    val controlsExpanded = expanded ?: internalExpanded
     val idle = !state.working
+    val attention = state.working || state.issue != null || state.runtime is FileOperationsState.Unavailable ||
+        (state.runtime as? FileOperationsState.Ready)?.recoveryRequired == true
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        WatchActionRow(stringResource(R.string.file_manage), idle, onClick = { expanded = !expanded })
-        if (!expanded && state.preview == null && state.progress == null && state.editor == null && state.draft == null) return@Column
+        if (showToggle) WatchActionRow(stringResource(R.string.file_manage), idle, onClick = { internalExpanded = !internalExpanded })
+        if (!controlsExpanded && !attention && state.preview == null && state.progress == null && state.editor == null && state.draft == null) return@Column
         when (val runtime = state.runtime) {
             FileOperationsState.Loading -> WatchText(stringResource(R.string.library_loading))
             is FileOperationsState.Unavailable -> {
