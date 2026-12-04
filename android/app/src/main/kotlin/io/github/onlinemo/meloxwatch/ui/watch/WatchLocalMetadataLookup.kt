@@ -198,7 +198,7 @@ private fun MetadataQueryField(label: String, value: String, enabled: Boolean, o
                 fontSize = 16.sp, lineHeight = 22.sp), cursorBrush = SolidColor(colors.text),
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { keyboard?.hide(); focus.clearFocus() }),
-            modifier = Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
+            modifier = Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape).watchHeaderBackdropChanges()
                 .background(colors.surface).border(if (focused) 2.dp else 1.dp,
                     if (focused) colors.focus else colors.outline, shape)
                 .semantics { contentDescription = label }.padding(watchSpacing(12.dp)))
@@ -226,9 +226,9 @@ private fun metadataArtworkPreview(preview: LocalMetadataPreview, bitmaps: Theme
         if (enabled && image != null) Image(image,
             stringResource(R.string.metadata_lookup_artwork_description,
                 preview.candidate.title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.metadata_lookup_unknown_title)),
-            Modifier.size(edge).clip(RoundedCornerShape(watchSpacing(8.dp))).background(colors.surface),
+            Modifier.size(edge).clip(RoundedCornerShape(watchSpacing(8.dp))).watchHeaderBackdropChanges().background(colors.surface),
             contentScale = ContentScale.Fit)
-        else Box(Modifier.size(edge).clip(RoundedCornerShape(watchSpacing(8.dp))).background(colors.surface))
+        else Box(Modifier.size(edge).clip(RoundedCornerShape(watchSpacing(8.dp))).watchHeaderBackdropChanges().background(colors.surface))
     }
     if (enabled && image == null && !unavailable) WatchText(stringResource(R.string.metadata_lookup_preview_pending))
     if (enabled && unavailable) {

@@ -56,6 +56,7 @@ internal object BackupPreferencesCodec {
     private val appearanceFields = setOf("scalePercent", "horizontalMarginDp", "verticalMarginDp", "compactPlaybackTitle", "lyricsKeepBright", "language")
     private val appearanceV2Fields = appearanceFields + setOf("appearanceVersion", "shrinkPaused", "showArtist")
     private val appearanceV3Fields = appearanceV2Fields + "showVolumeButton"
+    private val appearanceV4Fields = appearanceV3Fields + "dynamicBlurEnabled"
     private val displayFields = setOf("textSizeSp", "blockSpacingDp", "alignment", "anchorFraction", "horizontalMarginDp",
         "showTranslation", "emphasizeWords", "legacyKeepScreenOn")
     private const val DISPLAY_VERSION = 2L
@@ -147,12 +148,14 @@ internal object BackupPreferencesCodec {
             "verticalMarginDp" to BackupCell.Integer(value.verticalMarginDp.toLong()), "compactPlaybackTitle" to BackupCell.Flag(value.compactPlaybackTitle),
             "lyricsKeepBright" to BackupCell.Flag(value.lyricsKeepBright), "language" to BackupCell.Text(value.language.name),
         )
-        if (value.hasLegacyPlaybackDisplay) return preference("appearance", legacy)
+        if (value.dynamicBlurEnabled && value.hasLegacyPlaybackDisplay) return preference("appearance", legacy)
         val extended = legacy + mapOf(
-            "appearanceVersion" to BackupCell.Integer(if (value.showVolumeButton) 2L else 3L),
+            "appearanceVersion" to BackupCell.Integer(if (!value.dynamicBlurEnabled) 4L else if (value.showVolumeButton) 2L else 3L),
             "shrinkPaused" to BackupCell.Flag(value.shrinkPaused), "showArtist" to BackupCell.Flag(value.showArtist),
         )
-        return preference("appearance", if (value.showVolumeButton) extended
+        return preference("appearance", if (!value.dynamicBlurEnabled) extended + mapOf(
+            "showVolumeButton" to BackupCell.Flag(value.showVolumeButton), "dynamicBlurEnabled" to BackupCell.Flag(false),
+        ) else if (value.showVolumeButton) extended
             else extended + ("showVolumeButton" to BackupCell.Flag(false)))
     }
 
@@ -162,6 +165,7 @@ internal object BackupPreferencesCodec {
         return when (version.value) {
             2L -> appearanceV2Fields
             3L -> appearanceV3Fields
+            4L -> appearanceV4Fields
             else -> throw BackupException(BackupIssue.UNSUPPORTED_VERSION)
         }
     }
@@ -174,10 +178,12 @@ internal object BackupPreferencesCodec {
             record.int("verticalMarginDp"), record.flag("compactPlaybackTitle"), record.flag("lyricsKeepBright"),
             enum<AppLanguage>(record.text("language")), if (extended) record.flag("shrinkPaused") else false,
             if (extended) record.flag("showArtist") else true,
-            if (fields == appearanceV3Fields) record.flag("showVolumeButton") else true)
+            if (fields == appearanceV3Fields || fields == appearanceV4Fields) record.flag("showVolumeButton") else true,
+            if (fields == appearanceV4Fields) record.flag("dynamicBlurEnabled") else true)
         // 中性扩展必须继续使用原 envelope，保证旧 journal/current 的精确内容不变。
         if (fields == appearanceV2Fields && value.hasLegacyPlaybackDisplay) reject()
         if (fields == appearanceV3Fields && value.showVolumeButton) reject()
+        if (fields == appearanceV4Fields && value.dynamicBlurEnabled) reject()
         return value
     }
 

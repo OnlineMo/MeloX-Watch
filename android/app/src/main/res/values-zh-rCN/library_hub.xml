@@ -4,4 +4,11 @@
     <string name="library_hub_counts">曲目：%1$d · 来源：%2$d</string>
     <string name="library_hub_browse">浏览</string>
     <string name="library_hub_back">本地音乐首页</string>
+    <string name="library_hub_connect">接入</string>
+    <string name="library_hub_connect_subtitle">选择文件夹、导入文件</string>
+    <plurals name="library_hub_song_sources">
+        <item quantity="other">首本地歌曲 · %1$d 个来源</item>
+    </plurals>
+    <string name="library_hub_songs">首本地歌曲</string>
+    <string name="library_hub_listening_minutes">分钟有效聆听</string>
 </resources>

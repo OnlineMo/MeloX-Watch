@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,6 +25,25 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [30], manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ThemeBitmapOwnerTest {
+    @Test fun pagerPinRetainsTheSameNativeBudgetUntilItsLastDrawIsRetired() {
+        val owner = ThemeBitmapOwner(limitBytes = 1_024)
+        val lease = nativeBackgroundBitmap(owner, "outgoing", 16, 16) { _, _ -> Color.RED }
+        val pin = checkNotNull(lease.retain())
+        lease.close()
+        assertNull(lease.retain())
+        Fixture.expect(ThemeIssue.BUSY) { owner.reserve(1) }
+        assertEquals(1, owner.usage().leases)
+        assertEquals(1_024L, owner.usage().occupiedBytes)
+        pin.close()
+        pin.close()
+        val next = owner.reserve(1)
+        try {
+            assertEquals(0, owner.usage().leases)
+            assertEquals(1L, owner.usage().occupiedBytes)
+            assertFalse(lease.bitmap.isRecycled)
+        } finally { next.close() }
+    }
+
     @Test fun nativeAllocationIsReservedBeforePublicationAndAnUnleasedCacheCanBeEvicted() {
         val owner = ThemeBitmapOwner(limitBytes = 1_024)
         val lease = nativeBackgroundBitmap(owner, "first", 16, 16) { _, _ -> Color.RED }

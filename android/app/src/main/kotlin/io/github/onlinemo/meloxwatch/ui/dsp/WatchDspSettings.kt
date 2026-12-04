@@ -44,7 +44,6 @@ import io.github.onlinemo.meloxwatch.ui.DspVisibleFontText
 import io.github.onlinemo.meloxwatch.playback.dsp.BuiltinDspPresets
 import io.github.onlinemo.meloxwatch.playback.dsp.DspActualState
 import io.github.onlinemo.meloxwatch.playback.dsp.DspLimits
-import io.github.onlinemo.meloxwatch.playback.dsp.DspPreset
 import io.github.onlinemo.meloxwatch.playback.dsp.DspRuntimeIssue
 import io.github.onlinemo.meloxwatch.playback.dsp.DspSettings
 import io.github.onlinemo.meloxwatch.playback.dsp.DspSettingsIssue
@@ -88,8 +87,14 @@ internal fun WatchDspSettings(
         state.storageIssue?.let { WatchText(stringResource(settingsIssueText(it)), error = true) }
         state.editorIssue?.let { WatchText(stringResource(editorIssueText(it)), error = true) }
         if (state.savedFeedback) WatchText(stringResource(R.string.dsp_saved))
-        if (state.requiresRead || state.storageIssue != null) {
+        if (state.requiresRead || state.storageIssue != null || state.recoveredDraft != null && !state.recoveredReadReady) {
             WatchActionRow(stringResource(R.string.dsp_read), !state.working && !state.backupBusy, onClick = model::retryRead)
+        }
+        if (state.recoveredDraft != null) {
+            WatchText(stringResource(R.string.dsp_recovered_draft))
+            WatchActionRow(stringResource(R.string.dsp_review_draft), state.recoveredReadReady && !state.working && !state.backupBusy,
+                onClick = model::reviewRecoveredDraft)
+            WatchActionRow(stringResource(R.string.dsp_discard_draft), !state.working, onClick = model::cancel)
         }
         val recoveryToken = state.saved.recoveryToken
         if (state.saved.issue == DspSettingsIssue.INVALID_SETTINGS && recoveryToken != null) {
@@ -177,8 +182,8 @@ private fun EqualizerSettings(draft: DspSettings, actual: DspActualState, editab
 private fun PresetSettings(state: DspEditorState, model: DspViewModel, fontText: DspVisibleFontText?) {
     WatchSettingTitle(stringResource(R.string.dsp_presets))
     val draft = state.draft ?: return
-    var name by remember { mutableStateOf("") }
-    var renameTarget by remember(state.baseRevision) { mutableStateOf<DspPreset?>(null) }
+    val name = state.presetName
+    val renameTarget = state.renamePresetId
     var deleteId by remember(state.baseRevision) { mutableStateOf<String?>(null) }
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(watchSpacing(8.dp))) {
         for (preset in BuiltinDspPresets.values) {
@@ -195,10 +200,8 @@ private fun PresetSettings(state: DspEditorState, model: DspViewModel, fontText:
                         onSelect = { model.selectPreset(preset.id) })
                 }
                 VisibleDspPresetText(fontText, preset.id, DspNamedTextRole.RENAME, preset.name) {
-                    WatchActionRow(stringResource(R.string.dsp_rename_preset, preset.name), state.editable, onClick = {
-                        renameTarget = preset
-                        name = preset.name
-                    })
+                    WatchActionRow(stringResource(R.string.dsp_rename_preset, preset.name), state.editable,
+                        onClick = { model.beginPresetRename(preset.id) })
                 }
                 VisibleDspPresetText(fontText, preset.id, DspNamedTextRole.REPLACE, preset.name) {
                     WatchActionRow(stringResource(R.string.dsp_replace_curve, preset.name), state.editable,
@@ -220,20 +223,14 @@ private fun PresetSettings(state: DspEditorState, model: DspViewModel, fontText:
             }
         }
     }
-    PresetNameInput(name, state.editable, fontText) { if (it.length <= DspLimits.MAX_NAME_CHARACTERS) name = it }
+    PresetNameInput(name, state.editable, fontText, model::updatePresetName)
     val renaming = renameTarget
     if (renaming != null) {
-        WatchActionRow(stringResource(R.string.dsp_rename), state.editable && name.isNotBlank(), onClick = {
-            model.renamePreset(renaming.id, name)
-            renameTarget = null
-        })
-        WatchActionRow(stringResource(R.string.dsp_keep), state.editable, onClick = {
-            renameTarget = null
-            name = ""
-        })
+        WatchActionRow(stringResource(R.string.dsp_rename), state.editable && name.isNotBlank(), onClick = model::commitPresetName)
+        WatchActionRow(stringResource(R.string.dsp_keep), state.editable, onClick = model::cancelPresetName)
     } else {
         WatchActionRow(stringResource(R.string.dsp_named_draft), state.editable && name.isNotBlank(),
-            onClick = { model.saveNamedPreset(name) })
+            onClick = model::commitPresetName)
     }
     WatchText(stringResource(R.string.dsp_named_note))
 }
@@ -397,4 +394,5 @@ private fun editorIssueText(issue: DspEditorIssue): Int = when (issue) {
     DspEditorIssue.PRESET_LIMIT -> R.string.dsp_preset_limit
     DspEditorIssue.PREVIEW_CONFLICT -> R.string.dsp_conflict
     DspEditorIssue.READ_REQUIRED -> R.string.dsp_read
+    DspEditorIssue.DRAFT_CONFLICT -> R.string.dsp_recovered_conflict
 }

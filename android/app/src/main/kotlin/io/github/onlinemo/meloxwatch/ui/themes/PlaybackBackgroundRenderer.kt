@@ -155,8 +155,8 @@ class PlaybackBackgroundRenderer(
                 if (blur != 0) {
                     val scratch = IntArray(outputPixels)
                     repeat(3) {
-                        boxBlur(output, scratch, size.width, size.height, blur, horizontal = true, signal = signal)
-                        boxBlur(scratch, output, size.width, size.height, blur, horizontal = false, signal = signal)
+                        boxBlurRgb(output, scratch, size.width, size.height, blur, horizontal = true, signal = signal)
+                        boxBlurRgb(scratch, output, size.width, size.height, blur, horizontal = false, signal = signal)
                     }
                 }
             }
@@ -267,34 +267,6 @@ class PlaybackBackgroundRenderer(
         return rgb(red / 64, green / 64, blue / 64)
     }
 
-    private fun boxBlur(input: IntArray, output: IntArray, width: Int, height: Int, radius: Int, horizontal: Boolean, signal: CancellationSignal) {
-        val rows = if (horizontal) height else width
-        val columns = if (horizontal) width else height
-        val count = radius * 2 + 1
-        fun pixel(row: Int, column: Int): Int = if (horizontal) input[row * width + column] else input[column * width + row]
-        for (row in 0 until rows) {
-            signal.throwIfCanceled()
-            var red = 0
-            var green = 0
-            var blue = 0
-            for (offset in -radius..radius) {
-                val color = pixel(row, offset.coerceIn(0, columns - 1))
-                red += color ushr 16 and 255
-                green += color ushr 8 and 255
-                blue += color and 255
-            }
-            for (column in 0 until columns) {
-                val index = if (horizontal) row * width + column else column * width + row
-                output[index] = rgb(red / count, green / count, blue / count)
-                val before = pixel(row, (column - radius).coerceIn(0, columns - 1))
-                val after = pixel(row, (column + radius + 1).coerceIn(0, columns - 1))
-                red += (after ushr 16 and 255) - (before ushr 16 and 255)
-                green += (after ushr 8 and 255) - (before ushr 8 and 255)
-                blue += (after and 255) - (before and 255)
-            }
-        }
-    }
-
     private fun sample(source: IntArray, width: Int, height: Int, x: Double, y: Double): Int {
         val boundedX = x.coerceIn(0.0, (width - 1).toDouble())
         val boundedY = y.coerceIn(0.0, (height - 1).toDouble())
@@ -331,6 +303,36 @@ class PlaybackBackgroundRenderer(
         )
     }
 }
+
+/** 共用现有滑动 RGB pass，保留每行的实际工作取消检查。 */
+internal fun boxBlurRgb(input: IntArray, output: IntArray, width: Int, height: Int, radius: Int, horizontal: Boolean, signal: CancellationSignal) {
+    val rows = if (horizontal) height else width
+    val columns = if (horizontal) width else height
+    val count = radius * 2 + 1
+    fun pixel(row: Int, column: Int): Int = if (horizontal) input[row * width + column] else input[column * width + row]
+    for (row in 0 until rows) {
+        signal.throwIfCanceled()
+        var red = 0
+        var green = 0
+        var blue = 0
+        for (offset in -radius..radius) {
+            val color = pixel(row, offset.coerceIn(0, columns - 1))
+            red += color ushr 16 and 255
+            green += color ushr 8 and 255
+            blue += color and 255
+        }
+        for (column in 0 until columns) {
+            val index = if (horizontal) row * width + column else column * width + row
+            output[index] = 0xff000000.toInt() or ((red / count) shl 16) or ((green / count) shl 8) or (blue / count)
+            val before = pixel(row, (column - radius).coerceIn(0, columns - 1))
+            val after = pixel(row, (column + radius + 1).coerceIn(0, columns - 1))
+            red += (after ushr 16 and 255) - (before ushr 16 and 255)
+            green += (after ushr 8 and 255) - (before ushr 8 and 255)
+            blue += (after and 255) - (before and 255)
+        }
+    }
+}
+
 
 internal data class RenderSize(val width: Int, val height: Int)
 

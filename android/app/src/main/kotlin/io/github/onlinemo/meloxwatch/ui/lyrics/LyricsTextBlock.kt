@@ -68,6 +68,7 @@ import io.github.onlinemo.meloxwatch.data.lyrics.LyricsTimedLine
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsWordPosition
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsWordAnimationQuality
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
+import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchAppearance
 import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 
 /**
@@ -167,6 +168,7 @@ internal fun LyricsTextBlock(
     val shape = RoundedCornerShape(8.dp)
     val alignment = if (options.alignment == LyricsAlignment.CENTER) TextAlign.Center else TextAlign.Start
     val effects = options.effects
+    val dynamicBlur = LocalWatchAppearance.current.dynamicBlurEnabled
     val unfocused = (!active || browsing && effects.uniformBrowseDim) && !pressed && !focused
     val actualProgress = wordProgress?.takeIf { it.isFinite() && it in 0.0..1.0 &&
         wordRange != null && wordDurationMs != null && wordDurationMs > 0L && options.emphasizeWords }
@@ -213,7 +215,7 @@ internal fun LyricsTextBlock(
             textLayout?.getPathForRange(0, prefixEnd)
         } else null
     }
-    val haloRadius = if (unfocused) {
+    val haloRadius = if (dynamicBlur && unfocused) {
         (effects.baseBlurIntensity * 2f + effects.distanceBlurIntensity * lineDistance.coerceIn(0, 6) * 2f).coerceAtMost(8f)
     } else 0f
     val density = LocalDensity.current
@@ -224,7 +226,7 @@ internal fun LyricsTextBlock(
             BlurEffect(blurRadius, blurRadius, TileMode.Decal)
         } else null
     }
-    val glyphModifier = Modifier.graphicsLayer { renderEffect = glyphBlur }
+    val glyphModifier = if (glyphBlur == null) Modifier else Modifier.graphicsLayer { renderEffect = glyphBlur }
     val longNote = actualProgress != null && wordDurationMs != null && wordDurationMs >= effects.longToneThresholdMs
     val intent = if (onPreview == null) Modifier else Modifier.clickable(
         interactionSource = interaction,
@@ -267,7 +269,7 @@ internal fun LyricsTextBlock(
                     val left = if (slice.rightToLeft) slice.bounds.right - width else slice.bounds.left
                     val right = if (slice.rightToLeft) slice.bounds.right else slice.bounds.left + width
                     val expansion = if (longNote) effects.longToneExpansion * (fillProgress ?: 0f) else 0f
-                    val glow = if (longNote && effects.glowEnabled && effects.glowIntensity > 0f) {
+                    val glow = if (dynamicBlur && longNote && effects.glowEnabled && effects.glowIntensity > 0f) {
                         Shadow(highlight.copy(alpha = 0.6f), Offset.Zero, 6.dp.toPx() * effects.glowIntensity)
                     } else null
                     withTransform({ scale(1f + expansion, 1f + expansion, slice.bounds.center) }) {
