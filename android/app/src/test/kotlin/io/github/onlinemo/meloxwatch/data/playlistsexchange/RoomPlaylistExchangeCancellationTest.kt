@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -208,9 +209,26 @@ class RoomPlaylistExchangeCancellationTest : RoomPlaylistExchangeFixture() {
             withTimeout(2_000L) { providerIo.awaitIdle() }
             provider.beforeOpen = null
             // 正常清理验证目标保护和真实租约退休；100ms虚拟预算不度量宿主调度。
-            withTimeout(2_000L) {
-                withContext(cleanupDispatcher) {
-                    expectIssue(PlaylistIssue.SOURCE_CHANGED) { exchange.closePreview("late-remapped-cleanup") }
+            val closing = async(Dispatchers.Default) {
+                runCatching {
+                    withContext(cleanupDispatcher) {
+                        expectIssue(PlaylistIssue.SOURCE_CHANGED) { exchange.closePreview("late-remapped-cleanup") }
+                    }
+                }
+            }
+            try {
+                withTimeout(2_000L) { closing.await() }.getOrThrow()
+            } finally {
+                if (!closing.isCompleted) withContext(NonCancellable) {
+                    closing.cancel()
+                    withTimeout(2_000L) {
+                        while (!closing.isCompleted) {
+                            cleanupClock.advanceTimeBy(100L)
+                            cleanupClock.runCurrent()
+                            yield()
+                        }
+                        closing.join()
+                    }
                 }
             }
             assertTrue(foreign.readBytes().contentEquals(foreignBytes))
