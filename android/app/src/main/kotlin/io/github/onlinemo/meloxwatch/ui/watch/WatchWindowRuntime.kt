@@ -44,6 +44,7 @@ internal fun lyricsKeepBrightRequested(
 @MainThread
 internal class WatchWindowRuntime(
     private val activity: ComponentActivity,
+    private val onPowerChanged: () -> Unit = {},
     private val onVisibilityChanged: (WatchWindowVisibility) -> Unit = {},
 ) : AutoCloseable {
     private val power = activity.getSystemService(PowerManager::class.java)
@@ -241,7 +242,13 @@ internal class WatchWindowRuntime(
                 }
             } catch (_: RuntimeException) { null }
             val powerSave = try { power?.isPowerSaveMode } catch (_: RuntimeException) { null }
-            if (isCurrent()) mutablePowerState.value = WatchPowerSnapshot(battery, powerSave)
+            if (isCurrent()) {
+                val next = WatchPowerSnapshot(battery, powerSave)
+                if (mutablePowerState.value != next) {
+                    mutablePowerState.value = next
+                    onPowerChanged()
+                }
+            }
         }
 
         override fun close() {

@@ -175,9 +175,12 @@ class RoomPlaylistExchangeCancellationTest : RoomPlaylistExchangeFixture() {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test fun aLateRemappedTargetIsProtectedAndTheSettledCleanupDoesNotPermanentlyBlockAnotherSelection() = runBlocking {
         withTimeout(15_000L) {
-            exchange = exchangeController(cleanupTimeoutMs = 100L)
+            val cleanupClock = TestCoroutineScheduler()
+            val cleanupDispatcher = UnconfinedTestDispatcher(cleanupClock)
+            exchange = exchangeController(cleanupTimeoutMs = 100L, cleanupDispatcher = cleanupDispatcher)
             val original = createOrdinary()
             val view = playlists.openView(original.playlistId)
             val document = output("late-remapped-export")
@@ -191,12 +194,25 @@ class RoomPlaylistExchangeCancellationTest : RoomPlaylistExchangeFixture() {
             }
             try {
                 entered.await()
-                withTimeout(2_000L) { caller.cancelAndJoin() }
+                withTimeout(2_000L) {
+                    val cancellation = async { caller.cancelAndJoin() }
+                    while (!cancellation.isCompleted) {
+                        cleanupClock.advanceTimeBy(100L)
+                        cleanupClock.runCurrent()
+                        yield()
+                    }
+                    cancellation.await()
+                }
                 provider.document = foreign
             } finally { release.countDown() }
             withTimeout(2_000L) { providerIo.awaitIdle() }
             provider.beforeOpen = null
-            expectIssue(PlaylistIssue.SOURCE_CHANGED) { exchange.closePreview("late-remapped-cleanup") }
+            // 正常清理验证目标保护和真实租约退休；100ms虚拟预算不度量宿主调度。
+            withTimeout(2_000L) {
+                withContext(cleanupDispatcher) {
+                    expectIssue(PlaylistIssue.SOURCE_CHANGED) { exchange.closePreview("late-remapped-cleanup") }
+                }
+            }
             assertTrue(foreign.readBytes().contentEquals(foreignBytes))
             assertTrue(documentFile.length() > 0L)
             assertNoPrivateStages()

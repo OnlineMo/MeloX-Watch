@@ -235,6 +235,9 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdropHost
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchHeaderBackdropHost
 import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdropSource
 import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchHeaderBackdrop
+import io.github.onlinemo.meloxwatch.ui.watch.WatchToastPresentation
+import io.github.onlinemo.meloxwatch.ui.watch.WatchToastScene
+import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchToastVisual
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackVisualMemory
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackVisualMemory
 import io.github.onlinemo.meloxwatch.ui.watch.HeroTransport
@@ -329,6 +332,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var appearancePickerViewModel: ProbeAppearancePickerViewModel
     private lateinit var lyricsDisplayViewModel: ProbeLyricsDisplayViewModel
     private var watchWindowRuntime: WatchWindowRuntime? = null
+    private var toastPresentation: WatchToastPresentation? = null
     private var pageRuntime: ProbePageRuntime? = null
     private var edgeBackAdmission: ProbeEdgeBackAdmission? = null
     private val initialEdgeUiEpoch = Any()
@@ -448,7 +452,8 @@ class MainActivity : ComponentActivity() {
             }
         })[PlaylistEntryViewModel::class.java]
         var exactCallbacks: ProbeActivityUiCallbacks? = null
-        val exactWindow = WatchWindowRuntime(this) { visibility ->
+        val exactWindow = WatchWindowRuntime(this, onPowerChanged = { toastPresentation?.policyChanged() }) { visibility ->
+            toastPresentation?.visibilityChanged()
             if (uiPresentationBinding?.isCurrent == true) {
                 probeViewModel.setWindowFocused(visibility.focused)
                 probeViewModel.setWindowPresented(visibility.visible)
@@ -679,6 +684,13 @@ class MainActivity : ComponentActivity() {
         uiPresentationBinding?.isCurrent == true && edgeBackUiEpoch === epoch
 
     internal fun currentEdgeBackDrawingScope(): ProbeEdgeBackScope? = edgeBackAdmission?.currentDrawingScope()
+    internal fun bindToastPresentation(exact: WatchToastPresentation): AutoCloseable {
+        if (toastPresentation !== exact) { toastPresentation?.close(); toastPresentation = exact }
+        return AutoCloseable {
+            exact.close()
+            if (toastPresentation === exact) toastPresentation = null
+        }
+    }
     internal fun onEdgeBackDrawingLost(surface: ProbeEdgeBackSurfaceLease) { edgeBackAdmission?.onDrawingLost(surface) }
     internal fun beginEdgeBack(selection: ProbePageRuntime.SelectionBinding, imeVisible: Boolean,
         geometry: WatchEdgeBackGeometry?, drawing: ProbeEdgeBackDrawing, eligible: () -> Boolean): Any? {
@@ -713,7 +725,7 @@ class MainActivity : ComponentActivity() {
             appearanceViewModel.state.value.busy || dspViewModel.state.value.working || metingSettingsViewModel.state.value.working ||
             aboutViewModel.state.value.working ||
             backupViewModel.state.value.working || playlistsViewModel.uiState.value.saving || playlistEntryViewModel.uiState.value.saving ||
-            fileOperationsViewModel.state.value.working || libraryViewModel.uiState.value.sortSaving || sourcesViewModel.uiState.value.working) return true
+            fileOperationsViewModel.state.value.busy || libraryViewModel.uiState.value.sortSaving || sourcesViewModel.uiState.value.working) return true
         val files = fileOperationsViewModel.state.value
         val local = libraryViewModel.uiState.value
         val source = sourcesViewModel.uiState.value
@@ -723,7 +735,7 @@ class MainActivity : ComponentActivity() {
             ProbePage.ONLINE, ProbePage.LISTEN_NOW -> onlineViewModel.edgeBackBlocked
             ProbePage.SEARCH -> onlineViewModel.edgeBackBlocked || local.playDraft != null || local.playPreparing
             ProbePage.LIBRARY -> local.sortEdit != null || local.playDraft != null || local.playPreparing ||
-                files.draft != null || files.editor != null || files.preview != null || files.recovery != null ||
+                files.batch != null || files.draft != null || files.editor != null || files.preview != null || files.recovery != null ||
                 local.screen == LibraryScreen.SOURCES && (source.selected != null || source.importPreview != null ||
                     source.removePreview != null || source.relinkPreview != null || source.relinkUndoPreview != null ||
                     source.filterDraft != null || source.awaitingPicker || source.drainingPicker)
@@ -960,6 +972,19 @@ private fun ProbeApp(
         val actual by watchWindowRuntime.powerState.collectAsStateWithLifecycle()
         actual
     } else WatchPowerSnapshot()
+    val toast = remember(watchWindowRuntime, activityBinding) {
+        WatchToastPresentation(
+            canPresent = { activityBinding.isCurrent && watchWindowRuntime.visibility.value.visible },
+            canBlur = { appearanceViewModel.state.value.appearance.effective.dynamicBlurEnabled &&
+                watchWindowRuntime.powerState.value.powerSaveMode != true },
+        )
+    }
+    DisposableEffect(toast) {
+        val binding = activity.bindToastPresentation(toast)
+        onDispose { binding.close() }
+    }
+    SideEffect { toast.policyChanged() }
+    val toastVisual = rememberWatchToastVisual(toast, presented && edgeUiVisible && powerSnapshot.powerSaveMode != true)
     LaunchedEffect(about.pickerRequest, state.page, presented) {
         if (presented && state.page == ProbePage.HELP) about.pickerRequest?.let(launchHelpExportPicker)
     }
@@ -1181,6 +1206,7 @@ private fun ProbeApp(
         retryStorage = backupViewModel::retryStorage)
     val back: () -> Unit = {
         when {
+            state.page == ProbePage.LIBRARY && fileOperationsViewModel.state.value.batch != null -> fileOperationsViewModel.closeBatchAdd()
             state.page == ProbePage.RADIO && radioViewModel.back() -> Unit
             state.page == ProbePage.BACKUP && backup.targetPickerPending -> {
                 backupViewModel.pendingRelinkTargetRequest?.let { backupViewModel.relinkTargetPicked(it, null) }
@@ -1304,10 +1330,42 @@ private fun ProbeApp(
             fileOperationsViewModel.state.collectAsStateWithLifecycle().value
         } else null
         val libraryManagementVisible = libraryManagementExpanded || visibleFileManagement?.let {
-            it.working || it.preview != null || it.progress != null || it.editor != null || it.draft != null || it.issue != null ||
+            it.busy || it.batch != null || it.preview != null || it.progress != null || it.editor != null || it.draft != null || it.issue != null ||
                 it.runtime is io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationsState.Unavailable ||
                 (it.runtime as? io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationsState.Ready)?.recoveryRequired == true
         } == true
+        val batchResultContext = LocalContext.current
+        LaunchedEffect(exactPage, visiblePage, visibleFileManagement?.batch != null) {
+            if (page == ProbePage.LIBRARY && visiblePage && exactPage?.visibleNow == true) {
+                playlistEntryViewModel.onVisible(if (visibleFileManagement?.batch != null) PlaylistEntrySurface.OTHER else PlaylistEntrySurface.LIBRARY)
+            }
+        }
+        LaunchedEffect(exactPage, visiblePage, visibleFileManagement?.batchAddResult, visibleFileManagement?.batchMessage) {
+            val result = visibleFileManagement?.batchAddResult
+            val message = visibleFileManagement?.batchMessage
+            if (page == ProbePage.LIBRARY && visiblePage && exactPage?.visibleNow == true) {
+                if (result != null) {
+                    val commit = result.commit
+                    val text = when {
+                        commit.wasReplay -> batchResultContext.getString(R.string.watch_batch_result_replay, commit.addedCount, commit.duplicateCount)
+                        commit.addedCount > 0 -> batchResultContext.getString(R.string.watch_batch_result_added, commit.addedCount)
+                        else -> batchResultContext.getString(R.string.watch_batch_result_duplicate)
+                    }
+                    toast.submit("batch-result:${result.operationId}", text) {
+                        fileOperationsViewModel.acknowledgeBatchAddResult(result.operationId)
+                    }
+                } else if (message != null) {
+                    val text = when (message.notice) {
+                        io.github.onlinemo.meloxwatch.ui.fileoperations.LibraryBatchNotice.EMPTY_SELECTION -> R.string.watch_batch_empty_selection
+                        io.github.onlinemo.meloxwatch.ui.fileoperations.LibraryBatchNotice.CHOOSE_TARGET -> R.string.watch_batch_choose_target
+                        io.github.onlinemo.meloxwatch.ui.fileoperations.LibraryBatchNotice.READ_ONLY_TARGET -> R.string.playlist_error_automatic
+                    }
+                    toast.submit("batch-notice:${message.id}", batchResultContext.getString(text)) {
+                        fileOperationsViewModel.acknowledgeBatchMessage(message.id)
+                    }
+                }
+            }
+        }
         val headerBackdropHost = remember(exactPage, edgeDrawing) {
             WatchHeaderBackdropHost(exactPage, edgeDrawing, activity::currentEdgeBackDrawingScope)
         }
@@ -1419,7 +1477,9 @@ private fun ProbeApp(
                         else "$generation:${draft.action}:${draft.operationId}"
                     lane to queue.pageStart
                 }
-                ProbePage.LIBRARY -> if (library.level != LibraryLevel.BROWSE) library.level.name to 0L
+                ProbePage.LIBRARY -> visibleFileManagement?.batch?.let { batch ->
+                    "batch-add:${batch.draft.draftId}" to batch.pageStart
+                } ?: if (library.level != LibraryLevel.BROWSE) library.level.name to 0L
                     else "${library.level}:${library.screen}:${library.page?.view?.viewId}:${library.artworkRefreshPreview?.refreshId}" to library.pageStart
                 ProbePage.APPEARANCE -> appearanceSection.name to 0L
                 ProbePage.ONLINE, ProbePage.LISTEN_NOW -> "${online.screen}:${online.snapshot?.id}" to online.pageStart
@@ -1452,6 +1512,7 @@ private fun ProbeApp(
                 LocalWatchPowerSnapshot provides powerSnapshot,
                 LocalWatchHeaderBackdropHost provides headerBackdropHost,
                 LocalWatchPlaybackVisualMemory provides playbackVisualMemory.takeIf { page == ProbePage.PLAYBACK }) {
+            WatchToastScene(toast, visiblePage, protectsRoundRows, toastVisual) {
             if (page == ProbePage.BACKUP) {
                 val targetRequest = backupViewModel.pendingRelinkTargetRequest
                 if (targetRequest != null) {
@@ -1533,11 +1594,14 @@ private fun ProbeApp(
                             library.searchInputValid && !library.playPreparing && library.playDraft == null &&
                             library.playIssue == null && library.sortEdit == null &&
                             library.favoriteProjectionIssue == null &&
-                            visibleFileManagement?.let { !it.working && it.preview == null && it.editor == null && it.draft == null && it.issue == null } != false &&
+                            visibleFileManagement?.let {
+                                if (it.batch != null) !it.selectionCleanup
+                                else !it.busy && it.preview == null && it.editor == null && it.draft == null && it.issue == null
+                            } != false &&
                             (library.level != LibraryLevel.LOCAL_HOME || (!listening.loading && !listening.previousData && listening.issue == null)),
                         transparent = page == ProbePage.QUEUE,
                         headerTitle = stringResource(when (page) {
-                            ProbePage.LIBRARY -> libraryPageTitle(library)
+                            ProbePage.LIBRARY -> if (visibleFileManagement?.batch != null) R.string.watch_batch_add else libraryPageTitle(library)
                             ProbePage.APPEARANCE -> appearancePageTitle(appearanceSection)
                             else -> pageTitle(page)
                         }),
@@ -1949,6 +2013,7 @@ private fun ProbeApp(
                                 onSourceHelp = { viewModel.showPage(ProbePage.HELP) },
                                 onSourceTransfer = { viewModel.showPage(ProbePage.TRANSFER) },
                                 currentTrackKey = libraryCurrentTrackKey(state, playlistEntry), isPlaying = state.playback.isPlaying,
+                                fileOperations = visibleFileManagement, fileOperationsModel = fileOperationsViewModel,
                                 managementExpanded = libraryManagementExpanded, managementVisible = libraryManagementVisible,
                                 onManagementToggle = { if (exactPage?.visibleNow == true) libraryManagementExpanded = !libraryManagementExpanded },
                                 onOnline = {
@@ -1997,15 +2062,17 @@ private fun ProbeApp(
                     queuePanels.SaveableStateProvider(lane, listContent)
                 } else if (page == ProbePage.LIBRARY) {
                     // 固定三层各留一份滚动状态；搜索、视图换代仍按原分页围栏重置浏览层。
-                    libraryPanels.SaveableStateProvider(library.level.name, listContent)
+                    libraryPanels.SaveableStateProvider(if (visibleFileManagement?.batch != null) "BATCH_ADD" else library.level.name, listContent)
                 } else listContent()
+            }
             }
             }
             }
             if (page in setOf(ProbePage.LYRICS, ProbePage.LYRICS_FONTS, ProbePage.APPEARANCE)) renderContent()
             else ProbeThemeUiFonts(app, exactPage, appearance.theme,
                 probePageVisibleText(page, state, library, queue, playlists, playlistEntry, visibleKeys,
-                    online = online, meting = meting, about = about, dspText = dspText, listening = listening),
+                    online = online, meting = meting, about = about, dspText = dspText, listening = listening,
+                    libraryBatch = visibleFileManagement?.batch) + listOfNotNull(toast.message?.text.takeIf { visiblePage }),
                 textIssue = dspText.issue, onRetireText = retireDspText, content = renderContent)
         }
     }

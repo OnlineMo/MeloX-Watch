@@ -1,0 +1,30 @@
+<resources>
+    <string name="watch_batch_add">Add to Playlist</string>
+    <string name="watch_batch_add_detail">Append a selection to a playlist</string>
+    <string name="watch_batch_select_all">Select All</string>
+    <string name="watch_batch_clear_all">Deselect All</string>
+    <plurals name="watch_batch_selected_count">
+        <item quantity="one">Selected %1$d</item>
+        <item quantity="other">Selected %1$d</item>
+    </plurals>
+    <string name="watch_batch_targets">Target Playlist</string>
+    <string name="watch_batch_no_targets">Create a playlist from the library home before adding songs.</string>
+    <plurals name="watch_batch_target_count">
+        <item quantity="one">%1$d song</item>
+        <item quantity="other">%1$d songs</item>
+    </plurals>
+    <string name="watch_batch_tracks">Songs</string>
+    <string name="watch_batch_execute">Execute</string>
+    <string name="watch_batch_retry">Retry</string>
+    <string name="watch_batch_close">Close</string>
+    <string name="watch_batch_select_track">Select %1$s</string>
+    <string name="watch_batch_unselect_track">Deselect %1$s</string>
+    <string name="watch_batch_order">The selected songs keep their selection order in the playlist.</string>
+    <string name="watch_batch_first_targets">First playlists</string>
+    <string name="watch_batch_more_targets">More playlists</string>
+    <string name="watch_batch_empty_selection">No songs selected yet</string>
+    <string name="watch_batch_choose_target">Choose a target playlist</string>
+    <string name="watch_batch_result_added">Added %1$d songs</string>
+    <string name="watch_batch_result_duplicate">The selected songs are already in the playlist</string>
+    <string name="watch_batch_result_replay">Previous result: added %1$d · already present %2$d</string>
+</resources>

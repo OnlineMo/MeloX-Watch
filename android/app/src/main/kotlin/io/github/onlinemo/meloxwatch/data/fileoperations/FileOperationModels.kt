@@ -302,7 +302,7 @@ data class FileQueueRepairBinding(
     }
 }
 
-/** UI 草稿保存持久行或全选例外，不保存可执行确认，也不在内存物化完整列表。 */
+/** UI 草稿保存持久行或全选例外与重选尾序，不保存可执行确认，也不在内存物化完整列表。 */
 data class FileSelectionDraft(
     val draftId: String,
     val view: FileSelectionToken,
@@ -357,7 +357,10 @@ interface FileOperationJournal : AutoCloseable {
     fun toggleSelectionDraft(draftId: String, expectedRevision: Long, selected: FileSelectedTrack): FileSelectionDraft
     fun selectAllDraft(draftId: String, expectedRevision: Long, selected: Boolean): FileSelectionDraft
     fun draftExceptions(draftId: String, expectedRevision: Long, keys: List<TrackKey>): Set<TrackKey>
+    /** 全选基准序省略取消项和重选尾项；后者由 selectedDraftTailPage 独立供给。 */
+    fun draftBaseOmissions(draftId: String, expectedRevision: Long, keys: List<TrackKey>): Set<TrackKey>
     fun selectedDraftPage(draftId: String, expectedRevision: Long, afterOrdinal: Long?, limit: Int = FileOperationLimits.PAGE_SIZE): List<FileDraftTrack>
+    fun selectedDraftTailPage(draftId: String, expectedRevision: Long, afterOrdinal: Long?, limit: Int = FileOperationLimits.PAGE_SIZE): List<FileDraftTrack>
     fun retireSelectionDraft(draftId: String)
     fun retireOrphanDraftPage(activeDraftIds: Set<String>, afterDraftId: String?, limit: Int = FileOperationLimits.PAGE_SIZE): String?
     fun reclaimRetiredDraftPage(limit: Int = FileOperationLimits.PAGE_SIZE): Boolean

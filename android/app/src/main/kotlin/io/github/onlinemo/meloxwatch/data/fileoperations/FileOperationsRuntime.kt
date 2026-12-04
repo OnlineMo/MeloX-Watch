@@ -178,6 +178,8 @@ class FileOperationsRuntime(
     suspend fun selectAllDraft(draft: FileSelectionDraft, selected: Boolean) = initialized().selections.selectAll(draft, selected)
     suspend fun selectionMembership(draft: FileSelectionDraft, keys: List<TrackKey>) = initialized().selections.membership(draft, keys)
     suspend fun selectionProducer(draft: FileSelectionDraft) = initialized().selections.producer(draft)
+    suspend fun selectionDraftPage(draft: FileSelectionDraft, after: io.github.onlinemo.meloxwatch.data.library.LibraryCursor? = null,
+        before: io.github.onlinemo.meloxwatch.data.library.LibraryCursor? = null) = initialized().selections.page(draft, after, before)
     suspend fun closeSelectionDraft(draft: FileSelectionDraft) = initialized().selections.close(draft)
     suspend fun hasPendingSource(sourceId: String): Boolean {
         val ready = initialized()

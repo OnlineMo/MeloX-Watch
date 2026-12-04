@@ -1,0 +1,28 @@
+<resources>
+    <string name="watch_batch_add">加入歌单</string>
+    <string name="watch_batch_add_detail">将选择追加到一个歌单</string>
+    <string name="watch_batch_select_all">全选</string>
+    <string name="watch_batch_clear_all">取消全选</string>
+    <plurals name="watch_batch_selected_count">
+        <item quantity="other">已选 %1$d</item>
+    </plurals>
+    <string name="watch_batch_targets">目标歌单</string>
+    <string name="watch_batch_no_targets">还没有可添加的歌单，先在资料库首页新建一个。</string>
+    <plurals name="watch_batch_target_count">
+        <item quantity="other">%1$d 首</item>
+    </plurals>
+    <string name="watch_batch_tracks">曲目</string>
+    <string name="watch_batch_execute">执行</string>
+    <string name="watch_batch_retry">重试</string>
+    <string name="watch_batch_close">关闭</string>
+    <string name="watch_batch_select_track">选择 %1$s</string>
+    <string name="watch_batch_unselect_track">取消选择 %1$s</string>
+    <string name="watch_batch_order">选择顺序会保留为歌单成员顺序。</string>
+    <string name="watch_batch_first_targets">首批歌单</string>
+    <string name="watch_batch_more_targets">更多歌单</string>
+    <string name="watch_batch_empty_selection">还没有选择曲目</string>
+    <string name="watch_batch_choose_target">请选择目标歌单</string>
+    <string name="watch_batch_result_added">已加入 %1$d 首</string>
+    <string name="watch_batch_result_duplicate">所选歌曲已在歌单中</string>
+    <string name="watch_batch_result_replay">此前结果：新增 %1$d 项 · 已存在 %2$d 项</string>
+</resources>

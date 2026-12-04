@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
@@ -95,6 +96,8 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchStaticListItem
 import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsControls
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileSelectionTrackChoice
+import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsUiState
+import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsViewModel
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileTrackActions
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
@@ -134,7 +137,13 @@ fun LazyListScope.libraryContent(
     onManagementToggle: () -> Unit,
     currentTrackKey: TrackKey? = null,
     isPlaying: Boolean = false,
+    fileOperations: FileOperationsUiState? = null,
+    fileOperationsModel: FileOperationsViewModel? = null,
 ) {
+    if (fileOperations?.batch != null && fileOperationsModel != null) {
+        libraryBatchAddContent(fileOperations, fileOperationsModel)
+        return
+    }
     if (state.level == LibraryLevel.ROOT) {
         libraryRootContent(state, model, onOnline)
         return
@@ -252,8 +261,10 @@ fun LazyListScope.libraryContent(
                     }
                 }
                 item(key = "library:batch-add") {
-                    LibraryButton(pluralStringResource(R.plurals.playlist_entry_add_all, libraryPluralQuantity(page.view.totalCount),
-                        page.view.totalCount), state.canPlay && !playlistEntry.addPreparing) { onAddToPlaylist(page.view, null, null) }
+                    WatchNavigationRow(stringResource(R.string.watch_batch_add), WatchGlyph.PLUS,
+                        detail = stringResource(R.string.watch_batch_add_detail),
+                        enabled = state.canPlay && fileOperationsModel != null && fileOperations?.busy != true && !playlistEntry.addPreparing,
+                        onClick = { fileOperationsModel?.beginBatchAdd(page.view) })
                 }
                 item(key = "library:batch-library", contentType = WatchStaticListItem) {
                     LibraryNavigation(state, model)

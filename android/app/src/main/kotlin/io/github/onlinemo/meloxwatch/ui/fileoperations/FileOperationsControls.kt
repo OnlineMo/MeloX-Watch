@@ -39,8 +39,8 @@ fun FileOperationsControls(viewId: String?, model: FileOperationsViewModel = rem
     val state by model.state.collectAsStateWithLifecycle()
     var internalExpanded by remember { mutableStateOf(false) }
     val controlsExpanded = expanded ?: internalExpanded
-    val idle = !state.working
-    val attention = state.working || state.issue != null || state.runtime is FileOperationsState.Unavailable ||
+    val idle = !state.busy
+    val attention = state.busy || state.issue != null || state.runtime is FileOperationsState.Unavailable ||
         (state.runtime as? FileOperationsState.Ready)?.recoveryRequired == true
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (showToggle) WatchActionRow(stringResource(R.string.file_manage), idle, onClick = { internalExpanded = !internalExpanded })
@@ -168,13 +168,13 @@ fun FileOperationsControls(viewId: String?, model: FileOperationsViewModel = rem
 fun FileSelectionTrackChoice(track: LibraryTrack, model: FileOperationsViewModel = rememberWatchViewModel(FileOperationsViewModel::class.java)) {
     val state by model.state.collectAsStateWithLifecycle()
     if (state.draft != null) WatchSwitchRow(stringResource(R.string.file_select_track, track.title), track.trackKey in state.visibleSelected,
-        !state.working, { model.toggle(track.trackKey) })
+        !state.busy, { model.toggle(track.trackKey) })
 }
 
 @Composable
 fun FileTrackActions(track: LibraryTrack, revision: Long, model: FileOperationsViewModel = rememberWatchViewModel(FileOperationsViewModel::class.java)) {
     val state by model.state.collectAsStateWithLifecycle()
-    val idle = !state.working && state.draft == null
+    val idle = !state.busy && state.draft == null
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         WatchActionRow(stringResource(R.string.file_remove_index), idle, onClick = { model.prepareTrack(track, revision, FileOperationKind.REMOVE_FROM_INDEX) })
         WatchActionRow(stringResource(R.string.file_delete_original), idle, onClick = { model.prepareTrack(track, revision, FileOperationKind.DELETE_ORIGINAL) })
