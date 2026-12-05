@@ -71,6 +71,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -623,29 +624,66 @@ class LibraryViewModelSearchTest {
         val model = visibleModel()
         val page = checkNotNull(model.uiState.value.page)
         val committed = mutableListOf<LibraryQueueCommand>()
+        val navigation = mutableListOf<() -> Boolean>()
+        val dispatch: (LibraryQueueCommand) -> Unit = { command ->
+            committed += command
+            navigation += model.capturePlayNavigation(command)
+        }
         for (action in listOf(LibraryQueueAction.REPLACE_COMPLETE_LIST, LibraryQueueAction.REPLACE_SHUFFLED_LIST)) {
             val captured = QueueMode(shuffle = action == LibraryQueueAction.REPLACE_COMPLETE_LIST,
                 repeat = QueueRepeatMode.SINGLE, cycleLimit = 3)
             seedQueue(captured)
             model.cancelPlay()
-            model.preparePlay(null, action) { committed += it }
+            model.preparePlay(null, action, dispatch)
             val draft = checkNotNull(awaitState(model) { !it.playPreparing && it.playDraft?.submittedAction == action }.playDraft)
             assertEquals(captured.copy(shuffle = action == LibraryQueueAction.REPLACE_SHUFFLED_LIST), draft.command.mode)
             assertEquals(page.view.viewId, draft.command.viewId)
             assertEquals(101L, draft.command.viewCount)
             assertEquals(draft.command, committed.last())
+            assertTrue(navigation.last().invoke())
 
             seedQueue(QueueMode(shuffle = !draft.command.mode.shuffle, repeat = QueueRepeatMode.LIST, cycleLimit = 7))
-            model.confirmPlay(action) { committed += it }
+            model.confirmPlay(action, dispatch)
             assertEquals(draft.command, committed.last())
             assertEquals(draft.command, model.uiState.value.playDraft?.command)
+            assertTrue(navigation.last().invoke())
         }
         val captured = QueueMode(shuffle = true, repeat = QueueRepeatMode.SINGLE, cycleLimit = 4)
         seedQueue(captured)
         model.cancelPlay()
-        model.preparePlay(page.tracks.first().trackKey) { committed += it }
+        assertTrue(navigation.all { !it.invoke() })
+        model.preparePlay(page.tracks.first().trackKey, onCommit = dispatch)
         val row = checkNotNull(awaitState(model) { !it.playPreparing && it.playDraft != null }.playDraft)
         assertEquals(captured, row.command.mode)
+        assertFalse(model.capturePlayNavigation(row.command).invoke())
+        model.confirmPlay(LibraryQueueAction.INSERT_AND_PLAY, dispatch)
+        val cancelledNavigation = navigation.last()
+        assertTrue(cancelledNavigation())
+        model.cancelPlay()
+        assertFalse(cancelledNavigation())
+
+        val selected = page.tracks.first().trackKey
+        model.preparePlay(selected, LibraryQueueAction.INSERT_AND_PLAY, dispatch)
+        awaitState(model) { !it.playPreparing && it.playDraft?.submittedAction == LibraryQueueAction.INSERT_AND_PLAY }
+        val hiddenNavigation = navigation.last()
+        val owner = model.navigation.value
+        assertTrue(hiddenNavigation())
+        assertFalse(cancelledNavigation())
+        model.onHidden()
+        assertTrue(owner.isCurrent)
+        assertFalse(hiddenNavigation())
+        model.onVisible()
+        awaitState(model) { !it.loading && it.page != null && it.page.view != page.view }
+        assertSame(owner, model.navigation.value)
+        assertFalse(hiddenNavigation())
+
+        model.preparePlay(selected, LibraryQueueAction.INSERT_AND_PLAY, dispatch)
+        awaitState(model) { !it.playPreparing && it.playDraft?.submittedAction == LibraryQueueAction.INSERT_AND_PLAY }
+        assertTrue(navigation.last().invoke())
+        assertFalse(hiddenNavigation())
+        model.show(LibraryScreen.ALL)
+        assertFalse(owner.isCurrent)
+        assertFalse(navigation.last().invoke())
     }
 
     private suspend fun seedQueue(mode: QueueMode) {

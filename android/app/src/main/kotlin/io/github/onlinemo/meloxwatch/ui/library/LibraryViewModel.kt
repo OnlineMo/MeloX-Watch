@@ -884,6 +884,17 @@ class LibraryViewModel internal constructor(
         mutableState.update { it.copy(playPreparing = false, playDraft = null, playIssue = null) }
     }
 
+    /** A sent command's navigation belongs to this visit and submitted draft, not its durable queue receipt. */
+    internal fun capturePlayNavigation(command: LibraryQueueCommand): () -> Boolean {
+        val owner = mutableNavigation.value
+        val requestGeneration = generation
+        return {
+            val draft = mutableState.value.playDraft
+            visible && requestGeneration == generation && owner.isCurrent && owner === mutableNavigation.value &&
+                draft != null && draft.command == command && draft.submittedAction == command.action
+        }
+    }
+
     fun beginSort() {
         val state = mutableState.value
         if (!state.preferencesWritable) return
