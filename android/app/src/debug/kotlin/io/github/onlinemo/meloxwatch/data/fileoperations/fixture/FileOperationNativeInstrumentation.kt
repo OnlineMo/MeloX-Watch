@@ -28,7 +28,7 @@ class FileOperationNativeInstrumentation : Instrumentation() {
 
     override fun onCreate(arguments: Bundle?) {
         selected = arguments?.getString("case") ?: "all"
-        require(selected in setOf("all", "flac", "mp3"))
+        require(selected in setOf("all", "flac", "mp3", "wav"))
         start()
     }
 
@@ -37,6 +37,7 @@ class FileOperationNativeInstrumentation : Instrumentation() {
         try {
             if (selected in setOf("all", "flac")) verifyNative("flac", AudioWriteFixtures.flac(), "audio/flac")
             if (selected in setOf("all", "mp3")) verifyNative("mp3", AudioWriteFixtures.mp3(), "audio/mpeg")
+            if (selected in setOf("all", "wav")) verifyNative("wav", WaveWriteFixtures.pcm(), "audio/wav")
             result.putString("lp10_case", selected)
             result.putBoolean("physical_tag_bytes_verified", true)
             result.putBoolean("native_metadata_verified", true)
@@ -64,6 +65,7 @@ class FileOperationNativeInstrumentation : Instrumentation() {
             val command = FileOperationCommand.writeTags(AudioTagPatch(mapOf(
                 AudioTagField.TITLE to listOf("After"), AudioTagField.ARTISTS to listOf("Artist A", "Artist B"),
                 AudioTagField.TRACK_NUMBER to listOf("8/16"), AudioTagField.DISC_NUMBER to listOf("2"),
+                AudioTagField.YEAR to listOf("2026"), AudioTagField.GENRE to listOf("Vocal"),
             )))
             val target = base.copy(proof = adapter.inspect(base, command.kind, signal))
             val beforeDecode = decode(context, (checkNotNull(target.proof).uri).toUri())
@@ -77,6 +79,9 @@ class FileOperationNativeInstrumentation : Instrumentation() {
             check(after.fields["ARTIST"] == listOf("Artist A", "Artist B"))
             check(after.fields["ALBUM"] == listOf("Keep album"))
             check(after.fields["TRACKNUMBER"] == listOf("8/16"))
+            check(after.fields["DISCNUMBER"] == listOf("2"))
+            check(after.fields["DATE"] == listOf("2026"))
+            check(after.fields["GENRE"] == listOf("Vocal"))
             val metadata = MediaMetadataRetriever()
             try {
                 metadata.setDataSource(context, published.proof.uri.toUri())

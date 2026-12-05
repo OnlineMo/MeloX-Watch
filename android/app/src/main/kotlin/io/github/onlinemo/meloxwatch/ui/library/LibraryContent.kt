@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
@@ -87,7 +86,6 @@ import io.github.onlinemo.meloxwatch.playback.LibraryQueueCommand
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryStatus
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryUiState
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryViewModel
-import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistTrackControls
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchRowEdgeContext
 import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
@@ -100,7 +98,7 @@ import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsControls
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileSelectionTrackChoice
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsUiState
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsViewModel
-import io.github.onlinemo.meloxwatch.ui.fileoperations.FileTrackActions
+import io.github.onlinemo.meloxwatch.ui.fileoperations.fileTrackOperationContent
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
 import java.time.Instant
@@ -113,7 +111,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 @OptIn(ExperimentalFoundationApi::class)
-fun LazyListScope.libraryContent(
+internal fun LazyListScope.libraryContent(
     state: LibraryUiState,
     model: LibraryViewModel,
     sources: SourcesUiState,
@@ -141,6 +139,14 @@ fun LazyListScope.libraryContent(
     isPlaying: Boolean = false,
     fileOperations: FileOperationsUiState? = null,
     fileOperationsModel: FileOperationsViewModel? = null,
+    trackLyricsSummary: String? = null,
+    trackLyricsTitle: String? = null,
+    trackLyricsLoading: Boolean = false,
+    onTrackLyrics: (LibraryTrack) -> Unit = { model.openDetailLyrics(it.trackKey) },
+    trackLyricsContent: (LazyListScope.() -> Unit)? = null,
+    trackLyricsOffset: (@Composable () -> Unit)? = null,
+    trackPlaylists: LibraryTrackPlaylistsUiState? = null,
+    trackPlaylistsModel: LibraryTrackPlaylistsViewModel? = null,
 ) {
     if (fileOperations?.batch != null && fileOperationsModel != null) {
         libraryBatchContent(fileOperations, fileOperationsModel)
@@ -155,31 +161,19 @@ fun LazyListScope.libraryContent(
         return
     }
     val compactBrowse = state.screen in setOf(LibraryScreen.ALL, LibraryScreen.RECENT, LibraryScreen.SEARCH)
+    if (fileOperations?.single != null && fileOperationsModel != null && !isInlineTrackDeletion(state, fileOperations)) {
+        fileTrackOperationContent(fileOperations, fileOperationsModel)
+        return
+    }
     if (state.screen == LibraryScreen.DETAIL) {
         if (libraryHasStatus(state)) item(key = "library:state") { LibraryStatus(state, model, showOverview = false) }
         if (state.playPreparing || state.playDraft != null || state.playIssue != null) {
             item(key = "library:play-confirmation") { LibraryPlayConfirmation(state, model, commandPending, onPlay) }
         }
-        detailContent(state, model, sourceModel, commandPending, onPlay, playlistEntry, playlistEntryModel, onPlaylists, onAddToPlaylist)
-        item(key = "library:navigation") {
-            LibraryNavigation(state, model)
-            WatchNavigationRow(stringResource(R.string.playlist_entry_browse), WatchGlyph.QUEUE, onClick = onPlaylists)
-            PlaylistEntryStatus(playlistEntry, playlistEntryModel)
-            FileOperationsControls(if (state.canPlay && state.screen !in setOf(LibraryScreen.SOURCES, LibraryScreen.HISTORY,
-                LibraryScreen.STATISTICS)) state.page?.view?.viewId else null)
-        }
-        if (!libraryHasStatus(state)) item(key = "library:reload") {
-            LibraryButton(stringResource(R.string.library_reload), state.canReload, model::reload)
-        }
-        if (state.screen !in setOf(LibraryScreen.ALBUMS, LibraryScreen.ARTISTS)) {
-            stickyHeader(key = "library:refresh-action") {
-                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
-                    LibraryButton(stringResource(R.string.library_refresh_visible_artwork, state.visibleArtworkCount),
-                        !state.artworkPreparing && state.visibleArtworkCount in 1..32 && !state.loading, model::prepareArtworkRefresh)
-                }
-            }
-            item(key = "library:refresh-artwork") { ArtworkRefreshControls(state, model) }
-        }
+        if (state.detailPanel == LibraryDetailPanel.LYRICS && trackLyricsContent != null) trackLyricsContent()
+        else libraryTrackDetailContent(state, model, sourceModel, commandPending, onPlay, playlistEntry,
+            playlistEntryModel, fileOperations, fileOperationsModel,
+            trackLyricsSummary, trackLyricsLoading, onTrackLyrics, trackLyricsOffset, trackPlaylists, trackPlaylistsModel, trackLyricsTitle)
         return
     }
     if (!compactBrowse) item(key = "library:navigation") {
@@ -355,6 +349,10 @@ fun LazyListScope.libraryContent(
         }
     }
 }
+
+internal fun isInlineTrackDeletion(state: LibraryUiState, files: FileOperationsUiState?): Boolean =
+    state.screen == LibraryScreen.DETAIL && state.detailPanel == LibraryDetailPanel.TRACK && state.detailSection == LibraryDetailSection.MORE &&
+        files?.single?.kind == FileOperationKind.DELETE_ORIGINAL && files.single.track.trackKey == state.detail?.trackKey
 
 /** The unified search uses the same durable view and queue confirmation, with a compact result surface. */
 internal fun LazyListScope.librarySearchResults(
@@ -961,62 +959,12 @@ internal fun TrackArtwork(track: LibraryTrack, path: ArtworkReadPath, modifier: 
         .watchHeaderBackdropChanges().background(LocalWatchThemeColors.current.raised)
         .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
         val image = lease?.bitmap
-        if (image == null) Text("♪", style = MaterialTheme.typography.titleLarge)
+        if (image == null) io.github.onlinemo.meloxwatch.ui.watch.WatchSymbol(WatchGlyph.MUSIC,
+            LocalWatchThemeColors.current.text, Modifier.size(size * 0.42f))
         else Image(image.asImageBitmap(), contentDescription = null, modifier = Modifier.size(size), contentScale = ContentScale.Crop)
     }
 }
 
-private fun LazyListScope.detailContent(state: LibraryUiState, model: LibraryViewModel, sources: SourcesViewModel,
-    pending: Boolean, onPlay: (LibraryQueueCommand) -> Unit, playlistEntry: PlaylistEntryUiState,
-    playlistEntryModel: PlaylistEntryViewModel, onPlaylists: () -> Unit,
-    onAddToPlaylist: (LibraryViewToken, TrackKey?, String?) -> Unit) {
-    val track = state.detail
-    if (track == null) { item { LibraryText(stringResource(R.string.library_detail_missing)) }; return }
-    item(key = "library:detail-art") {
-        TrackArtwork(track, state.preferences.artworkReadPath, revision = state.artworkRevision,
-            size = watchSpacing(82.dp), cornerRadius = watchSpacing(12.dp))
-    }
-    item { LibraryText(track.title, primary = true) }
-    item(key = "library:detail-play") {
-        LibraryButton(stringResource(R.string.library_play_selected), state.canPlay && !pending) {
-            model.preparePlay(track.trackKey, onCommit = onPlay)
-        }
-    }
-    item(key = "library:detail-next") {
-        LibraryButton(stringResource(R.string.library_insert_next), state.canPlay && !pending) {
-            model.preparePlay(track.trackKey, LibraryQueueAction.INSERT_NEXT, onPlay)
-        }
-    }
-    item(key = "library:detail-file-actions") { FileTrackActions(track, state.page?.view?.revision ?: 0L) }
-    if (track.cueReference == null && track.availability != LibraryAvailability.REMOVED) item(key = "library:detail-relink") {
-        LibraryButton(stringResource(R.string.library_relink_title), !pending) {
-            sources.beginRelink(track.trackKey, track.title)
-            model.show(LibraryScreen.SOURCES)
-        }
-    }
-    item { LibraryText(stringResource(R.string.library_display_artist_value, track.displayArtist ?: stringResource(R.string.library_unknown_artist))) }
-    item { LibraryText(stringResource(R.string.library_display_album_value, track.displayAlbum ?: stringResource(R.string.library_unknown_album))) }
-    item { LibraryText(stringResource(R.string.library_file_value, track.filename)) }
-    item { LibraryText(stringResource(R.string.library_artist_value, track.metadata.artist ?: stringResource(R.string.library_unknown_artist))) }
-    items(track.metadata.artists.withIndex().toList(), key = { "artist-value:${it.index}" }) { artist -> LibraryText(artist.value) }
-    item { LibraryText(stringResource(R.string.library_album_value, track.metadata.album ?: stringResource(R.string.library_unknown_album))) }
-    item { LibraryText(stringResource(R.string.library_album_artist_value, track.metadata.albumArtist ?: stringResource(R.string.library_unknown_artist))) }
-    item { LibraryText(stringResource(R.string.library_duration_value, track.metadata.durationMs?.let(::formatDuration) ?: stringResource(R.string.probe_unknown_duration))) }
-    item { LibraryText(stringResource(R.string.library_format_value, track.metadata.mimeType ?: stringResource(R.string.library_unknown))) }
-    item { LibraryText(stringResource(R.string.library_disc_track, track.metadata.discNumber?.toString() ?: "—", track.metadata.trackNumber?.toString() ?: "—")) }
-    item { LibraryText(stringResource(R.string.library_added_value, formatDate(track.firstAddedEpochMs))) }
-    item { LibraryText(stringResource(availabilityText(track.availability))) }
-    item { LibraryText(stringResource(R.string.library_listening_value, track.playCount, formatDuration(track.listeningMs))) }
-    if (track.metadataIssue != null) item { LibraryText(stringResource(R.string.library_metadata_unreadable), error = true) }
-    item(key = "library:detail-playlist-actions") {
-        PlaylistTrackControls(playlistEntry, playlistEntryModel, onAdd = {
-            state.page?.view?.let { view -> onAddToPlaylist(view, track.trackKey, track.title) }
-        }, onPlaylists = onPlaylists, canAdd = state.canPlay)
-    }
-    if (track.sourceId != null && track.nodeId != null) item {
-        LibraryButton(stringResource(R.string.library_exclude_file), true) { sources.excludeTrack(track.sourceId, track.nodeId) }
-    }
-}
 
 @Composable
 private fun ArtworkRefreshControls(state: LibraryUiState, model: LibraryViewModel) {
@@ -1095,7 +1043,7 @@ internal fun libraryIssueText(issue: LibraryIssue): Int = when (issue) {
     LibraryIssue.INCOMPLETE -> R.string.library_partial
 }
 
-private fun availabilityText(value: LibraryAvailability): Int = when (value) {
+internal fun availabilityText(value: LibraryAvailability): Int = when (value) {
     LibraryAvailability.AVAILABLE -> R.string.library_available
     LibraryAvailability.UNKNOWN -> R.string.library_access_unknown
     LibraryAvailability.NEEDS_AUTHORIZATION -> R.string.library_permission_revoked

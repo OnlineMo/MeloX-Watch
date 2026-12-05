@@ -1,5 +1,7 @@
 package io.github.onlinemo.meloxwatch
 
+import io.github.onlinemo.meloxwatch.model.TrackKey
+
 import android.app.Application
 import io.github.onlinemo.meloxwatch.data.cue.CueReferenceCodec
 import io.github.onlinemo.meloxwatch.data.library.LocalAudioMetadata
@@ -263,6 +265,7 @@ class MeloXApplication : Application() {
         FileOperationsRuntime(this, library, roomQueues, localProviderIo, filePlaybackHost,
             cancelScan = { scanId -> if (scansOwner.isInitialized()) scans.cancelAndAwait(scanId) },
             validateRead = localSources::validateRead,
+            relatedLyricsSources = localSources,
             requireFileMutationReady = {
                 try { backupMutationBarrier.requireReadyForFileMutation() }
                 catch (failure: BackupException) {
@@ -349,6 +352,8 @@ class MeloXApplication : Application() {
             })
     }
     val playlists: LocalPlaylistRepository get() = roomPlaylists
+    internal suspend fun trackPlaylistMembership(page: io.github.onlinemo.meloxwatch.data.playlists.PlaylistCatalogPage, key: TrackKey) =
+        roomPlaylists.catalogMembership(page, key)
     val playlistFolders by lazy { RoomFolderPlaylistController(database, playlists, library) }
     private val folderPlaylistMaintainer by lazy { RoomFolderPlaylistMaintainer(database, playlists, library) }
     private class FolderMaintenanceVisibility(val foreground: Boolean)

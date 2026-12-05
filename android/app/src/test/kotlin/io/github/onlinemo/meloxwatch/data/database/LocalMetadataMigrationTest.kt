@@ -1,5 +1,6 @@
 package io.github.onlinemo.meloxwatch.data.database
 
+import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
@@ -124,6 +125,32 @@ class LocalMetadataMigrationTest {
             LyricsRoomRows.seed { table, values ->
                 assertTrue(database.insertOrThrow(table, null, values) >= 0L)
             }
+            // 新增列的 NULL 验证必须有旧行，不能让空表查询代替真实数据保留。
+            val oldTrack = ContentValues().apply {
+                put("versionId", HISTORICAL_TRACK_VERSION)
+                put("trackId", LyricsRoomRows.TRACK_ID)
+                put("providerId", "local")
+                put("validFrom", 1L); putNull("validTo"); put("member", 1)
+                put("firstAddedEpochMs", 1_794_787_200_000L); put("firstAddedSequence", 1L)
+                put("filename", "legacy-v8.mp3"); put("displayTitle", "Legacy title")
+                put("title", "Legacy title"); put("artist", "Legacy artist")
+                put("artists", """["Legacy artist"]""")
+                put("album", "Legacy album"); put("albumArtist", "Legacy album artist")
+                put("durationMs", 180_000L); put("discNumber", 2); put("trackNumber", 8)
+                put("compilation", 0); put("mimeType", "audio/mpeg"); put("parserVersion", 1)
+                putNull("metadataIssue")
+                put("titleKey", "legacy title"); put("artistKey", "legacy artist")
+                put("albumSortKey", "legacy album"); put("filenameKey", "legacy-v8.mp3")
+                put("albumKey", "legacy album"); put("searchText", "legacy title legacy artist legacy album")
+                put("titleSection", "L"); put("artistSection", "L"); put("albumSection", "L"); put("filenameSection", "L")
+                put("playCount", 7L); put("listeningMs", 87_654L); put("statisticsEpoch", 0L)
+                putNull("codecParameters"); putNull("cueReference")
+            }
+            assertTrue(database.insertOrThrow("local_track_versions", null, oldTrack) >= 0L)
+            database.rawQuery("SELECT COUNT(*) FROM local_track_versions WHERE versionId = ? AND trackId = ?",
+                arrayOf(HISTORICAL_TRACK_VERSION, LyricsRoomRows.TRACK_ID)).use { rows ->
+                assertTrue(rows.moveToFirst()); assertEquals(1L, rows.getLong(0))
+            }
             database.version = 8
             return Before(schema.snapshotRows { database.rawQuery(it, null) }, catalog { database.rawQuery(it, null) })
         }
@@ -131,7 +158,7 @@ class LocalMetadataMigrationTest {
 
     private fun open(file: File, last: Migration = MeloXDatabase.MIGRATION_8_9): MeloXDatabase = Room.databaseBuilder(
         context, MeloXDatabase::class.java, file.absolutePath,
-    ).setDriver(BundledSQLiteDriver()).addMigrations(last, MeloXDatabase.MIGRATION_9_10, MeloXDatabase.MIGRATION_10_11).build()
+    ).setDriver(BundledSQLiteDriver()).addMigrations(last, MeloXDatabase.MIGRATION_9_10, MeloXDatabase.MIGRATION_10_11, MeloXDatabase.MIGRATION_11_12).build()
 
     private fun supportOpen(file: File, fail: Boolean = false,
         onMigrated: (SupportSQLiteDatabase) -> Unit = {}): SupportSQLiteOpenHelper =
@@ -148,18 +175,55 @@ class LocalMetadataMigrationTest {
 
     private suspend fun assertCurrent(current: MeloXDatabase, before: Before) = current.withTestWriterSql {
         schema.assertRowsPreserved(before.rows, this)
-        assertEquals(11L, scalarLong("PRAGMA user_version"))
+        assertEquals(12L, scalarLong("PRAGMA user_version"))
         assertEquals(0L, scalarLong("SELECT COUNT(*) FROM local_metadata_associations"))
         assertEquals("ok", scalarText("PRAGMA integrity_check"))
         query("PRAGMA foreign_key_check") { assertFalse(it.step()) }
         assertTrue(scalarText(IDENTITY) != OLD_IDENTITY)
-        assertEquals(before.catalog, query(CATALOG) { rows -> buildList { while (rows.step()) add(rows.getText(0)) } })
+        // 11→12 只增加三个可空字段；旧目录的其余 SQL 字节与完整历史行仍逐项核对。
+        assertEquals(currentCatalog(before.catalog), query(CATALOG) { rows -> buildList { while (rows.step()) add(rows.getText(0)) } })
+        val addedColumns = query("PRAGMA table_info(local_track_versions)") { rows -> buildList {
+            while (rows.step()) {
+                val name = rows.getText(1)
+                if (name in listOf("year", "genre", "displayTitleOverride")) {
+                    assertEquals("TEXT", rows.getText(2))
+                    assertEquals(0L, rows.getLong(3))
+                    assertEquals("NULL", rows.getText(4))
+                    assertEquals(0L, rows.getLong(5))
+                    add(name)
+                }
+            }
+        } }
+        assertEquals(listOf("year", "genre", "displayTitleOverride"), addedColumns)
+        query("SELECT versionId, trackId, year, genre, displayTitleOverride FROM local_track_versions WHERE versionId = ?",
+            HISTORICAL_TRACK_VERSION) { rows ->
+            assertTrue(rows.step())
+            assertEquals(HISTORICAL_TRACK_VERSION, rows.getText(0))
+            assertEquals(LyricsRoomRows.TRACK_ID, rows.getText(1))
+            assertTrue(rows.isNull(2)); assertTrue(rows.isNull(3)); assertTrue(rows.isNull(4))
+            assertFalse(rows.step())
+        }
+        assertEquals(0L, scalarLong("SELECT COUNT(*) FROM local_track_versions WHERE year IS NOT NULL " +
+            "OR genre IS NOT NULL OR displayTitleOverride IS NOT NULL"))
         assertEquals(schema.tableNames.size.toLong() + 5L, scalarLong("SELECT COUNT(*) FROM sqlite_master WHERE type='table' " +
             "AND name NOT LIKE 'sqlite_%' AND name NOT IN ('room_master_table','android_metadata')"))
     }
 
     private fun catalog(query: (String) -> android.database.Cursor): List<String> = query(CATALOG).use { rows ->
         buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+    }
+    private fun currentCatalog(before: List<String>): List<String> {
+        val prefix = "CREATE TABLE `local_track_versions` "
+        val primary = ", PRIMARY KEY(`versionId`)"
+        assertEquals(1, before.count { it.startsWith(prefix) })
+        return before.map { sql ->
+            if (!sql.startsWith(prefix)) sql else {
+                assertTrue(sql.indexOf(primary) >= 0)
+                assertEquals(sql.indexOf(primary), sql.lastIndexOf(primary))
+                sql.replace(primary, ", year TEXT DEFAULT NULL, genre TEXT DEFAULT NULL, " +
+                    "displayTitleOverride TEXT DEFAULT NULL" + primary)
+            }
+        }
     }
     private suspend fun expectFailure(action: suspend () -> Any?): Exception {
         try { action() } catch (failure: Exception) { return failure }
@@ -168,6 +232,7 @@ class LocalMetadataMigrationTest {
     private class ControlledFailure : RuntimeException("Controlled metadata migration failure")
     private data class Before(val rows: Map<String, FrozenTableRows>, val catalog: List<String>)
     private companion object {
+        const val HISTORICAL_TRACK_VERSION = "metadata-v8-track-version"
         const val OLD_IDENTITY = "174b802d05d8f0efe5d947b4e5dc7fc2"
         const val IDENTITY = "SELECT identity_hash FROM room_master_table WHERE id=42"
         const val NEW_INDEX_COUNT = "SELECT COUNT(*) FROM sqlite_master WHERE type='index' " +

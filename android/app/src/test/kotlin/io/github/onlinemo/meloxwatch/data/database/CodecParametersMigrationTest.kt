@@ -43,10 +43,11 @@ class CodecParametersMigrationTest {
         try {
             database.withTestWriterSql {
                 schema.assertRowsPreserved(before.rows, this)
-                assertEquals(11L, scalarLong("PRAGMA user_version"))
+                assertEquals(12L, scalarLong("PRAGMA user_version"))
                 assertEquals("ok", scalarText("PRAGMA integrity_check"))
                 query("PRAGMA foreign_key_check") { assertFalse(it.step()) }
                 assertEquals(1L, scalarLong("SELECT COUNT(*) FROM local_track_versions WHERE codecParameters IS NULL"))
+                assertEquals(1L, scalarLong("SELECT COUNT(*) FROM local_track_versions WHERE year IS NULL AND genre IS NULL AND displayTitleOverride IS NULL"))
                 assertTrue(scalarText(IDENTITY) != before.identity)
                 assertEquals(before.unchangedV9Catalog, query(UNCHANGED_V9_CATALOG) { rows ->
                     buildList { while (rows.step()) add(rows.getText(0)) }
@@ -121,6 +122,80 @@ class CodecParametersMigrationTest {
         }
     }
 
+    @Test(timeout = 30_000L)
+    fun schemaElevenTagExtensionFailureRollsBackAllThreeColumnsThenBothDriversPreserveOldCells() = runBlocking {
+        for (support in listOf(false, true)) {
+            val file = File(temporary.root, "tag-v11-rollback-$support.db")
+            val before = seed(file)
+            supportUpgrade(file, 11) { database ->
+                for (migration in listOf(MeloXDatabase.MIGRATION_6_7, MeloXDatabase.MIGRATION_7_8,
+                        MeloXDatabase.MIGRATION_8_9, MeloXDatabase.MIGRATION_9_10, MeloXDatabase.MIGRATION_10_11)) {
+                    migration.migrate(database)
+                }
+            }.use { it.writableDatabase }
+            if (support) {
+                supportUpgrade(file, 12) { database ->
+                    MeloXDatabase.MIGRATION_11_12.migrate(database)
+                    throw ControlledFailure()
+                }.use { helper -> expectFailure { helper.writableDatabase } }
+            } else {
+                val failAfterTags = object : Migration(11, 12) {
+                    override fun migrate(connection: SQLiteConnection) {
+                        MeloXDatabase.MIGRATION_11_12.migrate(connection)
+                        throw ControlledFailure()
+                    }
+                }
+                Room.databaseBuilder(context, MeloXDatabase::class.java, file.absolutePath)
+                    .setDriver(BundledSQLiteDriver()).addMigrations(failAfterTags).build().also { database ->
+                        try { expectFailure { database.withTestWriterSql { scalarLong("PRAGMA user_version") } } }
+                        finally { database.close() }
+                    }
+            }
+            SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { database ->
+                assertEquals(11, database.version)
+                schema.assertRowsPreserved(before.rows) { database.rawQuery(it, null) }
+                database.rawQuery("PRAGMA table_info(local_track_versions)", null).use { columns ->
+                    while (columns.moveToNext()) assertFalse(columns.getString(1) in setOf("year", "genre", "displayTitleOverride"))
+                }
+                database.rawQuery(IDENTITY, null).use { rows -> assertTrue(rows.moveToFirst()); assertEquals(before.identity, rows.getString(0)) }
+            }
+            if (support) supportUpgrade(file, 12) { MeloXDatabase.MIGRATION_11_12.migrate(it) }.use { helper ->
+                val database = helper.writableDatabase
+                assertEquals(12, database.version)
+                schema.assertRowsPreserved(before.rows) { database.query(it) }
+                database.query("PRAGMA table_info(local_track_versions)").use { columns ->
+                    val added = HashSet<String>()
+                    while (columns.moveToNext()) if (columns.getString(1) in setOf("year", "genre", "displayTitleOverride")) {
+                        assertTrue(added.add(columns.getString(1)))
+                        assertEquals("TEXT", columns.getString(2)); assertEquals(0, columns.getInt(3))
+                        assertEquals("NULL", columns.getString(4)); assertEquals(0, columns.getInt(5))
+                    }
+                    assertEquals(setOf("year", "genre", "displayTitleOverride"), added)
+                }
+            } else open(file).also { database ->
+                try { database.withTestWriterSql {
+                    assertEquals(12L, scalarLong("PRAGMA user_version"))
+                    schema.assertRowsPreserved(before.rows, this)
+                    assertEquals(1L, scalarLong("SELECT COUNT(*) FROM local_track_versions WHERE year IS NULL AND genre IS NULL AND displayTitleOverride IS NULL"))
+                    assertEquals("ok", scalarText("PRAGMA integrity_check"))
+                    query("PRAGMA foreign_key_check") { assertFalse(it.step()) }
+                } } finally { database.close() }
+            }
+        }
+    }
+
+    private fun supportUpgrade(file: File, version: Int, apply: (SupportSQLiteDatabase) -> Unit): SupportSQLiteOpenHelper =
+        FrameworkSQLiteOpenHelperFactory().create(SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(file.absolutePath).callback(object : SupportSQLiteOpenHelper.Callback(version) {
+                override fun onConfigure(db: SupportSQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
+                override fun onCreate(db: SupportSQLiteDatabase) = throw AssertionError("Historical file is required")
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                    assertEquals(version, newVersion)
+                    assertEquals(if (version == 11) 6 else 11, oldVersion)
+                    apply(db)
+                }
+            }).build())
+
     private fun seed(file: File): Before = SQLiteDatabase.openOrCreateDatabase(file, null).use { database ->
         database.setForeignKeyConstraintsEnabled(true)
         schema.create(database)
@@ -174,7 +249,7 @@ class CodecParametersMigrationTest {
 
     private fun open(file: File, last: Migration = MeloXDatabase.MIGRATION_6_7): MeloXDatabase = Room.databaseBuilder(
         context, MeloXDatabase::class.java, file.absolutePath,
-    ).setDriver(BundledSQLiteDriver()).addMigrations(last, MeloXDatabase.MIGRATION_7_8, MeloXDatabase.MIGRATION_8_9, MeloXDatabase.MIGRATION_9_10, MeloXDatabase.MIGRATION_10_11).build()
+    ).setDriver(BundledSQLiteDriver()).addMigrations(last, MeloXDatabase.MIGRATION_7_8, MeloXDatabase.MIGRATION_8_9, MeloXDatabase.MIGRATION_9_10, MeloXDatabase.MIGRATION_10_11, MeloXDatabase.MIGRATION_11_12).build()
 
     private fun supportOpen(file: File, fail: Boolean): SupportSQLiteOpenHelper {
         val callback = object : SupportSQLiteOpenHelper.Callback(7) {

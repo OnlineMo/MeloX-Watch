@@ -27,7 +27,7 @@ class LocalCodecMetadataTest {
         for ((index, raw) in listOf(CodecFixtures.dsf(channels), CodecFixtures.dff(channels), CodecFixtures.apeOne()).withIndex()) {
             val file = files.newFile("wrong-extension-$index.mp3").apply { writeBytes(raw) }
             val metadata = reader.readPrivateFile(file, CancellationSignal())
-            assertEquals(2, metadata.parserVersion)
+            assertEquals(3, metadata.parserVersion)
             val parameters = checkNotNull(metadata.codecParameters)
             assertEquals(if (index == 0) "DSF" else if (index == 1) "DFF" else "APE", parameters.container)
             assertEquals(if (index < 2) 2_822_400 else 44_100, parameters.inputSampleRateHz)
@@ -49,12 +49,14 @@ class LocalCodecMetadataTest {
     }
 
     @Test fun footerLabelsKeepDistinctApeArtistsAfterActualDecode() {
-        val raw = CodecFixtures.apeTags(CodecFixtures.apeOne(), listOf("TITLE" to "Synthetic sample", "ARTIST" to "First\u0000Second"))
+        val raw = CodecFixtures.apeTags(CodecFixtures.apeOne(), listOf("TITLE" to "Synthetic sample", "ARTIST" to "First\u0000Second",
+            "YEAR" to "2001", "GENRE" to "Vocal"))
         val file = files.newFile("tags.ape").apply { writeBytes(raw) }
         val reader = LocalMetadataReader(RuntimeEnvironment.getApplication(), LocalProviderIo())
         val metadata = reader.readPrivateFile(file, CancellationSignal())
         assertEquals("Synthetic sample", metadata.title)
         assertEquals(listOf("First", "Second"), metadata.artists)
+        assertEquals("2001", metadata.year); assertEquals("Vocal", metadata.genre)
         assertEquals("APE", checkNotNull(metadata.codecParameters).container)
     }
 

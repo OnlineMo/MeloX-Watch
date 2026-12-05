@@ -44,7 +44,7 @@ class QueueMigrationTest {
         val database = open(file)
         try {
             database.withTestWriterSql {
-                assertEquals(11L, scalarLong("PRAGMA user_version"))
+                assertEquals(12L, scalarLong("PRAGMA user_version"))
                 assertEquals(0L, scalarLong("SELECT COUNT(*) FROM lyrics_track_preferences"))
                 assertEquals(59L, scalarLong("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('room_master_table', 'android_metadata')"))
                 assertEquals(0L, scalarLong("SELECT COUNT(*) FROM transferred_import_operations"))
@@ -76,7 +76,7 @@ class QueueMigrationTest {
             assertTrue(replay.wasReplay)
             assertEquals(restored, replay.snapshot)
             SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { independent ->
-                assertEquals(11, independent.version)
+                assertEquals(12, independent.version)
                 independent.rawQuery("PRAGMA integrity_check", null).use {
                     assertTrue(it.moveToFirst()); assertEquals("ok", it.getString(0))
                 }
@@ -111,7 +111,7 @@ class QueueMigrationTest {
         .addMigrations(MeloXDatabase.MIGRATION_1_2, MeloXDatabase.MIGRATION_2_3,
             MeloXDatabase.MIGRATION_3_4, MeloXDatabase.MIGRATION_4_5, MeloXDatabase.MIGRATION_5_6,
             MeloXDatabase.MIGRATION_6_7, MeloXDatabase.MIGRATION_7_8, MeloXDatabase.MIGRATION_8_9,
-            MeloXDatabase.MIGRATION_9_10, MeloXDatabase.MIGRATION_10_11).build()
+            MeloXDatabase.MIGRATION_9_10, MeloXDatabase.MIGRATION_10_11, MeloXDatabase.MIGRATION_11_12).build()
 
     private suspend fun observeHistoricalVersionThree(file: File) {
         val context = RuntimeEnvironment.getApplication() as Context

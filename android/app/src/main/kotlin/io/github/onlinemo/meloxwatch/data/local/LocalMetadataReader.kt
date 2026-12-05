@@ -92,6 +92,8 @@ class LocalMetadataReader(
                 compilation = tags.compilation ?: (field(MediaMetadataRetriever.METADATA_KEY_COMPILATION) == "1"),
                 mimeType = field(MediaMetadataRetriever.METADATA_KEY_MIMETYPE),
                 parserVersion = AudioTagReader.PARSER_VERSION,
+                year = tags.year ?: field(MediaMetadataRetriever.METADATA_KEY_YEAR),
+                genre = tags.genre ?: field(MediaMetadataRetriever.METADATA_KEY_GENRE),
             )
         } catch (error: OutOfMemoryError) {
             throw SourceReadException(SourceReadIssue.METADATA_UNREADABLE, error)

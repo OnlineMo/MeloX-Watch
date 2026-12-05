@@ -89,6 +89,27 @@ interface LyricsDao {
         entryId: String,
     ): Boolean
 
+    @Query("""
+        SELECT EXISTS(
+            SELECT 1 FROM local_tracks t
+            JOIN local_track_versions v ON v.trackId = t.trackId AND v.providerId = t.providerId
+            JOIN local_locations l ON l.locationId = :locationId
+            JOIN local_sources s ON s.sourceId = :sourceId
+            JOIN local_alias_versions a ON a.aliasId = :aliasId
+            WHERE t.trackId = :trackId AND t.providerId = 'local'
+                AND v.versionId = :trackVersionId AND v.validTo IS NULL AND v.member = 1
+                AND typeof(s.revision) = 'integer' AND s.revision = :sourceRevision
+                AND typeof(s.authEpoch) = 'integer' AND s.authEpoch = :authEpoch AND s.state = 'ACTIVE'
+                AND typeof(l.contentRevision) = 'integer' AND l.contentRevision = :contentRevision
+                AND a.sourceId = :sourceId AND a.locationId = :locationId AND a.validTo IS NULL
+                AND typeof(a.contentRevision) = 'integer' AND a.contentRevision = :contentRevision
+                AND EXISTS(SELECT 1 FROM local_track_locations r WHERE r.trackId = :trackId
+                    AND r.locationId = :locationId AND r.validTo IS NULL)
+        )
+    """)
+    suspend fun libraryFenceMatches(trackId: String, locationId: String, contentRevision: Long, sourceId: String,
+        sourceRevision: Long, authEpoch: Long, aliasId: String, trackVersionId: String): Boolean
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(row: LyricsTrackPreferencesEntity): Long
 

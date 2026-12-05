@@ -558,11 +558,12 @@ class RoomFileOperationLibrary(
 
     private suspend fun writeTrack(old: LibraryTrackVersionEntity, metadata: LocalAudioMetadata, filename: String, issue: String?, revision: Long) {
         val current = dao.currentTrack(old.trackId) ?: fail(FileOperationIssue.RECOVERY_REQUIRED)
-        val title = metadata.title?.takeIf(String::isNotBlank) ?: filename
+        val title = old.displayTitleOverride ?: metadata.title?.takeIf(String::isNotBlank) ?: filename
         val artists = metadata.artists.ifEmpty { metadata.artist?.takeIf(String::isNotBlank)?.let(::listOf).orEmpty() }
         val primary = artists.firstOrNull()
         val next = old.copy(versionId = if (current.validFrom == revision) current.versionId else UUID.randomUUID().toString(), validFrom = revision, validTo = null,
             filename = filename, displayTitle = title, title = metadata.title, artist = metadata.artist, artists = LibraryCodec.strings(metadata.artists), album = metadata.album,
+            year = metadata.year, genre = metadata.genre,
             albumArtist = metadata.albumArtist, durationMs = metadata.durationMs, discNumber = metadata.discNumber, trackNumber = metadata.trackNumber,
             compilation = metadata.compilation, mimeType = metadata.mimeType, parserVersion = metadata.parserVersion, metadataIssue = issue,
             titleKey = LibrarySortKeys.text(title), artistKey = LibrarySortKeys.text(primary), albumSortKey = LibrarySortKeys.text(metadata.album),
@@ -585,7 +586,9 @@ class RoomFileOperationLibrary(
         val artists = values[AudioTagField.ARTISTS].orEmpty()
         return old.copy(title = one(AudioTagField.TITLE), artist = artists.firstOrNull(), artists = artists,
             album = one(AudioTagField.ALBUM), albumArtist = one(AudioTagField.ALBUM_ARTIST),
-            trackNumber = number(AudioTagField.TRACK_NUMBER), discNumber = number(AudioTagField.DISC_NUMBER))
+            trackNumber = number(AudioTagField.TRACK_NUMBER), discNumber = number(AudioTagField.DISC_NUMBER),
+            year = if (AudioTagField.YEAR in values) one(AudioTagField.YEAR) else old.year,
+            genre = if (AudioTagField.GENRE in values) one(AudioTagField.GENRE) else old.genre)
     }
 
     private suspend fun sourceUnlocked(id: String): LibrarySource {

@@ -63,9 +63,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 enum class LibraryScreen { ALL, SEARCH, ALBUMS, ARTISTS, FOLDERS, RECENT, DETAIL, SOURCES, HISTORY, STATISTICS }
 enum class LibraryLevel { ROOT, LOCAL_HOME, BROWSE }
+enum class LibraryDetailSection { INFO, LYRICS, MORE }
+enum class LibraryDetailPanel { TRACK, LYRICS, DISPLAY_NAME }
+data class LibraryDisplayNameEdit(val trackKey: TrackKey, val revision: Long, val name: String, val readEpoch: Any)
 
 /** A real navigation retires this owner; Activity STOP/recreation does not grant a new route. */
 class LibraryNavigationOwner internal constructor() {
+    val savedStateId: String = UUID.randomUUID().toString()
     @Volatile var isCurrent: Boolean = true
         private set
     internal fun retire() { isCurrent = false }
@@ -131,6 +135,15 @@ data class LibraryUiState(
     val playDraft: LibraryPlayDraft? = null,
     val playIssue: LibraryIssue? = null,
     val favoriteProjectionIssue: LibraryIssue? = null,
+    val detailSection: LibraryDetailSection = LibraryDetailSection.INFO,
+    val detailPanel: LibraryDetailPanel = LibraryDetailPanel.TRACK,
+    val displayNameEdit: LibraryDisplayNameEdit? = null,
+    val displayNameBusy: Boolean = false,
+    val displayNameIssue: LibraryIssue? = null,
+    val detailSourceName: String? = null,
+    val detailRelativePath: String? = null,
+    val detailSizeBytes: Long? = null,
+    val detailDisplayName: String? = null,
 ) {
     val showingHub: Boolean get() = level != LibraryLevel.BROWSE
     val searchIdle: Boolean get() = context == LibraryListContext.SEARCH && !searchSubmitted
@@ -154,7 +167,7 @@ class LibraryViewModel internal constructor(
     val uiState = mutableState.asStateFlow()
     private val mutableNavigation = MutableStateFlow(LibraryNavigationOwner())
     internal val navigation = mutableNavigation.asStateFlow()
-    private var visible = false
+    @Volatile private var visible = false
     private var visibilityRevision = 0L
     private var generation = 0L
     private var leaseJob: Job? = null
@@ -170,6 +183,8 @@ class LibraryViewModel internal constructor(
     private var sortJob: Job? = null
     private var artworkJob: Job? = null
     private var playJob: Job? = null
+    private var displayNameJob: Job? = null
+    private var detailFactsJob: Job? = null
     private val refreshOwner = lazy { ArtworkRefreshController(app.artworks, app.localProviderIo, viewModelScope) }
     private val refresh get() = refreshOwner.value
     private var visibleArtwork = emptyList<LibraryTrack>()
@@ -177,6 +192,7 @@ class LibraryViewModel internal constructor(
     private var view: LibraryViewToken? = null
     private var searchOrigin: LibrarySearchOrigin? = null
     private var parentScreen = LibraryScreen.entries.firstOrNull { it.name == saved.get<String>("library.parent") } ?: LibraryScreen.ALL
+    private var lastFileRefresh: Pair<String, TrackKey>? = null
 
     fun onVisible() {
         if (visible) return
@@ -279,6 +295,8 @@ class LibraryViewModel internal constructor(
         if (retiringObservers?.isCompleted != false) retiringObservers = stoppingObservers
         observers = null
         pageJob?.cancel(); pageJob = null
+        displayNameJob?.cancel()
+        detailFactsJob?.cancel()
         favoriteJob?.cancel(); favoriteJob = null
         favoriteRead = null
         leaseJob?.cancel()
@@ -287,6 +305,7 @@ class LibraryViewModel internal constructor(
         visibleArtwork = emptyList()
         if (refreshOwner.isInitialized()) refresh.onBackground()
         mutableState.update { it.copy(loading = false, showingPreviousData = it.page != null, sortEdit = null,
+            displayNameEdit = null, displayNameIssue = null,
             artworkPreparing = false, artworkRefreshPreview = null, visibleArtworkCount = 0) }
         app.artworks.trimUnused()
     }
@@ -436,7 +455,10 @@ class LibraryViewModel internal constructor(
         if (!mutableState.value.canPlay) return
         stopArtworkForNavigation()
         parentScreen = mutableState.value.screen
-        selectScreen { it.copy(screen = LibraryScreen.DETAIL, level = LibraryLevel.BROWSE, detail = track) }
+        selectScreen { it.copy(screen = LibraryScreen.DETAIL, level = LibraryLevel.BROWSE, detail = track,
+            detailSection = LibraryDetailSection.INFO, detailPanel = LibraryDetailPanel.TRACK, displayNameEdit = null, displayNameIssue = null,
+            detailSourceName = null, detailRelativePath = null, detailSizeBytes = null, detailDisplayName = null) }
+        readDetailFacts(track.trackKey)
         if (searchOrigin == null) {
             saved["library.detail.provider"] = track.trackKey.providerId
             saved["library.detail.track"] = track.trackKey.trackId
@@ -457,6 +479,11 @@ class LibraryViewModel internal constructor(
 
     fun back(): Boolean {
         val state = mutableState.value
+        if (state.displayNameBusy) return true
+        if (state.screen == LibraryScreen.DETAIL && state.detailPanel != LibraryDetailPanel.TRACK) {
+            closeDetailPanel()
+            return true
+        }
         if (state.playDraft != null || state.playPreparing) { cancelPlay(); return true }
         if (state.sortEdit != null) { cancelSort(); return true }
         if (state.level == LibraryLevel.ROOT) return false
@@ -485,11 +512,100 @@ class LibraryViewModel internal constructor(
         openView(anchor = mutableState.value.page?.tracks?.firstOrNull()?.trackKey)
     }
 
+    fun chooseDetailSection(key: TrackKey, section: LibraryDetailSection) {
+        val state = mutableState.value
+        if (!visible || state.screen != LibraryScreen.DETAIL || state.detail?.trackKey != key ||
+            state.detailPanel != LibraryDetailPanel.TRACK || state.displayNameBusy) return
+        selectScreen { it.copy(detailSection = section) }
+    }
+
+    fun openDetailLyrics(key: TrackKey) {
+        if (!visible || mutableState.value.detail?.trackKey != key || mutableState.value.screen != LibraryScreen.DETAIL) return
+        selectScreen { it.copy(detailPanel = LibraryDetailPanel.LYRICS) }
+    }
+
+    fun closeDetailPanel() {
+        if (mutableState.value.displayNameBusy) return
+        selectScreen { it.copy(detailPanel = LibraryDetailPanel.TRACK, displayNameEdit = null, displayNameIssue = null) }
+    }
+
+    fun beginDisplayName(key: TrackKey) {
+        val state = mutableState.value
+        if (!visible || state.screen != LibraryScreen.DETAIL || state.detail?.trackKey != key || state.displayNameBusy) return
+        val epoch = app.backupMutationBarrier.captureReadyEpoch() ?: return
+        selectScreen { it.copy(detailPanel = LibraryDetailPanel.DISPLAY_NAME, displayNameEdit = null, displayNameBusy = true,
+            displayNameIssue = null) }
+        displayNameJob = viewModelScope.launch {
+            try {
+                val read = app.library.readTrackDisplayName(key)
+                if (!visible || !app.backupMutationBarrier.matchesReadyEpoch(epoch) || mutableState.value.detail?.trackKey != key) return@launch
+                mutableState.update { it.copy(displayNameEdit = LibraryDisplayNameEdit(key, read.revision, read.name ?: read.displayTitle, epoch)) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { mutableState.update { it.copy(displayNameIssue = (failure as? LibraryException)?.issue ?: LibraryIssue.STORAGE_UNAVAILABLE) } }
+            finally { mutableState.update { it.copy(displayNameBusy = false) } }
+        }
+    }
+
+    fun editDisplayName(value: String) {
+        if (value.length > 4096 || mutableState.value.displayNameBusy) return
+        mutableState.update { it.copy(displayNameEdit = it.displayNameEdit?.copy(name = value)) }
+    }
+
+    fun saveDisplayName(restoreOriginal: Boolean = false) {
+        val state = mutableState.value
+        val draft = state.displayNameEdit ?: return
+        if (!visible || state.displayNameBusy || !restoreOriginal && draft.name.isBlank()) return
+        mutableState.update { it.copy(displayNameBusy = true, displayNameIssue = null) }
+        displayNameJob = viewModelScope.launch {
+            try {
+                app.fileOperations.commitTrackDisplayName(draft.trackKey, draft.revision, if (restoreOriginal) null else draft.name) {
+                    visible && app.backupMutationBarrier.matchesReadyEpoch(draft.readEpoch) && mutableState.value.displayNameEdit === draft
+                }
+                if (visible && mutableState.value.displayNameEdit === draft) {
+                    selectScreen { it.copy(detailPanel = LibraryDetailPanel.TRACK, displayNameEdit = null) }
+                    reload()
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { mutableState.update { it.copy(displayNameIssue = (failure as? LibraryException)?.issue ?: LibraryIssue.STORAGE_UNAVAILABLE) } }
+            finally { mutableState.update { it.copy(displayNameBusy = false) } }
+        }
+    }
+
+    fun refreshTrackAfterFileOperation(operationId: String, key: TrackKey, returnToBrowse: Boolean): Boolean {
+        if (!visible || !initializationComplete) return false
+        if (lastFileRefresh == (operationId to key)) return true
+        if (mutableState.value.screen == LibraryScreen.DETAIL && mutableState.value.detail?.trackKey == key && returnToBrowse) {
+            selectScreen { it.copy(screen = parentScreen, detail = null, detailPanel = LibraryDetailPanel.TRACK,
+                displayNameEdit = null, displayNameIssue = null) }
+            rememberNavigation()
+        }
+        openView(anchor = mutableState.value.page?.tracks?.firstOrNull { !returnToBrowse || it.trackKey != key }?.trackKey)
+        lastFileRefresh = operationId to key
+        return true
+    }
+
+    private fun readDetailFacts(key: TrackKey) {
+        detailFactsJob?.cancel()
+        val epoch = app.backupMutationBarrier.captureReadyEpoch() ?: return
+        detailFactsJob = viewModelScope.launch {
+            try {
+                val facts = app.library.readTrackDetailFacts(key)
+                val displayName = app.library.readTrackDisplayName(key)
+                if (!visible || !app.backupMutationBarrier.matchesReadyEpoch(epoch)) return@launch
+                mutableState.update { state -> if (state.screen != LibraryScreen.DETAIL || state.detail?.trackKey != key) state else
+                    state.copy(detailSourceName = facts.sourceName, detailRelativePath = facts.relativePath, detailSizeBytes = facts.sizeBytes,
+                        detailDisplayName = displayName.name) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Unknown details retain their explicit empty projection. */ }
+        }
+    }
+
     @androidx.annotation.MainThread
     private fun selectScreen(change: (LibraryUiState) -> LibraryUiState) {
         val previous = mutableState.value
         val next = change(previous)
-        if (previous.screen != next.screen || previous.level != next.level) {
+        if (previous.screen != next.screen || previous.level != next.level || previous.detailPanel != next.detailPanel ||
+            previous.detailSection != next.detailSection || previous.detail?.trackKey != next.detail?.trackKey) {
             mutableNavigation.value.retire()
             // Distinct owners preserve a leave/reenter even when StateFlow coalesces both screens.
             mutableNavigation.value = LibraryNavigationOwner()
@@ -776,6 +892,7 @@ class LibraryViewModel internal constructor(
                         favoriteProjectionIssue = null,
                         folder = actualFolder, sections = sections, detail = detail, loading = false, showingPreviousData = false,
                         hasNewData = it.overview?.revision?.let { revision -> revision != loaded.revision } == true) }
+                    detail?.trackKey?.let(::readDetailFacts)
                     refreshPageFavorites()
                     awaitCancellation()
                 } catch (error: CancellationException) { throw error }

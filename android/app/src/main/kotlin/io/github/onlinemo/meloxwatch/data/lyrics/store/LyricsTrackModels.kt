@@ -66,6 +66,15 @@ data class LyricsTrackWriteFence(
     }
 }
 
+/** Library edits retain the selected physical alias and catalog row, independent of queue state. */
+data class LyricsLibraryWriteFence(val audio: LyricsLoadBinding, val aliasId: String, val trackVersionId: String) {
+    init {
+        require(validLyricsTrackKey(audio.trackKey))
+        require(boundedLyricsIdentity(aliasId, LyricsTrackLimits.DOCUMENT_CHARACTERS))
+        require(boundedLyricsIdentity(trackVersionId, LyricsTrackLimits.DOCUMENT_CHARACTERS))
+    }
+}
+
 enum class LyricsTrackIssue {
     NOT_LOCAL, INVALID_INPUT, BUSY, TRACK_MISSING, CORRUPT_RECORD, UNSUPPORTED_SCHEMA,
     REVISION_EXHAUSTED, IO, LOW_MEMORY,
@@ -105,6 +114,11 @@ interface LyricsTrackStore {
         fence: LyricsTrackWriteFence,
         stillCurrent: suspend () -> Boolean,
     ): LyricsTrackCommitResult
+
+    /** Same revision/reference rules; the implementation must check the exact Library row in SQL. */
+    suspend fun commitLibrary(expectedRevision: Long, next: LyricsTrackPreferences, fence: LyricsLibraryWriteFence,
+        stillCurrent: suspend () -> Boolean): LyricsTrackCommitResult =
+        LyricsTrackCommitResult.Failed(null, LyricsTrackIssue.INVALID_INPUT)
 }
 
 internal fun boundedLyricsIdentity(value: String, maximum: Int): Boolean =

@@ -48,15 +48,26 @@ enum class FileOperationIssue {
 /** 对外消息只含稳定错误码，不包含路径、URI、标题或提供方异常正文。 */
 open class FileOperationException(val issue: FileOperationIssue, cause: Throwable? = null) : Exception(issue.name, cause)
 
-enum class AudioTagField { TITLE, ARTISTS, ALBUM, ALBUM_ARTIST, TRACK_NUMBER, DISC_NUMBER }
+enum class AudioTagField { TITLE, ARTISTS, ALBUM, ALBUM_ARTIST, TRACK_NUMBER, DISC_NUMBER, YEAR, GENRE }
+internal val LEGACY_AUDIO_TAG_FIELDS = setOf(AudioTagField.TITLE, AudioTagField.ARTISTS, AudioTagField.ALBUM,
+    AudioTagField.ALBUM_ARTIST, AudioTagField.TRACK_NUMBER, AudioTagField.DISC_NUMBER)
+/** 旧候选只保存六字段；旧读回与新增读回都必须精确满足其全部原字段。 */
+internal fun matchesStoredTagFields(expected: Map<AudioTagField, List<String>?>, actual: Map<AudioTagField, List<String>?>): Boolean =
+    (expected.keys == LEGACY_AUDIO_TAG_FIELDS || expected.keys == AudioTagField.entries.toSet()) &&
+        (actual.keys == AudioTagField.entries.toSet() || expected.keys == LEGACY_AUDIO_TAG_FIELDS && actual.keys == LEGACY_AUDIO_TAG_FIELDS) &&
+        expected.all { (field, values) -> actual[field] == values }
 data class FileTagDifference(val field: AudioTagField, val before: List<String>?, val after: List<String>?)
+data class FileTagReadResult(val selected: FileSelectedTrack, val values: Map<AudioTagField, List<String>?>,
+    val writableFormat: Boolean) {
+    val fieldCount: Int get() = values.count { !it.value.isNullOrEmpty() }
+}
 
 /** 缺键保留字段，null 移除字段；绑定日志前复制列表，防止调用方后续改变确认内容。 */
 class AudioTagPatch(values: Map<AudioTagField, List<String>?>) {
     val values: Map<AudioTagField, List<String>?> = Collections.unmodifiableMap(values.mapValues { (field, original) ->
         original?.toList()?.also { copied ->
             require(copied.isNotEmpty())
-            require(copied.size <= if (field == AudioTagField.ARTISTS) FileOperationLimits.ARTIST_VALUES else 1)
+            require(copied.size <= if (field in setOf(AudioTagField.ARTISTS, AudioTagField.YEAR, AudioTagField.GENRE)) FileOperationLimits.ARTIST_VALUES else 1)
             require(copied.all { it.isNotBlank() && it.length <= FileOperationLimits.FIELD_CHARACTERS &&
                 it.none(Character::isISOControl) && StandardCharsets.UTF_8.newEncoder().canEncode(it) })
             if (field == AudioTagField.TRACK_NUMBER || field == AudioTagField.DISC_NUMBER) {
@@ -64,10 +75,26 @@ class AudioTagPatch(values: Map<AudioTagField, List<String>?>) {
                 require(parts.size in 1..2 && parts.all { part -> part.isNotEmpty() &&
                     part.all { it in '0'..'9' } && part.toIntOrNull()?.let { it >= 0 } == true })
             }
+            if (field == AudioTagField.YEAR) require(copied.all(::validTagRecordingTime))
         }?.let { Collections.unmodifiableList(it) }
     })
 
     init { require(values.isNotEmpty()) }
+}
+
+/** ID3v2.4 accepts UTC timestamps at six precisions; a display label never rewrites a date. */
+private fun validTagRecordingTime(value: String): Boolean {
+    if (!value.matches(Regex("[0-9]{4}(-[0-9]{2}(-[0-9]{2}(T[0-9]{2}(:[0-9]{2}(:[0-9]{2})?)?)?)?)?"))) return false
+    return try {
+        val year = value.take(4).toInt()
+        val month = if (value.length >= 7) value.substring(5, 7).toInt() else 1
+        if (month !in 1..12) return false
+        if (value.length >= 10) java.time.LocalDate.of(year, month, value.substring(8, 10).toInt())
+        if (value.length >= 13 && value.substring(11, 13).toInt() !in 0..23) return false
+        if (value.length >= 16 && value.substring(14, 16).toInt() !in 0..59) return false
+        if (value.length >= 19 && value.substring(17, 19).toInt() !in 0..60) return false
+        true
+    } catch (_: java.time.DateTimeException) { false }
 }
 
 /** 目标是独立授权的文档身份，不由 URI 猜测磁盘路径。 */
@@ -94,6 +121,7 @@ class FileOperationCommand private constructor(
     val destination: FileOperationDestination? = null,
     val removedSourceId: String? = null,
     val removedSourceAuthEpoch: Long? = null,
+    val offerSameNameLyrics: Boolean = false,
 ) {
     companion object {
         fun removeFromIndex() = FileOperationCommand(FileOperationKind.REMOVE_FROM_INDEX)
@@ -102,7 +130,8 @@ class FileOperationCommand private constructor(
             return FileOperationCommand(FileOperationKind.REMOVE_SOURCE,
                 removedSourceId = sourceId, removedSourceAuthEpoch = expectedAuthEpoch)
         }
-        fun deleteOriginal() = FileOperationCommand(FileOperationKind.DELETE_ORIGINAL)
+        fun deleteOriginal(offerSameNameLyrics: Boolean = false) =
+            FileOperationCommand(FileOperationKind.DELETE_ORIGINAL, offerSameNameLyrics = offerSameNameLyrics)
         fun deleteAppCopy() = FileOperationCommand(FileOperationKind.DELETE_APP_COPY)
         fun writeTags(patch: AudioTagPatch) = FileOperationCommand(FileOperationKind.WRITE_TAGS, tags = patch)
         fun rename(name: String): FileOperationCommand {
@@ -183,6 +212,18 @@ data class WrittenDocument(
     val proof: PhysicalFileProof,
 )
 
+/** 附属文件只有授权父目录中的唯一实际对象可进入确认，不包含托管歌词或文件名推断。 */
+data class FileRelatedLyricsCandidate(val source: LibrarySource, val document: WrittenDocument)
+enum class FileRelatedLyricsPhase { OFFERED, KEPT, PENDING, DELETE_STARTED, DELETED, FAILED, NEEDS_OBSERVATION }
+data class FileRelatedLyricsArtifact(
+    val candidate: FileRelatedLyricsCandidate,
+    val phase: FileRelatedLyricsPhase = FileRelatedLyricsPhase.OFFERED,
+    val issue: FileOperationIssue? = null,
+) {
+    val selected: Boolean get() = phase !in setOf(FileRelatedLyricsPhase.OFFERED, FileRelatedLyricsPhase.KEPT)
+    val unsettled: Boolean get() = phase in setOf(FileRelatedLyricsPhase.DELETE_STARTED, FileRelatedLyricsPhase.NEEDS_OBSERVATION)
+}
+
 /** 发布后逐个独立复核已确认来源根的访问能力，不能从另一来源的成功推导。 */
 data class FilePublishedRoute(
     val sourceId: String,
@@ -206,6 +247,7 @@ data class FileOperationArtifacts(
     val restoredOriginal: Boolean = false,
     val sourceDeletionStarted: Boolean = false,
     val systemDeletion: FileSystemDeletionTicket? = null,
+    val relatedLyrics: FileRelatedLyricsArtifact? = null,
 )
 
 data class FileOperationItem(
@@ -254,6 +296,7 @@ data class FileOperationConfirmation(
     val accepted: Boolean,
     val wholePhysicalFileImpactAccepted: Boolean,
     val playbackPauseAndCloseAccepted: Boolean,
+    val deleteRelatedLyrics: Boolean = false,
 )
 
 /** 恢复保留原件是独立且绑定对象的恢复动作，不是继续执行草稿。 */
@@ -276,6 +319,10 @@ data class FileOperationProgress(
     val waitingSourceDeletion: Long,
     val needsRecovery: Long,
     val copiedWithSourceRetained: Long = 0L,
+    val relatedLyricsCompleted: Long = 0L,
+    val relatedLyricsFailed: Long = 0L,
+    val relatedLyricsPending: Long = 0L,
+    val relatedLyricsNeedsObservation: Long = 0L,
 )
 
 data class FileIndexIgnore(val trackKey: TrackKey, val operationId: String, val unitKey: String)
@@ -332,6 +379,11 @@ interface FileOperationJournal : AutoCloseable {
     fun route(operationId: String, unitKey: String, sourceId: String): FilePublishedRoute?
     fun sealPreview(operationId: String): FileOperationRecord
     fun updateRecord(record: FileOperationRecord)
+    /** 新附属选择和首次确认须同一私有事务提交；旧无附属命令继续原写入路径。 */
+    fun confirmRecord(record: FileOperationRecord, deleteRelatedLyrics: Boolean) {
+        if (record.command.offerSameNameLyrics || deleteRelatedLyrics) throw FileOperationException(FileOperationIssue.UNSUPPORTED_PROVIDER)
+        updateRecord(record)
+    }
     fun updateItem(item: FileOperationItem)
     fun unit(operationId: String, unitKey: String): FileOperationItem?
     fun items(operationId: String, afterOrdinal: Long? = null, limit: Int = FileOperationLimits.PAGE_SIZE): List<FileOperationItem>

@@ -79,16 +79,19 @@ fun FileOperationsControls(viewId: String?, model: FileOperationsViewModel = rem
             val wholeRequired = preview.mayPauseAndClosePlayback && (preview.affectedAliases > 1L || preview.affectedCueSegments > 0L ||
                 preview.affectedTracks > preview.selectedCount)
             WatchText(stringResource(kindText(preview.kind)), primary = true)
-            WatchText(stringResource(R.string.file_preview_count, preview.selectedCount, preview.physicalCount))
-            WatchText(stringResource(R.string.file_preview_impact, preview.affectedTracks, preview.affectedAliases, preview.affectedCueSegments))
-            WatchText(stringResource(when (preview.kind) {
-                FileOperationKind.REMOVE_FROM_INDEX -> R.string.file_index_scope
-                FileOperationKind.REMOVE_SOURCE -> R.string.file_source_scope
-                FileOperationKind.DELETE_ORIGINAL, FileOperationKind.DELETE_COMPLETED_MOVE_SOURCE -> R.string.file_delete_scope
-                FileOperationKind.DELETE_APP_COPY -> R.string.file_copy_delete_scope
-                FileOperationKind.WRITE_TAGS -> R.string.file_tag_scope
-                FileOperationKind.RENAME, FileOperationKind.MOVE -> R.string.file_move_scope
-            }))
+            WatchText(previewCountText(state))
+            RelatedLyricsConfirmation(state, model)
+            if (!relatedLyricsOnlyRetry(state)) {
+                WatchText(stringResource(R.string.file_preview_impact, preview.affectedTracks, preview.affectedAliases, preview.affectedCueSegments))
+                WatchText(stringResource(when (preview.kind) {
+                    FileOperationKind.REMOVE_FROM_INDEX -> R.string.file_index_scope
+                    FileOperationKind.REMOVE_SOURCE -> R.string.file_source_scope
+                    FileOperationKind.DELETE_ORIGINAL, FileOperationKind.DELETE_COMPLETED_MOVE_SOURCE -> R.string.file_delete_scope
+                    FileOperationKind.DELETE_APP_COPY -> R.string.file_copy_delete_scope
+                    FileOperationKind.WRITE_TAGS -> R.string.file_tag_scope
+                    FileOperationKind.RENAME, FileOperationKind.MOVE -> R.string.file_move_scope
+                }))
+            }
             for (difference in state.tagDifferences) {
                 WatchText(stringResource(R.string.file_tag_difference, stringResource(tagFieldText(difference.field)),
                     difference.before?.joinToString(" / ") ?: stringResource(R.string.file_tag_empty),
@@ -98,7 +101,7 @@ fun FileOperationsControls(viewId: String?, model: FileOperationsViewModel = rem
                 WatchSwitchRow(stringResource(R.string.file_accept_playback_close), playbackAccepted, idle, { playbackAccepted = it })
                 if (wholeRequired) WatchSwitchRow(stringResource(R.string.file_accept_whole_file), wholeAccepted, idle, { wholeAccepted = it })
             }
-            WatchActionRow(stringResource(confirmText(preview.kind)), idle &&
+            WatchActionRow(stringResource(deletionConfirmationText(state, preview.kind)), idle &&
                 (!preview.mayPauseAndClosePlayback || playbackAccepted && (!wholeRequired || wholeAccepted)),
                 onClick = { model.confirm(wholeAccepted, playbackAccepted) })
             WatchActionRow(stringResource(R.string.probe_cancel), idle, onClick = model::cancelPreview)
@@ -131,6 +134,7 @@ fun FileOperationsControls(viewId: String?, model: FileOperationsViewModel = rem
             WatchText(stringResource(itemPhaseText(item.phase)))
             item.artifacts.published?.proof?.displayName?.let { actual -> WatchText(stringResource(R.string.file_actual_name, actual)) }
             item.issue?.let { WatchText(stringResource(fileIssueText(it)), error = true) }
+            if (state.preview == null) item.artifacts.relatedLyrics?.let { RelatedLyricsResult(it) }
             if (item.phase == FileItemPhase.NEEDS_RECOVERY) {
                 if (item.artifacts.originalBackup != null && item.artifacts.published == null) WatchActionRow(
                     stringResource(R.string.file_review_restore_original), idle, onClick = { model.recovery(item, FileRecoveryAction.RESTORE_RETAINED_ORIGINAL) })
@@ -238,7 +242,7 @@ internal fun fileIssueText(issue: FileOperationIssue): Int = when (issue) {
     FileOperationIssue.STORAGE_UNAVAILABLE -> R.string.library_storage_unavailable
 }
 
-private fun kindText(kind: FileOperationKind): Int = when (kind) {
+internal fun kindText(kind: FileOperationKind): Int = when (kind) {
     FileOperationKind.REMOVE_FROM_INDEX -> R.string.file_remove_index
     FileOperationKind.REMOVE_SOURCE -> R.string.library_remove_source
     FileOperationKind.DELETE_ORIGINAL -> R.string.file_delete_original
@@ -257,13 +261,15 @@ internal fun confirmText(kind: FileOperationKind): Int = when (kind) {
     FileOperationKind.RENAME -> R.string.file_confirm_rename
     FileOperationKind.MOVE -> R.string.file_confirm_move
 }
-private fun tagFieldText(field: AudioTagField): Int = when (field) {
+internal fun tagFieldText(field: AudioTagField): Int = when (field) {
     AudioTagField.TITLE -> R.string.file_tag_title
     AudioTagField.ARTISTS -> R.string.file_tag_artists
     AudioTagField.ALBUM -> R.string.file_tag_album
     AudioTagField.ALBUM_ARTIST -> R.string.file_tag_album_artist
     AudioTagField.TRACK_NUMBER -> R.string.file_tag_track
     AudioTagField.DISC_NUMBER -> R.string.file_tag_disc
+    AudioTagField.YEAR -> R.string.watch_track_year
+    AudioTagField.GENRE -> R.string.watch_track_genre
 }
 internal fun phaseText(phase: FileOperationPhase): Int = when (phase) {
     FileOperationPhase.REQUESTED, FileOperationPhase.PREVIEW -> R.string.file_waiting_confirmation

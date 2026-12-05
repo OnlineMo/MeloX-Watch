@@ -1,0 +1,17 @@
+<resources>
+    <string name="file_related_lyrics_toggle">删除同名 LRC</string>
+    <string name="file_related_lyrics">同名 LRC</string>
+    <string name="file_related_lyrics_identity">%1$s · %2$d B</string>
+    <string name="file_related_lyrics_keep_scope">LRC 将保留，本次确认只删除音频实体。</string>
+    <string name="file_related_lyrics_selected_scope">删除音频及显示的 LRC 实体，其它副本保留。</string>
+    <string name="file_related_lyrics_kept">已保留</string>
+    <string name="file_related_lyrics_pending">尚未删除</string>
+    <string name="file_related_lyrics_observe">删除结果待核对</string>
+    <string name="file_related_lyrics_deleted">已删除</string>
+    <string name="file_related_lyrics_failed">未删除，可准确重试</string>
+    <string name="file_related_audio_deleted">音频实体已删除，重试这份 LRC 时不会重复删除音频。</string>
+    <string name="file_related_delete_confirm">%1$s · 不可恢复</string>
+    <string name="file_related_lyrics_retry_scope">音频文件已删除。本次重试只删除显示的 LRC。</string>
+    <string name="file_related_lyrics_retry_confirm">确认删除 LRC</string>
+    <string name="file_related_lyrics_retry_count">本次重试删除 %1$d 个 LRC</string>
+</resources>
