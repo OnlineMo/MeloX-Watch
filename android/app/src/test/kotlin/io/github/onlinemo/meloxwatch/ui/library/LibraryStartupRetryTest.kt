@@ -155,7 +155,7 @@ class LibraryStartupRetryTest {
             assertNotNull(fromIo { application.library.dao.view(retained.viewId) })
             // Another explicit visibility cannot pass the still-unretired metadata while backup owns storage.
             model.onVisible()
-            awaitState(model) { !it.loading && it.issue == LibraryIssue.STORAGE_UNAVAILABLE }
+            awaitState(model) { !it.loading && it.issue == LibraryIssue.BUSY }
             assertEquals(2, counted.opens.get())
             assertNotNull(fromIo { application.library.dao.view(retained.viewId) })
         } finally {
