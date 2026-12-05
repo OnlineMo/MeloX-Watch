@@ -37,7 +37,19 @@ runs:
     - uses: gradle/actions/setup-gradle@017a9effdb900e5b5b2fddfb590a105619dca3c3 # v4.4.2
       with:
         gradle-version: ${{ inputs.bootstrap == 'true' && steps.config.outputs.gradle-version || '' }}
-        cache-read-only: ${{ github.event_name == 'pull_request' }}
+        cache-read-only: >-
+          ${{ github.event_name == 'pull_request' && !(
+          github.repository == 'OnlineMo/MeloX-Watch' &&
+          github.repository_owner == 'OnlineMo' &&
+          github.repository_owner_id == '143324986' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login == 'OnlineMo' &&
+          github.event.pull_request.user.id == 143324986 &&
+          github.actor == 'OnlineMo' &&
+          github.actor_id == '143324986' &&
+          github.triggering_actor == 'OnlineMo' &&
+          github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)
+          ) }}
         validate-wrappers: true
     - name: Record actual tools
       shell: bash
