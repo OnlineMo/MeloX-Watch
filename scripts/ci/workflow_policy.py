@@ -6,6 +6,23 @@ import re
 
 from ci_common import ROOT, require
 
+# Cache privilege comes from reviewed event-context guards, never from PR script outputs.
+LEGACY_PR_CACHE_READ_ONLY = "${{ github.event_name == 'pull_request' }}"
+OWNER_PR_CACHE_READ_ONLY = "${{ github.event_name == 'pull_request' && !( github.repository == 'OnlineMo/MeloX-Watch' && github.repository_owner == 'OnlineMo' && github.repository_owner_id == '143324986' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'OnlineMo' && github.event.pull_request.user.id == 143324986 && github.actor == 'OnlineMo' && github.actor_id == '143324986' && github.triggering_actor == 'OnlineMo' && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) ) }}"
+
+
+def validate_build_action(action):
+    require(action.get('runs', {}).get('using') == 'composite', 'Build setup must remain a composite action')
+    steps = action['runs'].get('steps', [])
+    gradle = [step for step in steps if step.get('uses', '').startswith('gradle/actions/setup-gradle@')]
+    require(len(gradle) == 1, 'Exactly one reviewed Gradle cache owner is required')
+    options = gradle[0].get('with', {})
+    expression = options.get('cache-read-only')
+    require(isinstance(expression, str) and re.sub(r'\s+', ' ', expression).strip() in
+            (LEGACY_PR_CACHE_READ_ONLY, OWNER_PR_CACHE_READ_ONLY),
+            'Gradle cache writes require the complete reviewed owner, same-repository and pull-ref guards')
+    require(options.get('validate-wrappers') is True, 'Gradle wrapper validation must remain enabled')
+
 
 def validate_workflow(workflow):
     require(workflow.get('permissions', {}).get('contents') == 'read', 'Workflow default token must be read-only')
@@ -54,6 +71,8 @@ def validate_proposal(root):
     for name in ('cloud-build.yml', 'release.yml'):
         value = yaml.safe_load((root / '.github/workflows' / name).read_text(encoding='utf-8'))
         validate_workflow(value)
+    build = yaml.safe_load((root / '.github/actions/setup-build/action.yml').read_text(encoding='utf-8'))
+    validate_build_action(build)
     action = yaml.safe_load((root / '.github/actions/setup-verify/action.yml').read_text(encoding='utf-8'))
     text = json.dumps(action)
     require('gradle' not in text.lower().replace('no gradle', '') and 'check.py' not in text,

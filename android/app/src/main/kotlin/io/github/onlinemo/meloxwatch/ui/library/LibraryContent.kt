@@ -747,9 +747,13 @@ private fun LibraryPlayConfirmation(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.playPreparing) LibraryText(stringResource(R.string.library_preparing_play))
         state.playIssue?.let { LibraryText(stringResource(libraryIssueText(it)), error = true) }
+        if (state.playIssue == LibraryIssue.VIEW_EXPIRED) {
+            LibraryButton(stringResource(R.string.library_reload), !pending && state.canReload && !state.playPreparing, model::reload)
+        }
         state.playDraft?.let { draft ->
             val command = draft.command
             val submitted = draft.submittedAction
+            val canConfirm = !pending && state.canPlay
             if (submitted == null) LibraryText(stringResource(R.string.library_play_choice), primary = true)
             draft.selectedTitle?.let { LibraryText(it, primary = true) }
             val oldCount = pluralStringResource(R.plurals.queue_entry_count, libraryPluralQuantity(draft.previousCount), draft.previousCount)
@@ -764,17 +768,17 @@ private fun LibraryPlayConfirmation(
                 LibraryText(pluralStringResource(R.plurals.library_insert_impact, libraryPluralQuantity(inserted), inserted))
             }
             if (submitted != null) {
-                LibraryButton(stringResource(R.string.watch_browse_retry_operation), !pending && !state.playPreparing) {
+                LibraryButton(stringResource(R.string.watch_browse_retry_operation), canConfirm) {
                     model.confirmPlay(submitted, onPlay)
                 }
             } else {
-                LibraryButton(stringResource(R.string.prefs_song_tap_insert), !pending && !state.playPreparing) {
+                LibraryButton(stringResource(R.string.prefs_song_tap_insert), canConfirm) {
                     model.confirmPlay(LibraryQueueAction.INSERT_AND_PLAY, onPlay)
                 }
-                LibraryButton(stringResource(R.string.prefs_song_tap_replace), !pending && !state.playPreparing) {
+                LibraryButton(stringResource(R.string.prefs_song_tap_replace), canConfirm) {
                     model.confirmPlay(LibraryQueueAction.REPLACE_COMPLETE_LIST, onPlay)
                 }
-                LibraryButton(stringResource(R.string.library_insert_next), !pending && !state.playPreparing) {
+                LibraryButton(stringResource(R.string.library_insert_next), canConfirm) {
                     model.confirmPlay(LibraryQueueAction.INSERT_NEXT, onPlay)
                 }
             }

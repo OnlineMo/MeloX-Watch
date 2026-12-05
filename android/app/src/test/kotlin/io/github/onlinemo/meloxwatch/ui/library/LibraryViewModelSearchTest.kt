@@ -95,6 +95,7 @@ class LibraryViewModelSearchTest {
     private lateinit var database: MeloXDatabase
     private lateinit var library: RoomLocalLibraryRepository
     private lateinit var controlled: ControlledLibrary
+    @Volatile private var fixtureElapsedMs = 1_000L
     private var fixtureEpochMs = 1_790_000_000_000L
     private val models = mutableListOf<LibraryViewModel>()
     private val stores = mutableListOf<ViewModelStore>()
@@ -105,7 +106,7 @@ class LibraryViewModelSearchTest {
         assertTrue(app.backups.startup.value is BackupStartupState.Ready)
         database = Room.databaseBuilder(app, MeloXDatabase::class.java, File(temporaryFolder.root, "search.db").absolutePath)
             .setDriver(BundledSQLiteDriver()).addMigrations(MeloXDatabase.MIGRATION_1_2).build()
-        library = RoomLocalLibraryRepository(database, { 1_000L }, { fixtureEpochMs })
+        library = RoomLocalLibraryRepository(database, { fixtureElapsedMs }, { fixtureEpochMs })
         library.initialize()
         controlled = ControlledLibrary(library)
     }
@@ -235,6 +236,7 @@ class LibraryViewModelSearchTest {
         first.show(LibraryScreen.ALL)
         assertFalse(homeOwner.isCurrent)
         assertEquals(home.page?.view, first.uiState.value.page?.view)
+        awaitState(first) { !it.loading }
         first.nextPage()
         val lastPage = awaitState(first) { !it.loading && it.pageStart == 100L }
         assertTrue(first.back())
@@ -257,6 +259,81 @@ class LibraryViewModelSearchTest {
         assertFalse(restored.uiState.value.canPlay)
         assertFalse(restored.back())
         assertEquals(1, controlled.maximumActiveCount)
+    }
+
+    @Test(timeout = 30_000L)
+    fun expiredHomeReuseAndDetailReloadRequireANewPlayIntentAtTheNewFrozenView() = runBlocking {
+        val original = Fixture("old.mp3", "Original")
+        index(listOf(original))
+        val model = visibleModel()
+        val committed = mutableListOf<LibraryQueueCommand>()
+        model.show(LibraryScreen.ALL)
+        val initial = checkNotNull(awaitState(model) { !it.loading && it.page != null }.page)
+        val selected = initial.tracks.single().trackKey
+        model.preparePlay(selected) { committed += it }
+        val oldDraft = checkNotNull(awaitState(model) { !it.playPreparing && it.playDraft != null }.playDraft)
+        assertTrue(committed.isEmpty())
+
+        fixtureElapsedMs += LibraryLimits.VIEW_LEASE_MS + 1L
+        index(listOf(original, Fixture("new.mp3", "New")))
+        val oldOwner = model.navigation.value
+        model.showLocalHome()
+        assertFalse(oldOwner.isCurrent)
+        assertFalse(model.uiState.value.canPlay)
+        model.confirmPlay(LibraryQueueAction.REPLACE_COMPLETE_LIST) { committed += it }
+        val home = awaitState(model) { !it.loading && it.level == LibraryLevel.LOCAL_HOME &&
+            it.page?.view?.viewId != initial.view.viewId && it.page != null }
+        val fresh = checkNotNull(home.page)
+        assertEquals(selected, fresh.tracks.first().trackKey)
+        assertEquals(2L, fresh.view.totalCount)
+        assertTrue(fresh.view.revision > oldDraft.command.viewRevision)
+        assertNull(home.playDraft)
+        assertTrue(committed.isEmpty())
+        val oldFailure = runCatching { library.validateView(initial.view) }.exceptionOrNull()
+        assertEquals(LibraryIssue.VIEW_EXPIRED, (oldFailure as? LibraryException)?.issue)
+
+        // A valid navigation renews only its held lease, without reopening a collection.
+        fixtureElapsedMs += 100L
+        model.show(LibraryScreen.ALL)
+        assertFalse(model.uiState.value.canPlay)
+        val browse = awaitState(model) { !it.loading && it.level == LibraryLevel.BROWSE }
+        assertEquals(fresh.view, browse.page?.view)
+        assertEquals(fixtureElapsedMs + LibraryLimits.VIEW_LEASE_MS,
+            database.libraryDao().view(fresh.view.viewId)?.expiresElapsedMs)
+
+        model.openDetail(checkNotNull(browse.page).tracks.first())
+        fixtureElapsedMs += LibraryLimits.VIEW_LEASE_MS + 1L
+        model.preparePlay(selected) { committed += it }
+        val expired = awaitState(model) { !it.playPreparing && it.playIssue == LibraryIssue.VIEW_EXPIRED }
+        assertNull(expired.playDraft)
+        assertTrue(committed.isEmpty())
+        model.cancelPlay()
+        model.preparePlay(null, LibraryQueueAction.REPLACE_COMPLETE_LIST) { committed += it }
+        awaitState(model) { !it.playPreparing && it.playIssue == LibraryIssue.VIEW_EXPIRED }
+        assertNull(model.uiState.value.playDraft)
+        assertTrue(committed.isEmpty())
+        model.reload()
+        assertFalse(model.uiState.value.canPlay)
+        model.confirmPlay(LibraryQueueAction.REPLACE_COMPLETE_LIST) { committed += it }
+        val restored = awaitState(model) { !it.loading && it.screen == LibraryScreen.DETAIL &&
+            it.page?.view?.viewId != fresh.view.viewId && it.detail != null }
+        assertEquals(selected, restored.detail?.trackKey)
+        assertNull(restored.playDraft)
+        assertNull(restored.playIssue)
+        assertTrue(committed.isEmpty())
+
+        model.preparePlay(selected) { committed += it }
+        val newDraft = checkNotNull(awaitState(model) { !it.playPreparing && it.playDraft != null }.playDraft)
+        assertEquals(restored.page?.view?.viewId, newDraft.command.viewId)
+        assertTrue(oldDraft.command.operationId != newDraft.command.operationId)
+        assertEquals(initial.view.viewId, oldDraft.command.viewId)
+        assertEquals(initial.view.revision, oldDraft.command.viewRevision)
+        assertEquals(1L, oldDraft.command.viewCount)
+        assertTrue(committed.isEmpty())
+        model.confirmPlay(LibraryQueueAction.REPLACE_COMPLETE_LIST) { committed += it }
+        assertEquals(listOf(newDraft.command), committed)
+        assertEquals(1, controlled.maximumActiveCount)
+        Unit
     }
 
     @Test(timeout = 30_000L)

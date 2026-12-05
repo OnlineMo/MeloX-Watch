@@ -394,7 +394,29 @@ class LibraryViewModel internal constructor(
             folderPage = if (level == LibraryLevel.ROOT) null else it.folderPage,
             sections = if (level == LibraryLevel.ROOT) emptyList() else it.sections) }
         rememberNavigation()
-        if (!reuseView) openView()
+        if (reuseView) validateReusedView(checkNotNull(view), state.page?.tracks?.firstOrNull()?.trackKey)
+        else openView()
+    }
+
+    private fun validateReusedView(token: LibraryViewToken, anchor: TrackKey?) {
+        val owner = mutableNavigation.value
+        pageTask { requestGeneration ->
+            try {
+                val checked = withTimeoutOrNull(REUSE_VIEW_CHECK_TIMEOUT_MS) {
+                    library.validateView(token)
+                    true
+                }
+                if (checked != true) throw LibraryException(LibraryIssue.BUSY)
+                currentCoroutineContext().ensureActive()
+            } catch (error: LibraryException) {
+                if (error.issue != LibraryIssue.VIEW_EXPIRED) throw error
+                if (visible && requestGeneration == generation && view == token &&
+                    owner.isCurrent && owner === mutableNavigation.value) {
+                    // A new browse lease restores the anchor; it never resubmits an old play draft.
+                    openView(anchor)
+                }
+            }
+        }
     }
 
     private fun beginSearch() {
@@ -788,7 +810,10 @@ class LibraryViewModel internal constructor(
         mutableState.update { it.copy(playPreparing = true, playDraft = null, playIssue = null) }
         playJob = viewModelScope.launch {
             try {
-                val location = selected?.let { library.locate(token, it) ?: throw LibraryException(LibraryIssue.SOURCE_CHANGED) }
+                val location = if (selected == null) {
+                    library.validateView(token)
+                    null
+                } else library.locate(token, selected) ?: throw LibraryException(LibraryIssue.SOURCE_CHANGED)
                 val queue = app.queues.snapshot()
                 if (!visible || requestGeneration != generation || view != token) return@launch
                 val action = explicitAction ?: if (selected == null) null else when (state.preferences.songTapPolicy) {
@@ -841,8 +866,9 @@ class LibraryViewModel internal constructor(
     }
 
     fun confirmPlay(action: LibraryQueueAction, onCommit: (LibraryQueueCommand) -> Unit) {
-        val draft = mutableState.value.playDraft ?: return
-        if (!visible || mutableState.value.playPreparing) return
+        val state = mutableState.value
+        val draft = state.playDraft ?: return
+        if (!visible || !state.canPlay || state.page?.view != view || draft.command.viewId != view?.viewId) return
         val changesIntent = draft.submittedAction != null && draft.submittedAction != action
         val command = draft.command.copy(
             action = action,
@@ -1276,6 +1302,7 @@ class LibraryViewModel internal constructor(
 
     companion object {
         private const val RECENT_WINDOW_MS = 30L * 24 * 60 * 60 * 1000
+        private const val REUSE_VIEW_CHECK_TIMEOUT_MS = 3_000L
         private const val MAX_SEARCH_LENGTH = 4096
         // 4096字符标签经Unicode小写和码点键编码后可扩展，不能截掉合法长艺人名。
         private const val MAX_GROUP_KEY_LENGTH = 128 * 1024
