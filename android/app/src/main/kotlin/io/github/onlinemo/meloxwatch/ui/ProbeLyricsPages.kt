@@ -95,13 +95,13 @@ internal fun ProbeLyricsScreen(
     confirmation: @Composable (LyricsPlayState, () -> Unit) -> Unit,
 ) {
     val visible = page?.visibleNow == true && presentation?.isCurrent == true
-    val theme = if (visible) app.themes.state.collectAsStateWithLifecycle().value else app.themes.state.value
+    if (!visible) {
+        WatchLyricsPage(null, LyricsPageContent.Missing, -1L, null, shape, visible = presented,
+            fonts = LyricsFonts(), onBack = onBack, onChooseLyrics = onOptions, onSettings = onOptions, onMenu = onMenu)
+        return
+    }
+    val theme by app.themes.state.collectAsStateWithLifecycle()
     ProbePageIcons(app, page, theme) {
-        if (!visible) {
-            WatchLyricsPage(null, LyricsPageContent.Missing, -1L, null, shape, visible = presented,
-                fonts = LyricsFonts(), onBack = onBack, onChooseLyrics = onOptions, onSettings = onOptions, onMenu = onMenu)
-            return@ProbePageIcons
-        }
         val current by entry.uiState.collectAsStateWithLifecycle()
         val clock by entry.mediaClock.collectAsStateWithLifecycle()
         val display by app.lyricsDisplay.state.collectAsStateWithLifecycle()

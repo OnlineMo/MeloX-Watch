@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
+import androidx.core.graphics.createBitmap
 import io.github.onlinemo.meloxwatch.data.fonts.AndroidLyricsFontDecoder
 import io.github.onlinemo.meloxwatch.data.fonts.FontWeightCapability
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontDecoder
@@ -102,7 +103,7 @@ class AppliedThemeResources private constructor(
                     if (cached == null) {
                         // Mutable atlas, immutable publication copy and one decoded icon coexist.
                         reservation = bitmaps.reserve(2L * edge * edge * 4 + PlaybackBackgroundLimits.DECODE_BYTES)
-                        mutable = Bitmap.createBitmap(edge, edge, Bitmap.Config.ARGB_8888)
+                        mutable = createBitmap(edge, edge, Bitmap.Config.ARGB_8888)
                     }
                     val canvas = mutable?.let(::Canvas)
                     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
