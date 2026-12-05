@@ -95,70 +95,73 @@ internal fun ProbeLyricsScreen(
     confirmation: @Composable (LyricsPlayState, () -> Unit) -> Unit,
 ) {
     val visible = page?.visibleNow == true && presentation?.isCurrent == true
-    if (!visible) {
-        WatchLyricsPage(null, LyricsPageContent.Missing, -1L, null, shape, visible = presented,
-            fonts = LyricsFonts(), onBack = onBack, onChooseLyrics = onOptions, onSettings = onOptions, onMenu = onMenu)
-        return
-    }
-    val current by entry.uiState.collectAsStateWithLifecycle()
-    val clock by entry.mediaClock.collectAsStateWithLifecycle()
-    val display by app.lyricsDisplay.state.collectAsStateWithLifecycle()
-    val play by entry.playConfirmation.state.collectAsStateWithLifecycle()
-    var dismissed by remember(entry) { mutableStateOf<LyricsPlayState?>(null) }
-    val showConfirmation = play.phase != LyricsPlayPhase.IDLE || play.issue != null && dismissed != play
-    val options = display.confirmedPreferences()?.let(::lyricsDisplayOptions) ?: LyricsDisplayOptions()
-    val lyricsState = rememberLyricsPageState(current.identity, current.documentId)
-    val ready = current.content as? LyricsPageContent.Ready
-    val sourceLabel = when (current.onlineOrigin) {
-        OnlineLyricsOrigin.NETEASE_LRC -> stringResource(R.string.online_lyrics_native)
-        OnlineLyricsOrigin.OPENED_METING_LRC -> stringResource(R.string.online_lyrics_service)
-        null -> null
-    }?.let { label -> if (current.onlineFromCache) stringResource(R.string.online_lyrics_cached, label) else label }
-    val content = if (ready != null && sourceLabel != null) ready.copy(sourceLabel = sourceLabel) else current.content
-    val statusLabel = current.onlineIssue?.let { stringResource(onlineLyricsIssueText(it)) }
-    LaunchedEffect(page, presentation, presented, options.emphasizeWords, options.effects.wordAnimationQuality,
-        options.effects.advanceMs, showConfirmation) {
-        if (page?.visibleNow == true && presentation?.isCurrent == true) {
-            val bodyPresented = presented && !showConfirmation
-            entry.setTimelinePresented(bodyPresented)
-            entry.setWordEmphasis(options.emphasizeWords && bodyPresented)
-            entry.setDisplayQuality(if (bodyPresented) options.effects.wordAnimationQuality else LyricsWordAnimationQuality.STATIC,
-                if (bodyPresented) options.effects.advanceMs else 0)
+    val theme = if (visible) app.themes.state.collectAsStateWithLifecycle().value else app.themes.state.value
+    ProbePageIcons(app, page, theme) {
+        if (!visible) {
+            WatchLyricsPage(null, LyricsPageContent.Missing, -1L, null, shape, visible = presented,
+                fonts = LyricsFonts(), onBack = onBack, onChooseLyrics = onOptions, onSettings = onOptions, onMenu = onMenu)
+            return@ProbePageIcons
         }
-    }
-    LaunchedEffect(page, presentation, presented, lyricsState, ready?.document?.documentId, showConfirmation) {
-        if (!presented || showConfirmation || ready?.document?.kind != LyricsKind.SYNCHRONIZED) return@LaunchedEffect
-        snapshotFlow {
-            // WatchLyricsPage has one context row before its timeline; notes follow all timed rows.
-            lyricsState.listState.layoutInfo.visibleItemsInfo.map { it.index - 1 }
-                .filter { it in 0 until ready.document.timeline.size }
-        }.distinctUntilChanged().collect { lines ->
-            if (page?.visibleNow == true && presentation?.isCurrent == true) entry.setVisibleLines(lines)
-        }
-    }
-    if (showConfirmation) {
-        WatchSystemFontControls {
-            confirmation(play) {
-                val id = play.confirmationId
-                if (id != null && play.phase != LyricsPlayPhase.IDLE) entry.playConfirmation.cancel(id)
-                else dismissed = play
+        val current by entry.uiState.collectAsStateWithLifecycle()
+        val clock by entry.mediaClock.collectAsStateWithLifecycle()
+        val display by app.lyricsDisplay.state.collectAsStateWithLifecycle()
+        val play by entry.playConfirmation.state.collectAsStateWithLifecycle()
+        var dismissed by remember(entry) { mutableStateOf<LyricsPlayState?>(null) }
+        val showConfirmation = play.phase != LyricsPlayPhase.IDLE || play.issue != null && dismissed != play
+        val options = display.confirmedPreferences()?.let(::lyricsDisplayOptions) ?: LyricsDisplayOptions()
+        val lyricsState = rememberLyricsPageState(current.identity, current.documentId)
+        val ready = current.content as? LyricsPageContent.Ready
+        val sourceLabel = when (current.onlineOrigin) {
+            OnlineLyricsOrigin.NETEASE_LRC -> stringResource(R.string.online_lyrics_native)
+            OnlineLyricsOrigin.OPENED_METING_LRC -> stringResource(R.string.online_lyrics_service)
+            null -> null
+        }?.let { label -> if (current.onlineFromCache) stringResource(R.string.online_lyrics_cached, label) else label }
+        val content = if (ready != null && sourceLabel != null) ready.copy(sourceLabel = sourceLabel) else current.content
+        val statusLabel = current.onlineIssue?.let { stringResource(onlineLyricsIssueText(it)) }
+        LaunchedEffect(page, presentation, presented, options.emphasizeWords, options.effects.wordAnimationQuality,
+            options.effects.advanceMs, showConfirmation) {
+            if (page?.visibleNow == true && presentation?.isCurrent == true) {
+                val bodyPresented = presented && !showConfirmation
+                entry.setTimelinePresented(bodyPresented)
+                entry.setWordEmphasis(options.emphasizeWords && bodyPresented)
+                entry.setDisplayQuality(if (bodyPresented) options.effects.wordAnimationQuality else LyricsWordAnimationQuality.STATIC,
+                    if (bodyPresented) options.effects.advanceMs else 0)
             }
         }
-    } else {
-        val body: @Composable (LyricsFonts) -> Unit = { fonts ->
-            WatchLyricsPage(identity = current.identity, content = content,
-                mediaPositionMs = clock?.positionMs ?: state.playback.positionMs,
-                mediaDurationMs = clock?.durationMs ?: state.playback.durationMs,
-                screenShape = shape, visible = presented && page?.visibleNow == true && presentation?.isCurrent == true,
-                clockMapping = current.mapping, options = options, fonts = fonts, state = lyricsState,
-                canSeek = state.playback.canSeek && !state.playbackCommandPending && !current.loading && !current.saving,
-                onPreviewPlayFromLine = { if (page?.visibleNow == true) entry.previewPlay(it) },
-                onBack = onBack, onChooseLyrics = onOptions.takeIf { current.identity?.trackKey?.providerId != "netease" }, onSettings = onOptions,
-                onRetry = { if (page?.visibleNow == true) entry.retry() }, statusLabel = statusLabel,
-                onMenu = { if (page?.visibleNow == true) onMenu() })
+        LaunchedEffect(page, presentation, presented, lyricsState, ready?.document?.documentId, showConfirmation) {
+            if (!presented || showConfirmation || ready?.document?.kind != LyricsKind.SYNCHRONIZED) return@LaunchedEffect
+            snapshotFlow {
+                // WatchLyricsPage has one context row before its timeline; notes follow all timed rows.
+                lyricsState.listState.layoutInfo.visibleItemsInfo.map { it.index - 1 }
+                    .filter { it in 0 until ready.document.timeline.size }
+            }.distinctUntilChanged().collect { lines ->
+                if (page?.visibleNow == true && presentation?.isCurrent == true) entry.setVisibleLines(lines)
+            }
         }
-        if (ready != null) ProbePersonalLyricsFonts(app, page, ready) { body(it.fonts) }
-        else body(LyricsFonts())
+        if (showConfirmation) {
+            WatchSystemFontControls {
+                confirmation(play) {
+                    val id = play.confirmationId
+                    if (id != null && play.phase != LyricsPlayPhase.IDLE) entry.playConfirmation.cancel(id)
+                    else dismissed = play
+                }
+            }
+        } else {
+            val body: @Composable (LyricsFonts) -> Unit = { fonts ->
+                WatchLyricsPage(identity = current.identity, content = content,
+                    mediaPositionMs = clock?.positionMs ?: state.playback.positionMs,
+                    mediaDurationMs = clock?.durationMs ?: state.playback.durationMs,
+                    screenShape = shape, visible = presented && page?.visibleNow == true && presentation?.isCurrent == true,
+                    clockMapping = current.mapping, options = options, fonts = fonts, state = lyricsState,
+                    canSeek = state.playback.canSeek && !state.playbackCommandPending && !current.loading && !current.saving,
+                    onPreviewPlayFromLine = { if (page?.visibleNow == true) entry.previewPlay(it) },
+                    onBack = onBack, onChooseLyrics = onOptions.takeIf { current.identity?.trackKey?.providerId != "netease" }, onSettings = onOptions,
+                    onRetry = { if (page?.visibleNow == true) entry.retry() }, statusLabel = statusLabel,
+                    onMenu = { if (page?.visibleNow == true) onMenu() })
+            }
+            if (ready != null) ProbePersonalLyricsFonts(app, page, ready) { body(it.fonts) }
+            else body(LyricsFonts())
+        }
     }
 }
 

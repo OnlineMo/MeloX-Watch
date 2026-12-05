@@ -34,7 +34,7 @@ internal data class ProbePageSelectionSnapshot(
 }
 
 /**
- * One Activity owns one page and five fixed resource slots. Navigation/media producers and the
+ * One Activity owns one page and six fixed resource slots. Navigation/media producers and the
  * sole Window callback retire these slots synchronously; Compose only starts caller work for a
  * newly admitted identity. This class starts no coroutine, observer, queue, cache or file read.
  * The bookkeeping monitor never encloses a VM call, resource callback or Job cancellation.
@@ -305,6 +305,7 @@ internal class ProbePageRuntime internal constructor(
         @Volatile private var background: BackgroundBinding? = null
         @Volatile private var uiWork: UiWorkRegistration? = null
         @Volatile private var overviewObservers: OverviewObserverRegistration? = null
+        @Volatile private var icons: IconRegistration? = null
         @Volatile internal var lyricsLease: LyricsLease? = null
         val identity: Any get() = this
         val epoch: Any get() = this
@@ -330,6 +331,20 @@ internal class ProbePageRuntime internal constructor(
         internal fun ownsOverviewObservers(exact: OverviewObserverRegistration): Boolean = overviewObservers === exact
         internal fun detachOverviewObservers(exact: OverviewObserverRegistration) = synchronized(lock) {
             if (overviewObservers === exact) overviewObservers = null
+        }
+        internal fun ownsIcons(exact: IconRegistration): Boolean = icons === exact
+        internal fun detachIcons(exact: IconRegistration) = synchronized(lock) {
+            if (icons === exact) icons = null
+        }
+
+        /** Icon pixels retire independently of fonts, lyrics and the playback background. */
+        fun installIcons(releaseMemory: () -> Unit, cancelRetiredWork: () -> Unit): IconRegistration? {
+            if (!visibleNow) return null
+            icons?.close()
+            return synchronized(lock) {
+                if (!visibleNow || icons != null) null else
+                    IconRegistration(this, releaseMemory, cancelRetiredWork).also { icons = it }
+            }
         }
 
         /** The host registers before coverage/native work and owns one exact binding and caller Job. */
@@ -389,31 +404,66 @@ internal class ProbePageRuntime internal constructor(
             val retired = synchronized(lock) {
                 if (!open.compareAndSet(true, false)) return
                 if (currentPage === this) currentPage = null
-                RetiredSlots(font, background, lyricsLease, uiWork, overviewObservers).also {
+                RetiredSlots(font, background, lyricsLease, uiWork, overviewObservers, icons).also {
                     font = null
                     background = null
                     lyricsLease = null
                     uiWork = null
                     overviewObservers = null
+                    icons = null
                 }
             }
             // Visibility/identity was revoked first. All drops finish before this call returns.
-            try { retired.overviewObservers?.close() }
+            try { retired.icons?.releaseMemory() }
             finally {
-                try { retired.font?.releaseMemory() }
+                try { retired.overviewObservers?.close() }
                 finally {
-                    try { retired.lyrics?.close() }
+                    try { retired.font?.releaseMemory() }
                     finally {
-                        // Background and Entry ticket close can cancel Jobs. Neither runs inside a
-                        // runtime monitor or a font memory-only callback, even if another drop fails.
-                        try { retired.background?.close() }
+                        try { retired.lyrics?.close() }
                         finally {
-                            try { retired.uiWork?.close() }
-                            finally { retired.font?.cancelRetiredWork() }
+                            // Jobs are cancelled only after each resource's memory phase has finished.
+                            try { retired.background?.close() }
+                            finally {
+                                try { retired.uiWork?.close() }
+                                finally {
+                                    try { retired.font?.cancelRetiredWork() }
+                                    finally { retired.icons?.cancelRetiredWork() }
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    inner class IconRegistration internal constructor(
+        private val page: PageBinding,
+        private val release: () -> Unit,
+        private val cancel: () -> Unit,
+    ) : AutoCloseable {
+        private val phase = AtomicInteger(ICON_OPEN)
+        private val retirementLock = Any()
+        val isCurrent: Boolean get() = phase.get() == ICON_OPEN && page.ownsIcons(this) && page.visibleNow
+
+        fun releaseMemory() = synchronized(retirementLock) {
+            if (!phase.compareAndSet(ICON_OPEN, ICON_RETIRING)) return@synchronized
+            page.detachIcons(this)
+            try { release() }
+            finally { phase.set(ICON_RETIRED) }
+        }
+
+        fun cancelRetiredWork() {
+            synchronized(retirementLock) {
+                if (!phase.compareAndSet(ICON_RETIRED, ICON_CANCELLED)) return
+            }
+            cancel()
+        }
+
+        override fun close() {
+            try { releaseMemory() }
+            finally { cancelRetiredWork() }
         }
     }
 
@@ -506,6 +556,7 @@ internal class ProbePageRuntime internal constructor(
         val lyrics: LyricsLease?,
         val uiWork: UiWorkRegistration?,
         val overviewObservers: OverviewObserverRegistration?,
+        val icons: IconRegistration?,
     )
 
     internal data class SourceStamp(val route: ProbePage, val mediaId: String?, val validMedia: Boolean?) {
@@ -522,6 +573,10 @@ internal class ProbePageRuntime internal constructor(
         const val FONT_RETIRING = 1
         const val FONT_RETIRED = 2
         const val FONT_CANCELLED = 3
+        const val ICON_OPEN = 0
+        const val ICON_RETIRING = 1
+        const val ICON_RETIRED = 2
+        const val ICON_CANCELLED = 3
         val BACKGROUND_KINDS = setOf(ProbePresentedPageKind.PLAYBACK, ProbePresentedPageKind.LYRICS,
             ProbePresentedPageKind.APPEARANCE, ProbePresentedPageKind.THEME_UI)
         val LYRICS_ENTRY_ROUTES = setOf(ProbePage.LYRICS, ProbePage.LYRICS_OPTIONS,
