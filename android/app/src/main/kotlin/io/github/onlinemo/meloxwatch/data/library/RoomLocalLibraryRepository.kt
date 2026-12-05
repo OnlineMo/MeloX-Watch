@@ -404,7 +404,7 @@ class RoomLocalLibraryRepository(
     override suspend fun closeView(viewId: String) {
         // A cancelled owner still releases its lease; large reclamation retains cancellation.
         withContext(NonCancellable) {
-            releaseViewMetadata(viewId)
+            releaseViewMetadata(viewId, retainFailedRetirement = true)
         }
         access { cleanVersions() }
     }
@@ -444,8 +444,14 @@ class RoomLocalLibraryRepository(
         }
     }
 
-    private suspend fun releaseViewMetadata(viewId: String) = access {
-        database.withPreservedTransaction { dao.deleteView(viewId) }
+    private suspend fun releaseViewMetadata(viewId: String, retainFailedRetirement: Boolean = false) = access {
+        try { database.withPreservedTransaction { dao.deleteView(viewId) } }
+        catch (failure: Exception) {
+            // Ordinary owners have surrendered this exact lease. Retry it before another allocation;
+            // playlist deadline failures still retain their original, usable preview token.
+            if (retainFailedRetirement && viewId in liveViews) undeliveredViews.add(viewId)
+            throw failure
+        }
         liveViews.remove(viewId)
         undeliveredViews.remove(viewId)
     }

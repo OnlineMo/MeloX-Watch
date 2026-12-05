@@ -1039,7 +1039,7 @@ class LibraryViewModel internal constructor(
                     val window = if (requested.isGroupBrowse || requested.group != null)
                         groupWindowIdentity(tracks.takeIf { requested.group != null }, groups) else null
                     if (token != generation || !visible) return@launch
-                    mutableState.update { it.copy(page = tracks, pageStart = location?.ordinal ?: 0L, groupPage = groups, folderPage = folders,
+                    mutableState.update { it.copy(page = tracks, issue = null, pageStart = location?.ordinal ?: 0L, groupPage = groups, folderPage = folders,
                         groupPageKind = requestedGroupKind, groupPageOwner = requestedOwner.takeIf {
                             groups != null && it.isCurrent && it === mutableNavigation.value
                         },
@@ -1055,7 +1055,15 @@ class LibraryViewModel internal constructor(
                     awaitCancellation()
                 } catch (error: CancellationException) { throw error }
                 catch (error: Exception) { if (token == generation && visible) fail(error) }
-                finally { opened?.let { library.closeView(it.viewId) } }
+                finally { opened?.let { retired ->
+                    try { library.closeView(retired.viewId) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (failure: Exception) {
+                        // The repository retains a failed retirement. Only its still-displayed page
+                        // receives the error; this lease mutex prevents a new view passing that close.
+                        if (mutableState.value.page?.view?.viewId == retired.viewId) fail(failure)
+                    }
+                } }
             }
         }
     }
