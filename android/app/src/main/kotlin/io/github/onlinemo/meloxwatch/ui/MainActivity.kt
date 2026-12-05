@@ -142,6 +142,7 @@ import io.github.onlinemo.meloxwatch.model.QueueSnapshot
 import io.github.onlinemo.meloxwatch.playback.sleep.SleepTimerEndMode
 import io.github.onlinemo.meloxwatch.playback.sleep.SleepTimerPersistence
 import io.github.onlinemo.meloxwatch.playback.PlaybackCommands
+import io.github.onlinemo.meloxwatch.playback.LibraryQueueCommand
 import io.github.onlinemo.meloxwatch.playback.PlaybackBackendIssue
 import io.github.onlinemo.meloxwatch.playback.PlaybackBackendState
 import io.github.onlinemo.meloxwatch.playback.GaplessPlaybackIssue
@@ -1200,6 +1201,12 @@ private fun ProbeApp(
     val sourceLaunchers = rememberSourcesEntryLaunchers(sourcesViewModel, activity, synchronizeSourcesRoute) {
         activityBinding.isCurrent
     }
+    val dispatchLibraryPlay: (LibraryQueueCommand) -> Unit = { command ->
+        if (activityBinding.isCurrent) {
+            val navigationCurrent = libraryViewModel.capturePlayNavigation(command)
+            viewModel.playLibraryView(command) { activityBinding.isCurrent && navigationCurrent() }
+        }
+    }
     val openDocument = {
         if (state.hasDocumentPicker) {
             val request = Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -1922,7 +1929,7 @@ private fun ProbeApp(
                                 if (resultsVisible) {
                                     item(key = "search:local-title", contentType = WatchStaticListItem) { WatchSectionTitle(stringResource(R.string.watch_search_local)) }
                                     librarySearchResults(library, libraryViewModel, state.playbackCommandPending || !state.playback.isConnected,
-                                        viewModel::playLibraryView, currentTrackKey = libraryCurrentTrackKey(state, playlistEntry),
+                                        dispatchLibraryPlay, currentTrackKey = libraryCurrentTrackKey(state, playlistEntry),
                                         isPlaying = state.playback.isPlaying, onDetail = { track -> if (exactPage?.visibleNow == true) {
                                             libraryViewModel.openDetail(track)
                                             if (libraryViewModel.uiState.value.screen == LibraryScreen.DETAIL) viewModel.showPage(ProbePage.LIBRARY)
@@ -2215,7 +2222,7 @@ private fun ProbeApp(
                             )
                             ProbePage.LIBRARY -> libraryContent(library, libraryViewModel, sources, sourcesViewModel,
                                 state.playbackCommandPending || !state.playback.isConnected,
-                                viewModel::playLibraryView, viewModel::playTemporaryEntry,
+                                dispatchLibraryPlay, viewModel::playTemporaryEntry,
                                 sourceLaunchers.chooseFile, sourceLaunchers.chooseTree, sourceLaunchers.addMedia,
                                 listening, listeningViewModel, openSettings, playlistEntry, playlistEntryViewModel, openPlaylists,
                                 onAddToPlaylist = { view, track, label -> playlistEntryViewModel.addFromLibrary(view, track, label, showAddTargets) },

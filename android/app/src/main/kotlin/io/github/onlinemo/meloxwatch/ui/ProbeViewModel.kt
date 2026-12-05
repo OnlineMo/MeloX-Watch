@@ -1049,9 +1049,17 @@ class ProbeViewModel(
         }
     }
 
-    fun playLibraryView(command: LibraryQueueCommand) {
+    fun playLibraryView(command: LibraryQueueCommand, mayNavigate: () -> Boolean) {
+        val origin = _uiState.value.page
+        val originInput = inputFocusToken
+        val originPresentation = pageInputPresentation
         publishUiState { it.copy(selectedAudio = null, selectedQueueEntry = null) }
-        startQueueCommand(onAccepted = { showPage(ProbePage.PLAYBACK) }) {
+        startQueueCommand(onAccepted = {
+            // Queue acceptance still settles its original future; only the retired visit loses navigation.
+            if (inputFocusToken == originInput && canUsePage(origin) &&
+                (originPresentation == null || pageInputPresentation === originPresentation && originPresentation.isCurrent) &&
+                mayNavigate()) showPage(ProbePage.PLAYBACK)
+        }) {
             PlaybackCommands.replaceLibraryView to PlaybackCommands.libraryArguments(command)
         }
     }
