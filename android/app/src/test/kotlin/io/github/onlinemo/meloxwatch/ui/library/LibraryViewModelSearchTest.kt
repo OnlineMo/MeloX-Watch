@@ -14,6 +14,8 @@ import io.github.onlinemo.meloxwatch.data.database.MeloXDatabase
 import io.github.onlinemo.meloxwatch.data.library.LibraryCursor
 import io.github.onlinemo.meloxwatch.data.library.LibraryException
 import io.github.onlinemo.meloxwatch.data.library.LibraryFolder
+import io.github.onlinemo.meloxwatch.data.library.LibraryGroupKind
+import io.github.onlinemo.meloxwatch.data.library.LibraryGroupPage
 import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
 import io.github.onlinemo.meloxwatch.data.library.LibraryLimits
 import io.github.onlinemo.meloxwatch.data.library.LibraryOverview
@@ -115,6 +117,103 @@ class LibraryViewModelSearchTest {
             stores.forEach { it.clear() }
             if (::controlled.isInitialized) awaitCondition { controlled.activeCount == 0 }
         } finally { if (::database.isInitialized) database.close() }
+    }
+
+    @Test(timeout = 30_000L)
+    fun artistAlbumsOpenCompleteCollectionsAndRestoreTheirSourceAfterDetailAndRecreation() = runBlocking {
+        index(listOf(Fixture("a-shared.mp3", "A shared", "Artist A", "Shared", "Various artists"),
+            Fixture("b-shared.mp3", "B shared", "Artist B", "Shared", "Various artists"),
+            Fixture("solo.mp3", "Solo", "Artist A", "Solo", "Artist A")))
+        val saved = SavedStateHandle()
+        val first = visibleModel(saved)
+        first.show(LibraryScreen.ARTISTS)
+        val root = awaitState(first) { !it.loading && it.groupPage != null }
+        val artist = checkNotNull(root.groupPage).groups.single { it.title == "Artist A" }
+        first.openGroup(artist, LibraryGroupKind.ARTIST, checkNotNull(root.groupPage).view, checkNotNull(root.groupPageOwner))
+        var artistPage = awaitState(first) { !it.loading && it.isArtistGroup && it.groupPage != null }
+        val artistScrollId = artistPage.browseScrollId
+        val artistOwner = first.navigation.value
+        assertEquals(setOf("A shared", "Solo"), artistPage.page?.tracks?.map { it.title }?.toSet())
+        val shared = checkNotNull(artistPage.groupPage).groups.single { it.title == "Shared" }
+        assertEquals(1L, shared.trackCount)
+        first.openDetail(checkNotNull(artistPage.page).tracks.first())
+        assertTrue(first.back())
+        assertEquals(artistPage.groupPage?.view, first.uiState.value.groupPage?.view)
+        first.openGroup(shared, LibraryGroupKind.ALBUM, checkNotNull(artistPage.groupPage).view, artistOwner)
+        assertEquals(artist.key, first.uiState.value.query.artistKey)
+        artistPage = first.uiState.value
+        first.openGroup(shared, LibraryGroupKind.ALBUM, checkNotNull(artistPage.groupPage).view, checkNotNull(artistPage.groupPageOwner))
+        assertFalse(artistOwner.isCurrent)
+        val albumPage = awaitState(first) { !it.loading && it.query.albumKey == shared.key && it.page != null }
+        assertNull(albumPage.query.artistKey)
+        assertEquals(2L, albumPage.page?.view?.totalCount)
+        assertEquals(setOf("A shared", "B shared"), albumPage.page?.tracks?.map { it.title }?.toSet())
+        assertNull(albumPage.playDraft)
+        first.openDetail(checkNotNull(albumPage.page).tracks.first())
+        assertTrue(first.back())
+        assertEquals(shared.key, first.uiState.value.query.albumKey)
+        first.onHidden()
+        awaitCondition { controlled.activeCount == 0 }
+
+        val restored = model(SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) }))
+        restored.onVisible()
+        awaitState(restored) { !it.loading && it.query.albumKey == shared.key && it.page != null }
+        val albumOwner = restored.navigation.value
+        assertTrue(restored.back())
+        assertFalse(albumOwner.isCurrent)
+        val returnedArtist = awaitState(restored) { !it.loading && it.isArtistGroup && it.groupPage != null }
+        assertEquals(artistScrollId, returnedArtist.browseScrollId)
+        assertEquals(artist.key, returnedArtist.query.artistKey)
+        assertEquals(setOf("Shared", "Solo"), returnedArtist.groupPage?.groups?.map { it.title }?.toSet())
+        assertEquals(setOf("A shared", "Solo"), returnedArtist.page?.tracks?.map { it.title }?.toSet())
+        assertTrue(restored.back())
+        val returnedRoot = awaitState(restored) { !it.loading && it.screen == LibraryScreen.ARTISTS && it.groupPage != null }
+        assertEquals(root.browseScrollId, returnedRoot.browseScrollId)
+        assertEquals(1, controlled.maximumActiveCount)
+    }
+
+    @Test(timeout = 30_000L)
+    fun artistAlbumReturnPreservesPagedWindowsAndRetiresLateGroupReplies() = runBlocking {
+        index((0..204).map { Fixture("artist-$it.mp3", "Track $it", "Artist", "Album %03d".format(it), "Artist") })
+        val model = visibleModel()
+        model.show(LibraryScreen.ARTISTS)
+        val root = awaitState(model) { !it.loading && it.groupPage != null }
+        val artist = checkNotNull(root.groupPage).groups.single()
+        model.openGroup(artist, LibraryGroupKind.ARTIST, checkNotNull(root.groupPage).view, checkNotNull(root.groupPageOwner))
+        awaitState(model) { !it.loading && it.isArtistGroup && it.groupPage != null }
+        model.nextPage()
+        val trackWindow = awaitState(model) { !it.loading && it.pageStart == 100L }
+        model.nextGroups(checkNotNull(trackWindow.groupPage).view, checkNotNull(trackWindow.groupPageOwner))
+        val second = awaitState(model) { !it.loading && it.groupAfterKey != null }
+        val sourceAnchor = checkNotNull(second.page).tracks.first().trackKey
+        val sourceScrollId = second.browseScrollId
+        val album = checkNotNull(second.groupPage).groups.first()
+        model.openGroup(album, LibraryGroupKind.ALBUM, checkNotNull(second.groupPage).view, checkNotNull(second.groupPageOwner))
+        awaitState(model) { !it.loading && it.query.albumKey == album.key && it.page != null }
+        assertTrue(model.back())
+        val returned = awaitState(model) { !it.loading && it.isArtistGroup && it.groupPage != null }
+        assertEquals(sourceScrollId, returned.browseScrollId)
+        assertEquals(second.groupAfterKey, returned.groupAfterKey)
+        assertEquals(second.groupPage?.groups, returned.groupPage?.groups)
+        assertEquals(checkNotNull(second.browseWindowIdentity), returned.browseWindowIdentity)
+        assertEquals(100L, returned.pageStart)
+        assertEquals(sourceAnchor, returned.page?.tracks?.first()?.trackKey)
+
+        val gate = controlled.blockGroups(artist.key)
+        val oldOwner = model.navigation.value
+        model.nextGroups(checkNotNull(returned.groupPage).view, checkNotNull(returned.groupPageOwner))
+        awaitCondition { gate.entered.isCompleted }
+        model.show(LibraryScreen.ALL)
+        assertFalse(oldOwner.isCurrent)
+        assertTrue(checkNotNull(gate.owner).isCancelled)
+        awaitState(model) { !it.loading && it.query == LibraryQuery() && it.page != null }
+        gate.release.complete(Unit)
+        awaitCondition { gate.finished.isCompleted }
+        assertEquals(LibraryQuery(), model.uiState.value.query)
+        assertNull(model.uiState.value.groupPage)
+        assertNull(model.uiState.value.groupAfterKey)
+        assertEquals(205L, model.uiState.value.page?.view?.totalCount)
+        assertEquals(1, controlled.maximumActiveCount)
     }
 
     @Test(timeout = 30_000L)
@@ -519,7 +618,8 @@ class LibraryViewModelSearchTest {
         while (!predicate()) { Shadows.shadowOf(Looper.getMainLooper()).idle(); delay(1L) }
     }
 
-    private data class Fixture(val filename: String, val title: String, val artist: String? = null, val album: String? = null)
+    private data class Fixture(val filename: String, val title: String, val artist: String? = null, val album: String? = null,
+        val albumArtist: String? = null)
 
     private suspend fun index(fixtures: List<Fixture>) {
         val source = library.registerSource(LocalSourceSpec("search-source", LocalSourceKind.TREE,
@@ -534,7 +634,8 @@ class LibraryViewModelSearchTest {
                 "content://search-fixture.invalid/document/audio-$index", "root", fixture.filename, "audio/mpeg",
                 LocalNodeKind.AUDIO, sizeBytes = 128L, providerContentToken = "native:audio-$index:1") })
             library.commitMetadata(token, batch.map { (index, fixture) -> MetadataOutcome("audio-$index",
-                LocalAudioMetadata(title = fixture.title, artist = fixture.artist, album = fixture.album, durationMs = 120_000L)) })
+                LocalAudioMetadata(title = fixture.title, artist = fixture.artist, album = fixture.album,
+                    albumArtist = fixture.albumArtist, durationMs = 120_000L)) })
         }
         while (true) {
             val directory = library.nextDirectory(token) ?: break
@@ -574,6 +675,7 @@ class LibraryViewModelSearchTest {
         private var pendingPage: Gate? = null
         private var pendingClose: Gate? = null
         private var pendingFavorites: Gate? = null
+        private var pendingGroups: Pair<String, Gate>? = null
         private var favoriteReads = 0
         private var subscriptions = 0
         private var maximum = 0
@@ -613,6 +715,20 @@ class LibraryViewModelSearchTest {
             return page
         }
 
+        override suspend fun groups(view: LibraryViewToken, kind: LibraryGroupKind, afterKey: String?, limit: Int): LibraryGroupPage {
+            val gate = synchronized(lock) { pendingGroups?.takeIf {
+                it.first == view.query.artistKey && kind == LibraryGroupKind.ALBUM && afterKey != null
+            }?.also { pendingGroups = null }?.second }
+            val page = actual.groups(view, kind, afterKey, limit)
+            if (gate != null) {
+                val owner = checkNotNull(currentCoroutineContext()[Job])
+                gate.owner = owner
+                owner.invokeOnCompletion { gate.finished.complete(Unit) }
+                withContext(NonCancellable) { gate.entered.complete(Unit); gate.release.await() }
+            }
+            return page
+        }
+
         override suspend fun closeView(viewId: String) {
             val gate = synchronized(lock) { pendingClose?.takeIf {
                 it.search == live[viewId]?.query?.search
@@ -646,6 +762,9 @@ class LibraryViewModelSearchTest {
 
         fun blockPage(search: String, afterOnly: Boolean = false, failure: LibraryIssue? = null): Gate = synchronized(lock) {
             Gate(search, afterOnly, failure).also { pendingPage = it; gates += it }
+        }
+        fun blockGroups(artistKey: String): Gate = synchronized(lock) {
+            Gate("").also { pendingGroups = artistKey to it; gates += it }
         }
         fun blockClose(search: String): Gate = synchronized(lock) {
             Gate(search).also { pendingClose = it; gates += it }
