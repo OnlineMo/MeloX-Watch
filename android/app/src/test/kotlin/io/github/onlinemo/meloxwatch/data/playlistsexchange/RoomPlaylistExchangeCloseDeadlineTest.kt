@@ -12,11 +12,15 @@ import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistTransferEncoding
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistTransferFormat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -31,9 +35,12 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk = [26, 30], manifest = Config.NONE)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class RoomPlaylistExchangeCloseDeadlineTest : RoomPlaylistExchangeFixture() {
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test fun queuedCloseRetainsOnePreviewAndLaterRetryReleasesTheSameLease() = runBlocking {
         withTimeout(15_000L) {
-            exchange = exchangeController(cleanupTimeoutMs = 100L)
+            val cleanupClock = TestCoroutineScheduler()
+            exchange = exchangeController(cleanupTimeoutMs = 100L,
+                cleanupDispatcher = UnconfinedTestDispatcher(cleanupClock))
             val document = input(knownM3u())
             val original = documentFile.readBytes()
             val preview = exchange.inspectImport(PlaylistTransferFormat.M3U8, PlaylistTransferEncoding.UTF8, document)
@@ -46,12 +53,20 @@ class RoomPlaylistExchangeCloseDeadlineTest : RoomPlaylistExchangeFixture() {
             }
             try {
                 entered.await()
-                withTimeout(2_000L) { expectIssue(PlaylistIssue.BUSY) { exchange.closePreview(preview.previewId) } }
+                suspend fun busyWhileWriterBlocked(action: suspend () -> Unit) = withTimeout(2_000L) {
+                    val caller = async(Dispatchers.Default) { runCatching { expectIssue(PlaylistIssue.BUSY, action) } }
+                    // Only the held real writer advances the unchanged 100ms cleanup budget.
+                    while (!caller.isCompleted) {
+                        cleanupClock.advanceTimeBy(100L)
+                        cleanupClock.runCurrent()
+                        yield()
+                    }
+                    caller.await().getOrThrow()
+                }
+                busyWhileWriterBlocked { exchange.closePreview(preview.previewId) }
                 repeat(2) {
-                    withTimeout(2_000L) {
-                        expectIssue(PlaylistIssue.BUSY) {
-                            exchange.inspectImport(PlaylistTransferFormat.M3U8, PlaylistTransferEncoding.UTF8, document)
-                        }
+                    busyWhileWriterBlocked {
+                        exchange.inspectImport(PlaylistTransferFormat.M3U8, PlaylistTransferEncoding.UTF8, document)
                     }
                 }
                 assertFalse(blocker.isCompleted)

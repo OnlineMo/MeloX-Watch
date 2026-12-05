@@ -47,7 +47,7 @@ class AppliedThemeResourcesTest {
         val picture = Fixture.Asset("picture", "assets/picture.png", Fixture.png())
         val icons = ThemeIconRole.entries.map { role ->
             val name = role.name.lowercase(java.util.Locale.ROOT)
-            Fixture.Asset(name, "icons/$name.png", Fixture.png(icon = true))
+            Fixture.Asset(name, "assets/icons/$name.png", Fixture.png(icon = true))
         }
         val installed = install(Fixture.packageOf(assets = listOf(picture) + icons,
             icons = ThemeIconRole.entries.associate { it.name.lowercase(java.util.Locale.ROOT) to it.name.lowercase(java.util.Locale.ROOT) }))

@@ -50,7 +50,7 @@ internal object CompanionThemeBuilder {
     }
 
     private fun resourceId(role: CompanionIconRole): String = "icon-" + role.name.lowercase(Locale.ROOT)
-    private fun resourcePath(role: CompanionIconRole): String = "icons/" + role.name.lowercase(Locale.ROOT) + ".png"
+    private fun resourcePath(role: CompanionIconRole): String = "assets/icons/" + role.name.lowercase(Locale.ROOT) + ".png"
     private fun license(name: String, text: String): String = "{\"name\":" + quote(name) + ",\"text\":" + quote(text) + "}"
     private fun quote(value: String): String = buildString {
         append('"')
