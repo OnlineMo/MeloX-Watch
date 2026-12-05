@@ -1613,7 +1613,7 @@ private fun ProbeApp(
         savedPages.SaveableStateProvider(page.name) {
             val queuePanels = rememberSaveableStateHolder()
             val libraryPanels = rememberSaveableStateHolder()
-            val libraryPanelHistory = remember(libraryPanels) { ArrayDeque<String>() }
+            var libraryPanelHistory by rememberSaveable(libraryPanels) { mutableStateOf(emptyList<String>()) }
             val libraryPanelKey = visibleFileManagement?.single?.takeUnless {
                 io.github.onlinemo.meloxwatch.ui.library.isInlineTrackDeletion(library, visibleFileManagement)
             }?.let {
@@ -1621,12 +1621,19 @@ private fun ProbeApp(
             } ?: visibleFileManagement?.batch?.let { "BATCH:${it.fileKind ?: "ADD"}" }
                 ?: if (library.screen == LibraryScreen.DETAIL)
                     "DETAIL:${library.detail?.trackKey}:${libraryNavigation.savedStateId}:${library.detailPanel}:${library.detailSection}:${trackPlaylists.create?.ownerId}"
+                else if (library.isGroupBrowse) "GROUP:${library.browseScrollId}"
                 else library.level.name
-            LaunchedEffect(libraryPanels, libraryPanelKey) {
-                if (libraryPanelKey.startsWith("DETAIL:") || libraryPanelKey.startsWith("SINGLE:")) {
-                    libraryPanelHistory.remove(libraryPanelKey)
-                    libraryPanelHistory.addLast(libraryPanelKey)
-                    while (libraryPanelHistory.size > 3) libraryPanels.removeState(libraryPanelHistory.removeFirst())
+            LaunchedEffect(libraryPanels, libraryPanelKey, library.groupScrollIds) {
+                if (libraryPanelKey.startsWith("DETAIL:") || libraryPanelKey.startsWith("SINGLE:") || libraryPanelKey.startsWith("GROUP:")) {
+                    val recent = (libraryPanelHistory.filterNot { it == libraryPanelKey } + libraryPanelKey).toMutableList()
+                    val sources = library.groupScrollIds.map { "GROUP:$it" }.toSet()
+                    // 两层来源和当前分组保持返位，详情变体优先退休；动态保存槽仍最多四个。
+                    while (recent.size > 4) {
+                        val retired = recent.firstOrNull { it != libraryPanelKey && it !in sources } ?: break
+                        recent.remove(retired)
+                        libraryPanels.removeState(retired)
+                    }
+                    libraryPanelHistory = recent
                 }
             }
             var visibleKeys by remember(page) { mutableStateOf<List<Any>>(emptyList()) }
@@ -1661,6 +1668,8 @@ private fun ProbeApp(
                 } ?: if (library.screen == LibraryScreen.DETAIL)
                     "detail:${library.detail?.trackKey}:${libraryNavigation.savedStateId}:${library.detailPanel}:${library.detailSection}:${trackPlaylists.create?.ownerId}" to 0L
                     else if (library.level != LibraryLevel.BROWSE) library.level.name to 0L
+                    else if (library.isGroupBrowse)
+                        "group:${library.browseScrollId}:${library.browseWindowIdentity}:${library.artworkRefreshPreview?.refreshId}" to 0L
                     else "${library.level}:${library.screen}:${library.page?.view?.viewId}:${library.artworkRefreshPreview?.refreshId}" to library.pageStart
                 ProbePage.APPEARANCE -> appearanceSection.name to 0L
                 ProbePage.ONLINE, ProbePage.LISTEN_NOW -> "${online.screen}:${online.snapshot?.id}" to online.pageStart
@@ -1754,15 +1763,20 @@ private fun ProbeApp(
                     physicalCircle = physicalCircle, visibleNow = { exactPage?.visibleNow == true }, onMenu = openMenu)
             } else {
                 val listContent: @Composable () -> Unit = {
+                    val listNavigation = libraryNavigation.takeIf { page == ProbePage.LIBRARY }
+                    val listVisibleKeys = remember(recordVisibleKeys, listNavigation) {
+                        { keys: List<Any> -> if (listNavigation?.isCurrent != false) recordVisibleKeys(keys) }
+                    }
                     val hasOperationStatus = state.notice != null || state.fileIssue != null ||
                         (state.queueIssue ?: state.sessionQueueIssue) != null || state.startupRecoveryRequired ||
                         state.listeningIssue != null || state.isReading
-                    ProbePageContent(screenShape, resetScroll, visible = visiblePage, ownerKey = page,
+                    ProbePageContent(screenShape, resetScroll, visible = visiblePage,
+                        ownerKey = listNavigation ?: page,
                         physicalCircle = physicalCircle,
                         onInputFocus = { within, direct ->
                             if (page in setOf(ProbePage.HOME, ProbePage.SEEK, ProbePage.VOLUME)) viewModel.setPlaybackInputFocused(page, within, direct)
                         },
-                        onVisibleKeys = recordVisibleKeys,
+                        onVisibleKeys = listVisibleKeys,
                         compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE, ProbePage.LISTEN_NOW, ProbePage.SEARCH, ProbePage.OUTPUT) || page.isSettingsRoute(),
                         ordinaryCardMenu = (page == ProbePage.LIBRARY &&
                             (library.level != LibraryLevel.BROWSE || library.layout == LibraryLayout.LIST &&
@@ -1822,7 +1836,7 @@ private fun ProbeApp(
                                 }
                             }
                         }) else null,
-                        headerMayUse = { exactPage?.visibleNow == true }) {
+                        headerMayUse = { exactPage?.visibleNow == true && listNavigation?.isCurrent != false }) {
                         if (page !in setOf(ProbePage.HELP, ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP) &&
                             hasOperationStatus) item {
                             OperationStatus(
@@ -2270,8 +2284,11 @@ private fun ProbeApp(
                     val lane = if (draft == null || draft.action == QueueEditAction.CHOOSE_ENTRY) "rows" else "editor"
                     queuePanels.SaveableStateProvider(lane, listContent)
                 } else if (page == ProbePage.LIBRARY) {
-                    // 固定三层各留一份滚动状态；搜索、视图换代仍按原分页围栏重置浏览层。
-                    libraryPanels.SaveableStateProvider(libraryPanelKey, listContent)
+                    // 鲜读完成前不领取旧分组的滚动槽，避免临时空列表把保存锚点钳到顶部。
+                    val groupWaiting = library.isGroupBrowse && (library.page == null ||
+                        (library.screen in setOf(LibraryScreen.ALBUMS, LibraryScreen.ARTISTS) || library.isArtistGroup) &&
+                            library.groupPage == null || library.browseWindowIdentity == null)
+                    if (groupWaiting) listContent() else libraryPanels.SaveableStateProvider(libraryPanelKey, listContent)
                 } else listContent()
             }
             }

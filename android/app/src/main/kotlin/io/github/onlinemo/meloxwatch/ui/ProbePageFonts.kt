@@ -86,7 +86,9 @@ internal fun ProbeThemeUiFonts(
     } else null
     val fonts = host?.fonts ?: LocalWatchThemeFonts.current
     // State within the page stays at one call site while its hidden font host is disposed.
-    CompositionLocalProvider(LocalWatchThemeFonts provides fonts) { ProbeTheme(content) }
+    CompositionLocalProvider(LocalWatchThemeFonts provides fonts) {
+        ProbePageIcons(app, page, snapshot) { ProbeTheme(content) }
+    }
 }
 
 /** 个性歌词字体按完整原文和精确匹配译文覆盖，始终显式传给实际歌词文本。 */

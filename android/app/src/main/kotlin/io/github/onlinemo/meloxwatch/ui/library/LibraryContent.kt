@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
@@ -87,6 +88,10 @@ import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryStatus
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryUiState
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryViewModel
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchActionCapsule
+import io.github.onlinemo.meloxwatch.ui.watch.WatchReferenceCapsuleGroup
+import io.github.onlinemo.meloxwatch.ui.watch.WatchSymbol
+import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchRowEdgeContext
 import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
@@ -214,11 +219,14 @@ internal fun LazyListScope.libraryContent(
                 pluralStringResource(R.plurals.library_group_count, libraryPluralQuantity(group.trackCount),
                     group.title ?: stringResource(R.string.library_unknown), group.trackCount),
                 if (kind == LibraryGroupKind.ALBUM) WatchGlyph.ALBUM else WatchGlyph.ARTIST,
-                enabled = !state.loading && !state.showingPreviousData,
-            ) { model.openGroup(group, kind) }
+                enabled = !state.loading && !state.showingPreviousData && state.groupPageOwner?.isCurrent == true,
+            ) { state.groupPage?.view?.let { view -> state.groupPageOwner?.let { owner -> model.openGroup(group, kind, view, owner) } } }
             group.subtitle?.let { LibraryText(it) }
         }
-        item { LibraryButton(stringResource(R.string.library_next_page), !state.loading && state.groupPage?.nextKey != null, model::nextGroups) }
+        item { LibraryButton(stringResource(R.string.library_next_page), !state.loading && !state.showingPreviousData &&
+            state.issue == null && state.groupPage?.nextKey != null && state.groupPageOwner?.isCurrent == true) {
+            state.groupPage?.view?.let { view -> state.groupPageOwner?.let { owner -> model.nextGroups(view, owner) } }
+        } }
         return
     }
     if (state.screen == LibraryScreen.FOLDERS) {
@@ -238,9 +246,13 @@ internal fun LazyListScope.libraryContent(
     val page = state.page
     val canBeginBatch = state.canPlay && fileOperationsModel != null && fileOperations?.canBeginBatch == true && !playlistEntry.addPreparing
     if (page != null) {
+        if (state.group != null) item(key = "library:group:hero", contentType = WatchStaticListItem) {
+            LibraryGroupHero(state)
+        }
         if (compactBrowse) {
             item(key = "library:browse-actions", contentType = WatchStaticListItem) {
-                LibraryBrowseActions(state, model, commandPending, onPlay)
+                if (state.group != null) LibraryGroupActions(state, model, commandPending, onPlay, onAddToPlaylist)
+                else LibraryBrowseActions(state, model, commandPending, onPlay)
             }
             item(key = "library:batch") {
                 WatchNavigationRow(stringResource(R.string.watch_browse_batch), WatchGlyph.QUEUE,
@@ -251,6 +263,10 @@ internal fun LazyListScope.libraryContent(
                 FileOperationsControls(page.view.viewId.takeIf { state.canPlay }, expanded = managementExpanded, showToggle = false)
             }
             if (managementExpanded) {
+                if (state.group != null) item(key = "library:group:sort") {
+                    LibraryButton(stringResource(R.string.library_sort), state.preferencesWritable && !state.loading,
+                        onClick = model::beginSort)
+                }
                 item(key = "library:batch-insert") {
                     LibraryButton(pluralStringResource(R.plurals.library_insert_all_next,
                         libraryPluralQuantity(page.view.totalCount), page.view.totalCount), state.canPlay && !commandPending) {
@@ -317,6 +333,24 @@ internal fun LazyListScope.libraryContent(
         if (state.sections.isNotEmpty() && (!compactBrowse || managementExpanded)) {
             item(key = "library:index", contentType = WatchStaticListItem) { Sections(state, model) }
         }
+        if (state.isArtistGroup) {
+            item(key = "library:artist:albums", contentType = WatchStaticListItem) { WatchSectionTitle(stringResource(R.string.library_albums)) }
+            items(state.groupPage?.groups.orEmpty(), key = { "artist-album:${it.key}" }) { album ->
+                WatchNavigationRow(album.title ?: stringResource(R.string.library_unknown_album), WatchGlyph.ALBUM,
+                    detail = pluralStringResource(R.plurals.playlist_track_count, libraryPluralQuantity(album.trackCount), album.trackCount),
+                    enabled = !state.loading && !state.showingPreviousData && state.issue == null && state.groupPageOwner?.isCurrent == true,
+                    onClick = { state.groupPage?.view?.let { view -> state.groupPageOwner?.let { owner ->
+                        model.openGroup(album, LibraryGroupKind.ALBUM, view, owner)
+                    } } })
+            }
+            if (state.groupPage?.nextKey != null) item(key = "library:artist:more-albums") {
+                LibraryButton(stringResource(R.string.watch_artist_more_albums), !state.loading && !state.showingPreviousData &&
+                    state.issue == null && state.groupPageOwner?.isCurrent == true) {
+                    state.groupPage?.view?.let { view -> state.groupPageOwner?.let { owner -> model.nextGroups(view, owner) } }
+                }
+            }
+            item(key = "library:artist:songs", contentType = WatchStaticListItem) { WatchSectionTitle(stringResource(R.string.watch_group_songs)) }
+        }
         if (page.tracks.isEmpty() && !state.loading && state.issue == null) item {
             LibraryText(stringResource(if (state.screen == LibraryScreen.SEARCH) R.string.library_search_no_results else R.string.library_empty))
         }
@@ -347,6 +381,50 @@ internal fun LazyListScope.libraryContent(
                 if (compactBrowse) LibraryText(stringResource(R.string.watch_browse_footer))
             }
         }
+    }
+}
+
+@Composable
+private fun LibraryGroupHero(state: LibraryUiState) {
+    val group = state.group ?: return
+    val colors = LocalWatchThemeColors.current
+    Column(Modifier.fillMaxWidth().padding(horizontal = watchSpacing(18.dp), vertical = watchSpacing(8.dp)),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        if (group.kind == LibraryGroupKind.ARTIST) Box(Modifier.size(watchSpacing(82.dp)).clip(CircleShape)
+            .background(colors.accent.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+            WatchSymbol(WatchGlyph.ARTIST, colors.accent, Modifier.size(watchSpacing(30.dp)))
+        } else state.page?.tracks?.firstOrNull()?.let { track ->
+            TrackArtwork(track, state.preferences.artworkReadPath, revision = state.artworkRevision,
+                size = watchSpacing(82.dp), cornerRadius = watchSpacing(8.dp))
+        }
+        WatchText(group.title?.takeIf { it.isNotBlank() } ?: stringResource(if (group.kind == LibraryGroupKind.ARTIST)
+            R.string.library_unknown_artist else R.string.library_unknown_album), Modifier.fillMaxWidth(), primary = true,
+            textAlign = TextAlign.Center)
+        val count = state.page?.view?.totalCount ?: return@Column
+        val tracks = pluralStringResource(R.plurals.playlist_track_count, libraryPluralQuantity(count), count)
+        WatchText(listOfNotNull(group.subtitle.takeIf { group.kind == LibraryGroupKind.ALBUM }, tracks).joinToString(" · "),
+            Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun LibraryGroupActions(state: LibraryUiState, model: LibraryViewModel, pending: Boolean,
+    onPlay: (LibraryQueueCommand) -> Unit, onAdd: (LibraryViewToken, TrackKey?, String?) -> Unit) {
+    val page = state.page ?: return
+    val group = state.group ?: return
+    val playLabel = stringResource(R.string.watch_browse_play)
+    val shuffleLabel = stringResource(R.string.watch_browse_shuffle)
+    val addLabel = stringResource(R.string.watch_track_playlists)
+    val enabled = state.canPlay && !pending
+    val play: @Composable (Modifier) -> Unit = { modifier -> WatchActionCapsule(playLabel, WatchGlyph.PLAY,
+        { model.preparePlay(null, LibraryQueueAction.REPLACE_COMPLETE_LIST, onPlay) }, modifier, enabled) }
+    val shuffle: @Composable (Modifier) -> Unit = { modifier -> WatchActionCapsule(shuffleLabel, WatchGlyph.SHUFFLE,
+        { model.preparePlay(null, LibraryQueueAction.REPLACE_SHUFFLED_LIST, onPlay) }, modifier, enabled) }
+    val add: @Composable (Modifier) -> Unit = { modifier -> WatchActionCapsule(addLabel, WatchGlyph.PLUS,
+        { onAdd(page.view, null, group.title) }, modifier, enabled) }
+    Box(Modifier.fillMaxWidth().padding(horizontal = watchSpacing(4.dp), vertical = watchSpacing(8.dp))) {
+        if (group.kind == LibraryGroupKind.ARTIST) WatchReferenceCapsuleGroup(listOf(playLabel, shuffleLabel), listOf(play, shuffle))
+        else WatchReferenceCapsuleGroup(listOf(playLabel, shuffleLabel, addLabel), listOf(play, shuffle, add))
     }
 }
 
@@ -669,9 +747,13 @@ private fun LibraryPlayConfirmation(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.playPreparing) LibraryText(stringResource(R.string.library_preparing_play))
         state.playIssue?.let { LibraryText(stringResource(libraryIssueText(it)), error = true) }
+        if (state.playIssue == LibraryIssue.VIEW_EXPIRED) {
+            LibraryButton(stringResource(R.string.library_reload), !pending && state.canReload && !state.playPreparing, model::reload)
+        }
         state.playDraft?.let { draft ->
             val command = draft.command
             val submitted = draft.submittedAction
+            val canConfirm = !pending && state.canPlay
             if (submitted == null) LibraryText(stringResource(R.string.library_play_choice), primary = true)
             draft.selectedTitle?.let { LibraryText(it, primary = true) }
             val oldCount = pluralStringResource(R.plurals.queue_entry_count, libraryPluralQuantity(draft.previousCount), draft.previousCount)
@@ -686,17 +768,17 @@ private fun LibraryPlayConfirmation(
                 LibraryText(pluralStringResource(R.plurals.library_insert_impact, libraryPluralQuantity(inserted), inserted))
             }
             if (submitted != null) {
-                LibraryButton(stringResource(R.string.watch_browse_retry_operation), !pending && !state.playPreparing) {
+                LibraryButton(stringResource(R.string.watch_browse_retry_operation), canConfirm) {
                     model.confirmPlay(submitted, onPlay)
                 }
             } else {
-                LibraryButton(stringResource(R.string.prefs_song_tap_insert), !pending && !state.playPreparing) {
+                LibraryButton(stringResource(R.string.prefs_song_tap_insert), canConfirm) {
                     model.confirmPlay(LibraryQueueAction.INSERT_AND_PLAY, onPlay)
                 }
-                LibraryButton(stringResource(R.string.prefs_song_tap_replace), !pending && !state.playPreparing) {
+                LibraryButton(stringResource(R.string.prefs_song_tap_replace), canConfirm) {
                     model.confirmPlay(LibraryQueueAction.REPLACE_COMPLETE_LIST, onPlay)
                 }
-                LibraryButton(stringResource(R.string.library_insert_next), !pending && !state.playPreparing) {
+                LibraryButton(stringResource(R.string.library_insert_next), canConfirm) {
                     model.confirmPlay(LibraryQueueAction.INSERT_NEXT, onPlay)
                 }
             }
@@ -1012,7 +1094,11 @@ internal fun LibraryButton(label: String, enabled: Boolean = true, onClick: () -
 internal fun libraryPageTitle(state: LibraryUiState): Int = when (state.level) {
     LibraryLevel.ROOT -> R.string.watch_settings_library
     LibraryLevel.LOCAL_HOME -> R.string.library_title
-    LibraryLevel.BROWSE -> libraryScreenTitle(state.screen)
+    LibraryLevel.BROWSE -> when {
+        state.screen == LibraryScreen.ALL && state.query.albumKey != null -> R.string.library_albums
+        state.isArtistGroup -> R.string.library_artists
+        else -> libraryScreenTitle(state.screen)
+    }
 }
 
 internal fun libraryScreenTitle(screen: LibraryScreen): Int = when (screen) {

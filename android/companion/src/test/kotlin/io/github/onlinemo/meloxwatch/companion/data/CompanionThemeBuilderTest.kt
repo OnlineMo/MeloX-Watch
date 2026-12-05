@@ -65,7 +65,7 @@ class CompanionThemeBuilderTest {
                 archive.closeEntry()
             }
         }
-        assertEquals(listOf("theme.json", "icons/play.png", "icons/queue.png"), names)
+        assertEquals(listOf("theme.json", "assets/icons/play.png", "assets/icons/queue.png"), names)
         inspectZipHeaders(bytes, names)
     }
 

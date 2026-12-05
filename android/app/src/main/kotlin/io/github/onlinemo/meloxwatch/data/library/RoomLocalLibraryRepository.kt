@@ -244,6 +244,10 @@ class RoomLocalLibraryRepository(
         }
     }
 
+    override suspend fun validateView(view: LibraryViewToken) = access {
+        database.withPreservedTransaction { checkView(view) }
+    }
+
     override suspend fun page(view: LibraryViewToken, after: LibraryCursor?, limit: Int): LibraryPage = access {
         database.withPreservedTransaction {
             checkPageInput(view, after, limit)
