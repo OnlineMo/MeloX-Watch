@@ -1,9 +1,32 @@
 import copy
 import unittest
-from workflow_policy import validate_workflow
+from workflow_policy import validate_workflow, validate_build_action, LEGACY_PR_CACHE_READ_ONLY, OWNER_PR_CACHE_READ_ONLY
 
 
 class WorkflowBoundaryTests(unittest.TestCase):
+    def test_setup_build_cache_accepts_reviewed_owner_pull_expression(self):
+        for expression in (LEGACY_PR_CACHE_READ_ONLY, OWNER_PR_CACHE_READ_ONLY):
+            action = {'runs': {'using': 'composite', 'steps': [{
+                'uses': 'gradle/actions/setup-gradle@017a9effdb900e5b5b2fddfb590a105619dca3c3',
+                'with': {'cache-read-only': expression, 'validate-wrappers': True}}]}}
+            validate_build_action(action)
+
+    def test_setup_build_cache_rejects_false_or_missing_owner_same_repo_pull_ref_guards(self):
+        guards = (
+            "github.actor_id == '143324986'",
+            "github.event.pull_request.head.repo.full_name == github.repository",
+            "github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)",
+            "github.triggering_actor == 'OnlineMo'",
+        )
+        invalid = [False, '${{ false }}', "${{ github.actor != 'OnlineMo' }}"]
+        invalid.extend(OWNER_PR_CACHE_READ_ONLY.replace(guard, 'true') for guard in guards)
+        for expression in invalid:
+            action = {'runs': {'using': 'composite', 'steps': [{
+                'uses': 'gradle/actions/setup-gradle@017a9effdb900e5b5b2fddfb590a105619dca3c3',
+                'with': {'cache-read-only': expression, 'validate-wrappers': True}}]}}
+            with self.assertRaisesRegex(ValueError, 'complete reviewed owner'):
+                validate_build_action(action)
+
     def test_compiler_must_not_receive_keys_or_write_permission(self):
         workflow = {'permissions': {'contents': 'read'}, 'jobs': {'compile': {
             'name': 'android-compile', 'steps': [{'run': 'python3 scripts/ci/build.py debug'}]}}}

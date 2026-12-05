@@ -23,6 +23,8 @@ interface LocalLibraryRepository {
     ): LibraryViewToken
     /** Adopts the exact visible revision into a separate producer lease; never opens latest data. */
     suspend fun openQueueView(fromViewId: String): LibraryViewToken
+    /** Validates and renews the exact lease without changing its frozen source. */
+    suspend fun validateView(view: LibraryViewToken) { page(view, limit = 1) }
     suspend fun page(view: LibraryViewToken, after: LibraryCursor? = null, limit: Int = LibraryLimits.PAGE_SIZE): LibraryPage
     suspend fun previousPage(view: LibraryViewToken, before: LibraryCursor, limit: Int = LibraryLimits.PAGE_SIZE): LibraryPage
     /** Decorations retain the exact catalog view and cursor; no playback or file access is granted. */

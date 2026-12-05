@@ -1,5 +1,6 @@
 package io.github.onlinemo.meloxwatch.data.playlists
 
+import android.app.Application
 import android.content.Context
 import io.github.onlinemo.meloxwatch.data.database.MeloXDatabase
 import io.github.onlinemo.meloxwatch.data.database.withTestWriterTransaction
@@ -19,7 +20,8 @@ import org.robolectric.annotation.SQLiteMode
 import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], manifest = Config.NONE)
+// The DAO fixture owns startup; application recovery must not reclaim its staged generation.
+@Config(sdk = [26], manifest = Config.NONE, application = Application::class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class RoomTrackPlaylistDetailTest {
     private lateinit var context: Context
