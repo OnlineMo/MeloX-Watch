@@ -5,6 +5,7 @@ import androidx.compose.ui.text.font.FontSynthesis
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
 
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
+import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeIcons
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -44,12 +45,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -64,10 +68,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.onlinemo.meloxwatch.data.themes.themeContrast
+import io.github.onlinemo.meloxwatch.data.themes.ThemeIconRole
 import io.github.onlinemo.meloxwatch.R
+import kotlin.math.roundToInt
 
 /** Static watch surfaces, system fonts and original geometric icons; no remote assets or animation. */
 object WatchPalette {
@@ -566,153 +574,188 @@ internal fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
         WatchGlyph.RADIO -> R.drawable.watch_radio
         else -> null
     }
+    val icons = LocalWatchThemeIcons.current
+    val role = watchThemeIconRole(glyph)
+    if (role != null && icons?.contains(role) == true) {
+        val currentIcons = checkNotNull(icons)
+        val fallback = drawable?.let { painterResource(it) }
+        Canvas(modifier) {
+            val image = currentIcons.retain(role)
+            if (image == null) {
+                if (fallback != null) with(fallback) { draw(size = this@Canvas.size, colorFilter = ColorFilter.tint(color)) }
+                else drawWatchGlyph(glyph, color)
+            } else try {
+                val region = image.region
+                drawImage(image.bitmap.asImageBitmap(),
+                    srcOffset = IntOffset(region.left, region.top), srcSize = IntSize(region.width, region.height),
+                    dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
+                    colorFilter = ColorFilter.tint(color), filterQuality = FilterQuality.Low)
+            } finally { image.close() }
+        }
+        return
+    }
     if (drawable != null) {
         Image(painterResource(drawable), contentDescription = null, modifier = modifier, colorFilter = ColorFilter.tint(color))
         return
     }
-    Canvas(modifier) {
-        val width = size.width
-        val height = size.height
-        val stroke = 2.dp.toPx()
-        fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(color,
-            Offset(width * x1, height * y1), Offset(width * x2, height * y2), strokeWidth = stroke)
-        fun triangle(left: Float, right: Float) {
+    Canvas(modifier) { drawWatchGlyph(glyph, color) }
+}
+
+internal fun watchThemeIconRole(glyph: WatchGlyph): ThemeIconRole? = when (glyph) {
+    WatchGlyph.PLAY -> ThemeIconRole.PLAY
+    WatchGlyph.PAUSE -> ThemeIconRole.PAUSE
+    WatchGlyph.PREVIOUS -> ThemeIconRole.PREVIOUS
+    WatchGlyph.NEXT -> ThemeIconRole.NEXT
+    WatchGlyph.MENU -> ThemeIconRole.MENU
+    WatchGlyph.BACK -> ThemeIconRole.BACK
+    WatchGlyph.LYRICS -> ThemeIconRole.LYRICS
+    WatchGlyph.HEART, WatchGlyph.HEART_FILLED -> ThemeIconRole.FAVORITE
+    WatchGlyph.QUEUE -> ThemeIconRole.QUEUE
+    else -> null
+}
+
+private fun DrawScope.drawWatchGlyph(glyph: WatchGlyph, color: Color) {
+    val width = size.width
+    val height = size.height
+    val stroke = 2.dp.toPx()
+    fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(color,
+        Offset(width * x1, height * y1), Offset(width * x2, height * y2), strokeWidth = stroke)
+    fun triangle(left: Float, right: Float) {
+        val path = Path().apply {
+            moveTo(width * left, height * 0.16f)
+            lineTo(width * right, height * 0.5f)
+            lineTo(width * left, height * 0.84f)
+            close()
+        }
+        drawPath(path, color)
+    }
+    when (glyph) {
+        WatchGlyph.SEQUENCE -> {
             val path = Path().apply {
-                moveTo(width * left, height * 0.16f)
-                lineTo(width * right, height * 0.5f)
-                lineTo(width * left, height * 0.84f)
-                close()
+                moveTo(width * 0.2f, height * 0.5f); lineTo(width * 0.8f, height * 0.5f)
+                moveTo(width * 0.6f, height * 0.27f); lineTo(width * 0.82f, height * 0.5f)
+                lineTo(width * 0.6f, height * 0.73f)
             }
-            drawPath(path, color)
+            drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
-        when (glyph) {
-            WatchGlyph.SEQUENCE -> {
-                val path = Path().apply {
-                    moveTo(width * 0.2f, height * 0.5f); lineTo(width * 0.8f, height * 0.5f)
-                    moveTo(width * 0.6f, height * 0.27f); lineTo(width * 0.82f, height * 0.5f)
-                    lineTo(width * 0.6f, height * 0.73f)
-                }
-                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
-            WatchGlyph.MENU -> for (x in listOf(5f / 24f, 0.5f, 19f / 24f))
-                drawCircle(color, width / 12f, Offset(width * x, height / 2f))
-            WatchGlyph.QUEUE -> for (y in listOf(6.5f, 12f, 17.5f)) {
-                drawCircle(color, width * 1.7f / 24f, Offset(width * 4.6f / 24f, height * y / 24f))
-                drawRoundRect(color, Offset(width * 8.6f / 24f, height * (y - 1.1f) / 24f),
-                    Size(width * 12.6f / 24f, height * 2.2f / 24f), CornerRadius(width * 1.1f / 24f))
-            }
-            WatchGlyph.BACK -> {
-                val path = Path().apply {
-                    moveTo(width * 0.65f, height * 0.15f)
-                    lineTo(width * 0.3f, height * 0.5f)
-                    lineTo(width * 0.65f, height * 0.85f)
-                }
-                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
-            WatchGlyph.CHEVRON -> {
-                val path = Path().apply {
-                    moveTo(width * 0.35f, height * 0.2f)
-                    lineTo(width * 0.65f, height * 0.5f)
-                    lineTo(width * 0.35f, height * 0.8f)
-                }
-                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
-            WatchGlyph.MUSIC -> {
-                line(0.35f, 0.2f, 0.8f, 0.12f); line(0.35f, 0.2f, 0.35f, 0.73f); line(0.8f, 0.12f, 0.8f, 0.65f)
-                drawCircle(color, width * 0.13f, Offset(width * 0.23f, height * 0.75f))
-                drawCircle(color, width * 0.13f, Offset(width * 0.68f, height * 0.67f))
-            }
-            WatchGlyph.LIBRARY -> {
-                line(0.15f, 0.15f, 0.15f, 0.85f); line(0.35f, 0.15f, 0.35f, 0.85f)
-                line(0.57f, 0.17f, 0.57f, 0.85f); line(0.7f, 0.19f, 0.86f, 0.83f)
-            }
-            WatchGlyph.ALBUM -> {
-                drawRoundRect(color, Offset(width * 0.12f, height * 0.12f), Size(width * 0.76f, height * 0.76f),
-                    CornerRadius(width * 0.12f), style = Stroke(stroke))
-                drawCircle(color, width * 0.21f, style = Stroke(stroke))
-                drawCircle(color, width * 0.045f)
-            }
-            WatchGlyph.ARTIST -> {
-                drawCircle(color, width * 0.18f, Offset(width * 0.5f, height * 0.29f), style = Stroke(stroke))
-                drawArc(color, 180f, 180f, false, Offset(width * 0.17f, height * 0.52f),
-                    Size(width * 0.66f, height * 0.6f), style = Stroke(stroke))
-            }
-            WatchGlyph.FOLDER -> {
-                val path = Path().apply {
-                    moveTo(width * 0.12f, height * 0.3f); lineTo(width * 0.12f, height * 0.18f)
-                    lineTo(width * 0.4f, height * 0.18f); lineTo(width * 0.5f, height * 0.3f)
-                    lineTo(width * 0.88f, height * 0.3f); lineTo(width * 0.88f, height * 0.82f)
-                    lineTo(width * 0.12f, height * 0.82f); close()
-                }
-                drawPath(path, color, style = Stroke(stroke))
-            }
-            WatchGlyph.LYRICS -> {
-                drawRoundRect(color, Offset(width * 0.1f, height * 0.14f), Size(width * 0.8f, height * 0.72f),
-                    CornerRadius(width * 0.1f), style = Stroke(stroke))
-                line(0.25f, 0.35f, 0.75f, 0.35f); line(0.25f, 0.5f, 0.65f, 0.5f); line(0.25f, 0.65f, 0.75f, 0.65f)
-            }
-            WatchGlyph.SETTINGS -> {
-                drawCircle(color, width * 0.24f, style = Stroke(stroke)); drawCircle(color, width * 0.08f, style = Stroke(stroke))
-                for ((x, y) in listOf(0.5f to 0.08f, 0.8f to 0.2f, 0.92f to 0.5f, 0.8f to 0.8f,
-                    0.5f to 0.92f, 0.2f to 0.8f, 0.08f to 0.5f, 0.2f to 0.2f)) {
-                    line(0.5f + (x - 0.5f) * 0.64f, 0.5f + (y - 0.5f) * 0.64f, x, y)
-                }
-            }
-            WatchGlyph.VOLUME -> {
-                val path = Path().apply {
-                    moveTo(width * 0.12f, height * 0.36f); lineTo(width * 0.3f, height * 0.36f)
-                    lineTo(width * 0.52f, height * 0.18f); lineTo(width * 0.52f, height * 0.82f)
-                    lineTo(width * 0.3f, height * 0.64f); lineTo(width * 0.12f, height * 0.64f); close()
-                }
-                drawPath(path, color, style = Stroke(stroke))
-                drawArc(color, -60f, 120f, false, Offset(width * 0.47f, height * 0.19f),
-                    Size(width * 0.4f, height * 0.62f), style = Stroke(stroke))
-            }
-            WatchGlyph.TIMER -> {
-                drawCircle(color, width * 0.35f, Offset(width * 0.5f, height * 0.55f), style = Stroke(stroke))
-                line(0.4f, 0.06f, 0.6f, 0.06f); line(0.5f, 0.2f, 0.5f, 0.08f)
-                line(0.5f, 0.32f, 0.5f, 0.55f); line(0.5f, 0.55f, 0.68f, 0.55f)
-            }
-            WatchGlyph.TRANSFER -> {
-                val path = Path().apply {
-                    moveTo(width * 0.3f, height * 0.15f); lineTo(width * 0.3f, height * 0.82f)
-                    moveTo(width * 0.15f, height * 0.3f); lineTo(width * 0.3f, height * 0.15f)
-                    lineTo(width * 0.45f, height * 0.3f)
-                    moveTo(width * 0.7f, height * 0.18f); lineTo(width * 0.7f, height * 0.85f)
-                    moveTo(width * 0.55f, height * 0.7f); lineTo(width * 0.7f, height * 0.85f)
-                    lineTo(width * 0.85f, height * 0.7f)
-                }
-                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
-            WatchGlyph.BACKUP -> {
-                val path = Path().apply {
-                    moveTo(width * 0.5f, height * 0.12f); lineTo(width * 0.5f, height * 0.62f)
-                    moveTo(width * 0.3f, height * 0.42f); lineTo(width * 0.5f, height * 0.62f)
-                    lineTo(width * 0.7f, height * 0.42f)
-                    moveTo(width * 0.15f, height * 0.62f); lineTo(width * 0.15f, height * 0.85f)
-                    lineTo(width * 0.85f, height * 0.85f); lineTo(width * 0.85f, height * 0.62f)
-                }
-                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
-            WatchGlyph.SEARCH -> {
-                drawCircle(color, width * 0.27f, Offset(width * 0.4f, height * 0.4f), style = Stroke(stroke))
-                line(0.61f, 0.61f, 0.88f, 0.88f)
-            }
-            WatchGlyph.INFO, WatchGlyph.HELP -> {
-                drawCircle(color, width * 0.38f, style = Stroke(stroke))
-                drawCircle(color, width * 0.045f, Offset(width * 0.5f, height * 0.29f))
-                line(0.5f, 0.45f, 0.5f, 0.73f)
-            }
-            WatchGlyph.PLAY -> triangle(0.27f, 0.85f)
-            WatchGlyph.PAUSE -> {
-                drawRect(color, Offset(width * 0.23f, height * 0.17f), Size(width * 0.18f, height * 0.66f))
-                drawRect(color, Offset(width * 0.59f, height * 0.17f), Size(width * 0.18f, height * 0.66f))
-            }
-            WatchGlyph.PREVIOUS -> { line(0.16f, 0.16f, 0.16f, 0.84f); triangle(0.79f, 0.28f) }
-            WatchGlyph.NEXT -> { triangle(0.21f, 0.72f); line(0.84f, 0.16f, 0.84f, 0.84f) }
-            WatchGlyph.HEART, WatchGlyph.HEART_FILLED, WatchGlyph.SHUFFLE, WatchGlyph.REPEAT,
-            WatchGlyph.REPEAT_ONE, WatchGlyph.MOON, WatchGlyph.OUTPUT, WatchGlyph.RADIO, WatchGlyph.SORT,
-            WatchGlyph.CHECK, WatchGlyph.CLOSE, WatchGlyph.PLUS, WatchGlyph.DOWNLOAD, WatchGlyph.EYE -> Unit
+        WatchGlyph.MENU -> for (x in listOf(5f / 24f, 0.5f, 19f / 24f))
+            drawCircle(color, width / 12f, Offset(width * x, height / 2f))
+        WatchGlyph.QUEUE -> for (y in listOf(6.5f, 12f, 17.5f)) {
+            drawCircle(color, width * 1.7f / 24f, Offset(width * 4.6f / 24f, height * y / 24f))
+            drawRoundRect(color, Offset(width * 8.6f / 24f, height * (y - 1.1f) / 24f),
+                Size(width * 12.6f / 24f, height * 2.2f / 24f), CornerRadius(width * 1.1f / 24f))
         }
+        WatchGlyph.BACK -> {
+            val path = Path().apply {
+                moveTo(width * 0.65f, height * 0.15f)
+                lineTo(width * 0.3f, height * 0.5f)
+                lineTo(width * 0.65f, height * 0.85f)
+            }
+            drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+        WatchGlyph.CHEVRON -> {
+            val path = Path().apply {
+                moveTo(width * 0.35f, height * 0.2f)
+                lineTo(width * 0.65f, height * 0.5f)
+                lineTo(width * 0.35f, height * 0.8f)
+            }
+            drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+        WatchGlyph.MUSIC -> {
+            line(0.35f, 0.2f, 0.8f, 0.12f); line(0.35f, 0.2f, 0.35f, 0.73f); line(0.8f, 0.12f, 0.8f, 0.65f)
+            drawCircle(color, width * 0.13f, Offset(width * 0.23f, height * 0.75f))
+            drawCircle(color, width * 0.13f, Offset(width * 0.68f, height * 0.67f))
+        }
+        WatchGlyph.LIBRARY -> {
+            line(0.15f, 0.15f, 0.15f, 0.85f); line(0.35f, 0.15f, 0.35f, 0.85f)
+            line(0.57f, 0.17f, 0.57f, 0.85f); line(0.7f, 0.19f, 0.86f, 0.83f)
+        }
+        WatchGlyph.ALBUM -> {
+            drawRoundRect(color, Offset(width * 0.12f, height * 0.12f), Size(width * 0.76f, height * 0.76f),
+                CornerRadius(width * 0.12f), style = Stroke(stroke))
+            drawCircle(color, width * 0.21f, style = Stroke(stroke))
+            drawCircle(color, width * 0.045f)
+        }
+        WatchGlyph.ARTIST -> {
+            drawCircle(color, width * 0.18f, Offset(width * 0.5f, height * 0.29f), style = Stroke(stroke))
+            drawArc(color, 180f, 180f, false, Offset(width * 0.17f, height * 0.52f),
+                Size(width * 0.66f, height * 0.6f), style = Stroke(stroke))
+        }
+        WatchGlyph.FOLDER -> {
+            val path = Path().apply {
+                moveTo(width * 0.12f, height * 0.3f); lineTo(width * 0.12f, height * 0.18f)
+                lineTo(width * 0.4f, height * 0.18f); lineTo(width * 0.5f, height * 0.3f)
+                lineTo(width * 0.88f, height * 0.3f); lineTo(width * 0.88f, height * 0.82f)
+                lineTo(width * 0.12f, height * 0.82f); close()
+            }
+            drawPath(path, color, style = Stroke(stroke))
+        }
+        WatchGlyph.LYRICS -> {
+            drawRoundRect(color, Offset(width * 0.1f, height * 0.14f), Size(width * 0.8f, height * 0.72f),
+                CornerRadius(width * 0.1f), style = Stroke(stroke))
+            line(0.25f, 0.35f, 0.75f, 0.35f); line(0.25f, 0.5f, 0.65f, 0.5f); line(0.25f, 0.65f, 0.75f, 0.65f)
+        }
+        WatchGlyph.SETTINGS -> {
+            drawCircle(color, width * 0.24f, style = Stroke(stroke)); drawCircle(color, width * 0.08f, style = Stroke(stroke))
+            for ((x, y) in listOf(0.5f to 0.08f, 0.8f to 0.2f, 0.92f to 0.5f, 0.8f to 0.8f,
+                0.5f to 0.92f, 0.2f to 0.8f, 0.08f to 0.5f, 0.2f to 0.2f)) {
+                line(0.5f + (x - 0.5f) * 0.64f, 0.5f + (y - 0.5f) * 0.64f, x, y)
+            }
+        }
+        WatchGlyph.VOLUME -> {
+            val path = Path().apply {
+                moveTo(width * 0.12f, height * 0.36f); lineTo(width * 0.3f, height * 0.36f)
+                lineTo(width * 0.52f, height * 0.18f); lineTo(width * 0.52f, height * 0.82f)
+                lineTo(width * 0.3f, height * 0.64f); lineTo(width * 0.12f, height * 0.64f); close()
+            }
+            drawPath(path, color, style = Stroke(stroke))
+            drawArc(color, -60f, 120f, false, Offset(width * 0.47f, height * 0.19f),
+                Size(width * 0.4f, height * 0.62f), style = Stroke(stroke))
+        }
+        WatchGlyph.TIMER -> {
+            drawCircle(color, width * 0.35f, Offset(width * 0.5f, height * 0.55f), style = Stroke(stroke))
+            line(0.4f, 0.06f, 0.6f, 0.06f); line(0.5f, 0.2f, 0.5f, 0.08f)
+            line(0.5f, 0.32f, 0.5f, 0.55f); line(0.5f, 0.55f, 0.68f, 0.55f)
+        }
+        WatchGlyph.TRANSFER -> {
+            val path = Path().apply {
+                moveTo(width * 0.3f, height * 0.15f); lineTo(width * 0.3f, height * 0.82f)
+                moveTo(width * 0.15f, height * 0.3f); lineTo(width * 0.3f, height * 0.15f)
+                lineTo(width * 0.45f, height * 0.3f)
+                moveTo(width * 0.7f, height * 0.18f); lineTo(width * 0.7f, height * 0.85f)
+                moveTo(width * 0.55f, height * 0.7f); lineTo(width * 0.7f, height * 0.85f)
+                lineTo(width * 0.85f, height * 0.7f)
+            }
+            drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+        WatchGlyph.BACKUP -> {
+            val path = Path().apply {
+                moveTo(width * 0.5f, height * 0.12f); lineTo(width * 0.5f, height * 0.62f)
+                moveTo(width * 0.3f, height * 0.42f); lineTo(width * 0.5f, height * 0.62f)
+                lineTo(width * 0.7f, height * 0.42f)
+                moveTo(width * 0.15f, height * 0.62f); lineTo(width * 0.15f, height * 0.85f)
+                lineTo(width * 0.85f, height * 0.85f); lineTo(width * 0.85f, height * 0.62f)
+            }
+            drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+        WatchGlyph.SEARCH -> {
+            drawCircle(color, width * 0.27f, Offset(width * 0.4f, height * 0.4f), style = Stroke(stroke))
+            line(0.61f, 0.61f, 0.88f, 0.88f)
+        }
+        WatchGlyph.INFO, WatchGlyph.HELP -> {
+            drawCircle(color, width * 0.38f, style = Stroke(stroke))
+            drawCircle(color, width * 0.045f, Offset(width * 0.5f, height * 0.29f))
+            line(0.5f, 0.45f, 0.5f, 0.73f)
+        }
+        WatchGlyph.PLAY -> triangle(0.27f, 0.85f)
+        WatchGlyph.PAUSE -> {
+            drawRect(color, Offset(width * 0.23f, height * 0.17f), Size(width * 0.18f, height * 0.66f))
+            drawRect(color, Offset(width * 0.59f, height * 0.17f), Size(width * 0.18f, height * 0.66f))
+        }
+        WatchGlyph.PREVIOUS -> { line(0.16f, 0.16f, 0.16f, 0.84f); triangle(0.79f, 0.28f) }
+        WatchGlyph.NEXT -> { triangle(0.21f, 0.72f); line(0.84f, 0.16f, 0.84f, 0.84f) }
+        WatchGlyph.HEART, WatchGlyph.HEART_FILLED, WatchGlyph.SHUFFLE, WatchGlyph.REPEAT,
+        WatchGlyph.REPEAT_ONE, WatchGlyph.MOON, WatchGlyph.OUTPUT, WatchGlyph.RADIO, WatchGlyph.SORT,
+        WatchGlyph.CHECK, WatchGlyph.CLOSE, WatchGlyph.PLUS, WatchGlyph.DOWNLOAD, WatchGlyph.EYE -> Unit
     }
 }

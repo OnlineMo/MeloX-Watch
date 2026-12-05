@@ -15,6 +15,32 @@ import org.junit.Test
 
 /** 只替换窗口/资源效果边界；所有页面和注册退休均走生产 Runtime。 */
 class ProbePageRuntimeTest {
+    @Test fun iconRetirementDoesNotReplaceFontOrEntryWorkAndOldDisposalCannotCloseItsSuccessor() {
+        val fixture = ProbePageRuntimeTestFixture()
+        try {
+            val page = fixture.page()
+            val events = mutableListOf<String>()
+            val font = checkNotNull(page.installFont(ProbeFontSlot.PERSONAL_LYRICS,
+                { events += "font-memory" }, { events += "font-cancel" }))
+            val entry = checkNotNull(page.installUiWork { events += "entry" })
+            val old = checkNotNull(page.installIcons({ events += "old-memory" }, { events += "old-cancel" }))
+            val current = checkNotNull(page.installIcons({ events += "icon-memory" }, { events += "icon-cancel" }))
+            assertEquals(listOf("old-memory", "old-cancel"), events)
+            old.close()
+            assertTrue(current.isCurrent)
+            assertTrue(font.isCurrent)
+            assertTrue(entry.isCurrent)
+            fixture.selection.invalidate()
+            assertFalse(current.isCurrent)
+            assertFalse(font.isCurrent)
+            assertFalse(entry.isCurrent)
+            assertNull(page.installIcons({}, {}))
+            assertEquals(listOf("old-memory", "old-cancel", "icon-memory", "font-memory", "entry", "font-cancel", "icon-cancel"), events)
+            current.close(); font.close(); entry.close(); old.close()
+            assertEquals(7, events.size)
+        } finally { fixture.close() }
+    }
+
     @Test
     fun overviewAndUiWorkReplaceIndependentlyAndInvalidationClosesBothEvenWhenOverviewCloseFails() {
         val fixture = ProbePageRuntimeTestFixture()
