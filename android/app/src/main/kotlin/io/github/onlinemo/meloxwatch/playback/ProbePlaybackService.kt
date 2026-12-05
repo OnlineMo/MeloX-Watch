@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -27,6 +28,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import io.github.onlinemo.meloxwatch.MeloXApplication
+import io.github.onlinemo.meloxwatch.BuildConfig
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.backup.BackupException
 import io.github.onlinemo.meloxwatch.data.backup.BackupIssue
@@ -56,6 +58,8 @@ import io.github.onlinemo.meloxwatch.playback.resources.SourcePlaybackResolver
 import io.github.onlinemo.meloxwatch.playback.resources.toSessionExtras
 import io.github.onlinemo.meloxwatch.playback.dsp.ServiceDspSettingsOwner
 import java.util.concurrent.Executor
+import java.io.FileDescriptor
+import java.io.PrintWriter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -129,6 +133,64 @@ class ProbePlaybackService : MediaSessionService() {
         adjust = { delta -> withMediaVolumeOwner { owner -> owner.adjustMediaVolume(delta) } },
         onResult = ::refreshSessionState,
     )
+
+    /** Framework service dumping runs on Main; only an explicit development request exposes fixed scalars. */
+    protected override fun dump(fd: FileDescriptor?, writer: PrintWriter, args: Array<out String>?) {
+        if ((!BuildConfig.DEBUG && BuildConfig.BUILD_TYPE != "diagnostic") ||
+            args?.contentEquals(arrayOf(PLAYBACK_DUMP_ARGUMENT)) != true) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            writer.println("melox.playback.capture=WRONG_THREAD")
+            return
+        }
+        writer.println("melox.playback.capture=BEGIN")
+        try {
+            val application = application as MeloXApplication
+            val backendUsable = playbackOwner?.hasUsableBackend == true
+            writer.println("service.initializing=$initializing")
+            writer.println("service.initialized=$initializationComplete")
+            writer.println("service.recoveryRequired=$initializationRecoveryRequired")
+            writer.println("service.quiescing=$quiescing")
+            writer.println("service.resourcesClosed=$resourcesClosed")
+            writer.println("service.destroyed=$destroyed")
+            writer.println("service.commandOccupied=${activeCommand != null}")
+            writer.println("service.commandActive=${activeCommand?.isActive == true}")
+            writer.println("service.commandCompleted=${activeCommand?.isCompleted == true}")
+            writer.println("local.readBlocked=${application.filePlaybackHost.isReadBlocked()}")
+            writer.println("local.providerBusy=${application.localProviderIo.isBusy()}")
+            writer.println("timer.available=${sleepTimer != null}")
+            sleepTimer?.state?.value?.let { timer ->
+                writer.println("timer.initialized=${timer.initialized}")
+                writer.println("timer.active=${timer.timer.active != null}")
+            }
+            writer.println("backend.ownerPresent=${playbackOwner != null}")
+            playbackOwner?.let { owner ->
+                val observed = owner.state.value
+                val output = owner.outputSafetyState.value
+                writer.println("backend.actual=${observed.actualBackend?.name ?: "NONE"}")
+                writer.println("backend.issue=${observed.issue?.name ?: "NONE"}")
+                writer.println("backend.usable=$backendUsable")
+                writer.println("backend.switching=${observed.switching}")
+                writer.println("output.issue=${output.issue?.name ?: "NONE"}")
+                writer.println("output.observationAvailable=${output.deviceObservationAvailable}")
+                writer.println("output.actualKnown=${output.actualOutputKnown}")
+                writer.println("output.expectedKnown=${output.expectedOutputKnown}")
+                writer.println("output.confirmationPending=${output.confirmationId != null}")
+            }
+            val facade = mediaSession?.player?.takeIf { backendUsable }
+            writer.println("facade.available=${facade != null}")
+            if (facade != null) {
+                writer.println("facade.state=${facade.playbackState}")
+                writer.println("facade.playWhenReady=${facade.playWhenReady}")
+                writer.println("facade.isPlaying=${facade.isPlaying}")
+            }
+            writer.println("queue.available=${coordinator != null}")
+            coordinator?.dumpPlaybackState(writer, backendUsable)
+            writer.println("melox.playback.capture=COMPLETE")
+        } catch (_: RuntimeException) {
+            // Native getters can fail during retirement; no exception text enters the dump.
+            writer.println("melox.playback.capture=UNAVAILABLE")
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -998,6 +1060,7 @@ class ProbePlaybackService : MediaSessionService() {
     }
 
     companion object {
+        private const val PLAYBACK_DUMP_ARGUMENT = "--melox-playback-state"
         private const val NOTIFICATION_ID = 1001
         private const val NOTIFICATION_CHANNEL = "melox_playback"
         private const val PLAYLIST_CLOSE_TIMEOUT_MS = 2_500L

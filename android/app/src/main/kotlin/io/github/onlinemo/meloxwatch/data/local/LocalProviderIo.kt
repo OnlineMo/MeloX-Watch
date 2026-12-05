@@ -48,6 +48,9 @@ class LocalProviderIo(
 
     suspend fun awaitIdle() { busy.first { !it } }
 
+    /** Read the existing physical-channel signal without waiting for or retiring its owner. */
+    internal fun isBusy(): Boolean = busy.value
+
     /** 只标识本通道尚未准入的占用；已准入动作传播的同类原错不能重试。 */
     internal fun isAdmissionBusy(error: SourceReadException): Boolean {
         val admission = error.cause as? ReadAdmissionBusy ?: return false
