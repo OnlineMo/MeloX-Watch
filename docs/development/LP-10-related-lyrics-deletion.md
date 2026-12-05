@@ -6,9 +6,9 @@
 | --- | --- |
 | 实现 | 旁置候选、独立日志阶段、真实 SAF 删除、More 内确认及结果源码已写；等待组合与云端验证 |
 | 源码复核 | 独立只读复核发现的实际读取预算、改 DocID 恢复及成功响应误报边界均已修复并终读；没有剩余静态阻断 |
-| 回归定义 | 四项真实当前 `MeloXDatabase`、native SQLite journal、Files-backed provider/FD 定义已写，NOT_RUN |
+| 回归定义 | 四项真实当前 `MeloXDatabase`、native SQLite journal、Files-backed provider/FD 定义已执行，3项通过；一项撤权前像已修正，后继云验待取得 |
 | 文本检查 | 126 XML、15双语键及格式、资源引用、重复 import、UTF-8/LF 和空白检查通过；不作为 Android 验证 |
-| 云端编译、测试、lint、APK | NOT_RUN；没有本地替代构建或 APK |
+| 云端编译、测试、lint、APK | run47451315612/1 执行完整3710项，唯一上述撤权分支失败；lint、组装和签名未完成，没有本地替代构建或 APK |
 | 设备、权限、性能、圆/方视觉 | NOT_RUN；需绑定精确云 APK、source/build SHA、run/attempt/artifact/hash 与匿名实际能力 |
 | 候选、签名、发布批准 | 未推进 |
 
@@ -24,7 +24,7 @@ LRC 默认保留。单曲删除预览只有在外部原件的实际授权 TREE �
 
 确认与结果保留在原 More 表面，沿用曲目、导航和 More 的保存/滚动状态。行内预览显示实际音频及 LRC 名称、大小、默认关闭的勾选、完整影响与停播确认，执行中禁止无关曲目动作；结果分别显示音频与歌词状态和对应错误。音频已删除后的确认显示仅重试冻结 LRC 的实际名称、一个待删 LRC 及音频完成说明。独立文件管理与批量流程仍保留各自入口。
 
-`FileRelatedLyricsDeletionTest` 只有以下四项回归定义，均尚未执行：
+`FileRelatedLyricsDeletionTest` 只有以下四项回归定义，首次完整云验已执行，第三项的撤权前像后继仍待复验：
 
 1. 唯一候选明确勾选后实际删除音频与冻结 LRC，外部调用时验证持久选择及 DELETE_STARTED，分别核结果并保留其他副本。
 2. 默认保留遇到预览后 LRC 变化仍仅删除音频，同时核旧 command/artifacts schema 1/2 编码字节。

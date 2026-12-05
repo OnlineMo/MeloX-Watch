@@ -1,12 +1,17 @@
 package io.github.onlinemo.meloxwatch.data.fileoperations
 
 import android.content.Intent
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.CancellationSignal
+import android.os.Process
 import androidx.core.net.toUri
 import io.github.onlinemo.meloxwatch.data.fileoperations.fixture.AudioWriteFixtures
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -119,15 +124,32 @@ class FileRelatedLyricsDeletionTest : FileOperationRoomTestFixture() {
         val revokedAudio = tree.putAudio("revoked.mp3", AudioWriteFixtures.mp3(), "audio/mpeg")
         val revokedLyrics = tree.putAudio("revoked.lrc", lyricsBytes, "text/plain")
         scan(laterAudio, revokedAudio)
-        port = repository()
+        val permissionUri = source.spec.uri.toUri()
+        val permissionFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val permissionDenied = AtomicBoolean(false)
+        // 本次 TREE 的权限返回显式改变；主机空 ActivityManager 代理不能证明真实撤权。
+        val permissionContext = object : ContextWrapper(context) {
+            override fun checkUriPermission(uri: Uri, pid: Int, uid: Int, modeFlags: Int): Int =
+                if (uri == permissionUri && permissionDenied.get()) PackageManager.PERMISSION_DENIED
+                else super.checkUriPermission(uri, pid, uid, modeFlags)
+        }
+        assertTrue(permissionContext.contentResolver.persistedUriPermissions.none { it.uri == permissionUri })
+        assertEquals(PackageManager.PERMISSION_GRANTED,
+            permissionContext.checkUriPermission(permissionUri, Process.myPid(), Process.myUid(), permissionFlags))
+        port = repository(physicalPort = SafOriginalFileAdapter(permissionContext))
         val revoked = prepare(port, selected(revokedAudio), FileOperationCommand.deleteOriginal(offerSameNameLyrics = true))
-        context.revokeUriPermission(source.spec.uri.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        val revocation = port.confirm(confirmation(revoked).copy(deleteRelatedLyrics = true))
+        assertNotNull(port.items(revoked.operationId).single().artifacts.relatedLyrics)
+        val deletesBeforeRevocation = tree.deletes.get()
+        permissionDenied.set(true)
+        assertEquals(PackageManager.PERMISSION_DENIED,
+            permissionContext.checkUriPermission(permissionUri, Process.myPid(), Process.myUid(), permissionFlags))
+        val revocation = try { port.confirm(confirmation(revoked).copy(deleteRelatedLyrics = true)) }
+        finally { permissionDenied.set(false) }
         assertEquals(FileOperationPhase.FAILED, revocation.phase)
         assertEquals(FileOperationIssue.PERMISSION_REVOKED, port.items(revoked.operationId).single().issue)
         assertArrayEquals(lyricsBytes, tree.bytes(revokedLyrics))
         assertNotNull(tree.idNamed("revoked.mp3"))
-        context.grantUriPermission(context.packageName, source.spec.uri.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        assertEquals(deletesBeforeRevocation, tree.deletes.get())
 
         val replacedAudio = tree.putAudio("replaced.mp3", AudioWriteFixtures.mp3(), "audio/mpeg")
         val replacedLyrics = tree.putAudio("replaced.lrc", lyricsBytes, "text/plain")
