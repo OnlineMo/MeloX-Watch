@@ -1,6 +1,8 @@
 package io.github.onlinemo.meloxwatch.ui
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -10,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.onlinemo.meloxwatch.MeloXApplication
@@ -35,6 +38,7 @@ import io.github.onlinemo.meloxwatch.ui.lyrics.rememberLyricsPageState
 import io.github.onlinemo.meloxwatch.ui.watch.lyricsDisplayOptions
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchLyricsPage
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchLyricsMotionDrawing
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.themes.watchThemePreviewText
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -82,6 +86,34 @@ internal fun LyricsDisplayState.confirmedPreferences(): LyricsDisplayPreferences
 /** This is the actual third pager page. The Entry owner supplies its sole visible-page clock. */
 @Composable
 internal fun ProbeLyricsScreen(
+    app: MeloXApplication,
+    page: ProbePageRuntime.PageBinding?,
+    presentation: LyricsEntryViewModel.Presentation?,
+    entry: LyricsEntryViewModel,
+    state: ProbeUiState,
+    shape: ScreenShape,
+    presented: Boolean,
+    onBack: () -> Unit,
+    onOptions: () -> Unit,
+    onMenu: () -> Unit,
+    confirmation: @Composable (LyricsPlayState, () -> Unit) -> Unit,
+) {
+    val drawing = LocalWatchLyricsMotionDrawing.current
+    Box(Modifier.fillMaxSize().drawWithContent {
+        val actual = entry.uiState.value
+        val play = entry.playConfirmation.state.value
+        val normalReady = presented && page?.visibleNow == true && presentation?.isCurrent == true &&
+            actual.content is LyricsPageContent.Ready && !actual.loading && !actual.saving &&
+            play.phase == LyricsPlayPhase.IDLE && play.issue == null
+        if (drawing == null) drawContent() else drawing.draw(this, page, normalReady)
+    }) {
+        ProbeLyricsScreenBody(app, page, presentation, entry, state, shape, presented,
+            onBack, onOptions, onMenu, confirmation)
+    }
+}
+
+@Composable
+private fun ProbeLyricsScreenBody(
     app: MeloXApplication,
     page: ProbePageRuntime.PageBinding?,
     presentation: LyricsEntryViewModel.Presentation?,

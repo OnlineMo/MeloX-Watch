@@ -3,11 +3,13 @@ package io.github.onlinemo.meloxwatch.ui.lyrics
 import io.github.onlinemo.meloxwatch.data.lyrics.lyricsAdd
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsTimedLine
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsWordPosition
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayEffects
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsFocusCoordinateMode
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlin.math.floor
 
 internal data class LyricsToolbarSlot(val leftDp: Float, val topDp: Float)
 
@@ -146,10 +148,37 @@ internal fun lyricsAnchorScrollOffset(itemHeightPx: Int, anchorPx: Float): Int {
 internal fun lyricsVisualMediaPosition(mediaPositionMs: Long, advanceMs: Int): Long =
     if (mediaPositionMs < 0L) mediaPositionMs else lyricsAdd(mediaPositionMs, advanceMs.toLong()) ?: -1L
 
-/** Only visible rows request this bounded distance; absent focus has no fabricated target. */
-internal fun lyricsLineDistance(index: Int, anchorIndex: Int?): Int =
-    if (index < 0 || anchorIndex == null || anchorIndex < 0) 0
-    else abs(index.toLong() - anchorIndex.toLong()).coerceAtMost(6L).toInt()
+internal data class LyricsFocusGeometry(val distance: Float, val relativeLine: Int)
+
+/** Visible row positions use the existing reading anchor; no index is substituted for missing geometry. */
+internal fun lyricsFocusGeometry(rowTopPx: Int, anchorPx: Float, stridePx: Float,
+    index: Int, currentIndex: Int?): LyricsFocusGeometry? {
+    if (!anchorPx.isFinite() || !stridePx.isFinite() || stridePx <= 0f || index < 0 || currentIndex != null && currentIndex < 0) return null
+    val distance = (abs(rowTopPx.toDouble() - anchorPx) / stridePx).toFloat()
+    if (!distance.isFinite()) return null
+    val relative = if (currentIndex == null) 0 else (index.toLong() - currentIndex.toLong()).coerceIn(-2L, 2L).toInt()
+    return LyricsFocusGeometry(distance, relative)
+}
+
+/** The reference normalization follows its text/auxiliary-line choices, independently of lyric timing. */
+internal fun lyricsReferenceStride(options: LyricsDisplayOptions): Float {
+    val text = options.bounded().textSizeSp
+    return text * 1.2f + 16f +
+        (if (options.effects.showRomanization) maxOf(text * options.effects.romanizationScale, 9f) * 1.2f + 2f else 0f) +
+        (if (options.showTranslation) 13f else 0f)
+}
+
+/** One bounded scalar implements the frozen line-level curve; focus and browsing keep sharp text. */
+internal fun lyricsReferenceBlur(geometry: LyricsFocusGeometry?, effects: LyricsDisplayEffects,
+    active: Boolean, browsing: Boolean, dynamicBlur: Boolean): Float {
+    if (!dynamicBlur || geometry == null || !geometry.distance.isFinite() || geometry.distance < 0f ||
+        browsing && effects.uniformBrowseDim) return 0f
+    val base = effects.baseBlurIntensity
+    val distance = effects.distanceBlurIntensity
+    val near = if (active) 0f else when (geometry.relativeLine) { -1 -> 2.4f; 1 -> 0.7f; else -> 0f }
+    val radius = ((geometry.distance - 1.35f).coerceAtLeast(0f) * 3.1f).coerceAtMost(10f) * base * distance + near * base
+    return (floor(radius.toDouble() * 10.0 + 0.5) / 10.0).toFloat()
+}
 
 /** The source's ended ranges remain readable during a real gap; future text is never marked sung. */
 internal fun lyricsCompletedPrefixEnd(line: LyricsTimedLine, lyricTimeMs: Long, word: LyricsWordPosition?): Int {

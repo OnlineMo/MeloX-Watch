@@ -5,15 +5,53 @@ import io.github.onlinemo.meloxwatch.data.lyrics.LyricsClockMapping
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsUserOffset
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayEffects
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsFocusCoordinateMode
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayState
+import io.github.onlinemo.meloxwatch.data.themes.AppearanceOptions
 import io.github.onlinemo.meloxwatch.model.TrackKey
+import io.github.onlinemo.meloxwatch.ui.watch.WatchLyricsMotionScope
+import io.github.onlinemo.meloxwatch.ui.lyrics.entry.LyricsDrawingSource
 import kotlin.math.hypot
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LyricsViewportGeometryTest {
+    @Test
+    fun referenceBlurUsesMeasuredDistanceAndKeepsZeroBaseAndUniformBrowsingSharp() {
+        val effects = LyricsDisplayEffects(baseBlurIntensity = 1f, distanceBlurIntensity = 1f, uniformBrowseDim = true)
+        val far = checkNotNull(lyricsFocusGeometry(120, 0f, 60f, 4, 2))
+        assertEquals(2f, far.distance, 0.0001f)
+        assertEquals(2f, lyricsReferenceBlur(far, effects, false, false, true), 0.0001f)
+        assertEquals(0f, lyricsReferenceBlur(far, effects.copy(baseBlurIntensity = 0f), false, false, true), 0.0001f)
+        assertEquals(0f, lyricsReferenceBlur(far, effects, false, true, true), 0.0001f)
+        assertEquals(0f, lyricsReferenceBlur(far, effects, false, false, false), 0.0001f)
+        assertEquals(0f, lyricsReferenceBlur(null, effects, false, false, true), 0.0001f)
+        assertEquals(2.4f, lyricsReferenceBlur(LyricsFocusGeometry(0f, -1), effects, false, false, true), 0.0001f)
+        assertEquals(0.7f, lyricsReferenceBlur(LyricsFocusGeometry(0f, 1), effects, false, false, true), 0.0001f)
+        assertEquals(0f, lyricsReferenceBlur(LyricsFocusGeometry(1.35f, 2), effects, false, false, true), 0.0001f)
+        assertNull(lyricsFocusGeometry(120, Float.NaN, 60f, 4, 2))
+        assertNull(lyricsFocusGeometry(120, 0f, 0f, 4, 2))
+        assertEquals(37.6f, lyricsReferenceStride(LyricsDisplayOptions(showTranslation = false)), 0.0001f)
+    }
+
+    @Test
+    fun retiredPowerObservationKeepsTheSameFrameScopeButCannotAuthorizeAReplacementSource() {
+        val identity = LyricsDrawingSource("queue", 1L, "entry", 7L)
+        val saved = WatchLyricsMotionScope(identity, LyricsDisplayState.Loading, AppearanceOptions(), null, 3L,
+            Any(), LyricsClockMapping(), powerSaveMode = false)
+        assertTrue(saved.matches(saved.copy(powerSaveMode = null)))
+        assertTrue(saved.matches(saved.copy(mapping = null)))
+        assertFalse(saved.matches(saved.copy(powerSaveMode = true)))
+        assertFalse(saved.matches(saved.copy(identity = identity.copy(sourceGeneration = 8L))))
+        assertFalse(saved.matches(saved.copy(backendGeneration = 4L)))
+        assertFalse(saved.matches(saved.copy(backupEpoch = Any())))
+        assertFalse(saved.matches(saved.copy(appearance = saved.appearance.copy(dynamicBlurEnabled = false))))
+        assertFalse(saved.matches(null))
+    }
+
     @Test
     fun representativeRoundWindowsKeepIndependentTouchTargetsAndTheReadingBandInsideThePhysicalCircle() {
         for (size in listOf(192f, 260f)) {
@@ -172,9 +210,10 @@ class LyricsViewportGeometryTest {
         assertEquals(-1L, lyricsVisualMediaPosition(-1L, 800))
         assertEquals(-1L, lyricsVisualMediaPosition(Long.MAX_VALUE, 800))
         assertNull(lyricsDisplayFrame(document, lyricsVisualMediaPosition(50L, -100), mapping, visible = true, bound = true).position)
-        assertEquals(0, lyricsLineDistance(3, 3))
-        assertEquals(2, lyricsLineDistance(1, 3))
-        assertEquals(6, lyricsLineDistance(Int.MAX_VALUE, 0))
+        assertEquals(0, checkNotNull(lyricsFocusGeometry(0, 0f, 60f, 3, 3)).relativeLine)
+        assertEquals(-2, checkNotNull(lyricsFocusGeometry(0, 0f, 60f, 1, 3)).relativeLine)
+        assertEquals(2, checkNotNull(lyricsFocusGeometry(0, 0f, 60f, Int.MAX_VALUE, 0)).relativeLine)
+        assertEquals(0, checkNotNull(lyricsFocusGeometry(0, 0f, 60f, 3, null)).relativeLine)
         val timed = LocalLyricsParser().parse("[00:00]<00:01>one<00:02>two<00:03>".toByteArray())
         val line = timed.timeline.line(0)
         assertEquals(0, lyricsCompletedPrefixEnd(line, 500L, null))
