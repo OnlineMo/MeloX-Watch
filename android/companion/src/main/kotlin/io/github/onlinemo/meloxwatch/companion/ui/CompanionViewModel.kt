@@ -91,6 +91,7 @@ internal class CompanionPlaylistSelection(
 internal class CompanionGroupSelection(
     val target: TransferFingerprint, val state: TransferDisplayState,
     val sessionId: String,
+    val catalogScreen: CompanionScreen = CompanionScreen.DISPLAY,
 ) { override fun toString(): String = "<selected-device-group>" }
 
 internal data class CompanionUiState(
@@ -1017,10 +1018,11 @@ internal class CompanionViewModel(
 
     private suspend fun openDisplay(kind: TransferDisplayKind, entityId: String) {
         val target = ready(TransferCapability.WRITE_DISPLAY_METADATA)
+        val catalogScreen = groupCatalogScreen()
         val context = transfer.readDisplay(kind, entityId)
         endTrackSelection()
         val sessionId = state.value.connection.sessionId ?: throw TransferException(TransferIssue.EXPIRED)
-        updateState { it.copy(screen = CompanionScreen.DISPLAY, group = CompanionGroupSelection(target, context, sessionId), playlist = null,
+        updateState { it.copy(screen = CompanionScreen.DISPLAY, group = CompanionGroupSelection(target, context, sessionId, catalogScreen), playlist = null,
             pageWindow = emptyWindow(membersKind(kind), parentId = entityId)) }
     }
 
@@ -1028,8 +1030,9 @@ internal class CompanionViewModel(
         val cached = currentGroupPage(row)
         val kind = displayKind(cached.page.kind)
         val context = TransferDisplayState(kind, row.entityId, row.revision, cached.page.libraryRevision, row.title, row.trackCount)
+        val catalogScreen = groupCatalogScreen()
         endTrackSelection()
-        updateState { it.copy(screen = CompanionScreen.LIBRARY, group = CompanionGroupSelection(cached.target, context, cached.sessionId), playlist = null) }
+        updateState { it.copy(screen = CompanionScreen.LIBRARY, group = CompanionGroupSelection(cached.target, context, cached.sessionId, catalogScreen), playlist = null) }
         performRead(membersKind(kind), "", row.entityId, previous = false)
     }
 
@@ -1041,13 +1044,17 @@ internal class CompanionViewModel(
     }
 
     fun showGroups(kind: TransferDisplayKind) {
+        val catalogScreen = groupCatalogScreen()
         viewGeneration = Math.addExact(viewGeneration, 1L)
         if (work != null) stop()
         endTrackSelection()
         val catalog = if (kind == TransferDisplayKind.ALBUM) TransferCatalogKind.ALBUMS else TransferCatalogKind.ARTISTS
-        updateState { it.copy(screen = CompanionScreen.DISPLAY, group = null, pageWindow = emptyWindow(catalog)) }
+        updateState { it.copy(screen = catalogScreen, group = null, pageWindow = emptyWindow(catalog)) }
         if (state.value.available && state.value.allowed(TransferCapability.READ_LIBRARY)) refresh(catalog, "", null)
     }
+
+    private fun groupCatalogScreen(): CompanionScreen = state.value.group?.catalogScreen
+        ?: if (state.value.screen == CompanionScreen.LIBRARY) CompanionScreen.LIBRARY else CompanionScreen.DISPLAY
 
     fun reloadDisplayDraftTarget() = launchWork {
         val draft = state.value.local?.display ?: throw TransferException(TransferIssue.NOT_FOUND)

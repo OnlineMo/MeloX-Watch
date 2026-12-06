@@ -348,7 +348,7 @@ internal fun WatchTransformingList(
         val commitMode = visible && actualOrigin != null && (!needsGeometry || geometry != null)
         SideEffect { state.configure(transform, constraints.maxHeight, geometry, viewport, commitMode, owner, isPresentedNow) }
         val rotary = rememberWatchRotaryScroll(if (transform) state.transformed else state.plain, visible)
-        val input = Modifier.watchRotaryInput(visible, ownerKey, onInputFocus, rotary)
+        val input = Modifier.watchRotaryInput(visible, ownerKey to transform, onInputFocus, rotary)
         // The item root is the sole transform. Descendant surfaces never clear or scale the parent.
         CompositionLocalProvider(LocalWatchRowEdgeContext provides null,
             LocalWatchListItemVisible provides state::itemVisible) {
