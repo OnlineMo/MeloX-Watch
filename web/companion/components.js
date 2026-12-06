@@ -1,3 +1,6 @@
+// One dependency chain keeps initial loading within the local server's two-connection budget.
+export { createTransport, permissions, CompanionError, themeManifest, sameRevision, validateThemeIcon } from './transport.js';
+
 const paths = {
   watch: ['M8 6h8a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3Z', 'M9 6V2h6v4M9 18v4h6v-4', 'M12 9v3l2 1'],
   library: ['M4 4h4v16H4ZM10 4h4v16h-4ZM16 5l4-1 3 15-4 1Z'],
