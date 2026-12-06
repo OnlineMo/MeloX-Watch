@@ -29,10 +29,15 @@ import io.github.onlinemo.meloxwatch.data.playlists.PlaylistMutation
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistMutationRequest
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.SyncFailedException
+import java.nio.ByteBuffer
 import java.nio.file.DirectoryStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -180,7 +185,207 @@ class FileStorageRepositoryIntegrationTest {
             assertEquals(before.recoveryStaging, after.recoveryStaging)
             assertEquals(cleared.artworkAfter, after.artworkCache)
             assertEquals(cleared.lyricsAfter, after.lyricsCache)
+            val restored = restorationOnlyRepository()
+            assertNull(restored.clearState.value)
+            assertEquals(StorageClearRecovery(StorageClearPhase.SETTLED), restored.restoreClearState())
+            assertEquals(cleared, restored.clearState.value)
+            assertTrue(File(fixture.context.noBackupFilesDir, StorageClearJournal.FILE_NAME).length() <= StorageClearJournal.MAX_BYTES)
+            assertSnapshot(retained, specs.map { it.directory } + external.parentFile)
         } finally { displayedArtwork.close(); lyric.release(); image.release() }
+    }
+
+    @Test(timeout = 60_000L)
+    fun interruptedCleanupRestoresItsAcceptedPhaseAndHistoricalReportOnlyAfterThePriorWorkerRetires() = runBlocking {
+        ready()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val exited = AtomicBoolean(false)
+        val gateNext = AtomicBoolean(false)
+        val actualClears = AtomicInteger()
+        val artwork = LocalArtworkRepository(fixture.context, fixture.io,
+            validateRead = { throw AssertionError("Cleanup must not read original audio") }, bitmaps = fixture.bitmaps)
+        val cache = DiskOnlineLyricsCache(File(fixture.context.noBackupFilesDir, "online-lyrics-cache-fixture"))
+        val key = OnlineLyricsCacheKey("a".repeat(64), "b".repeat(64))
+        val text = "[00:00.00]Preserved cache after interruption\n".toByteArray(Charsets.UTF_8)
+        assertTrue(cache.write(key, OnlineLyricsText(text, null)) { true })
+        val repository = FileStorageRepository(fixture.context, fixture.io, fixture.fileOperations,
+            artworkMeasure = artwork::measureDiskCache,
+            artworkClear = {
+                if (gateNext.getAndSet(false)) fixture.io.read {
+                    entered.countDown()
+                    try { check(release.await(10, TimeUnit.SECONDS)) }
+                    finally { exited.set(true) }
+                }
+                actualClears.incrementAndGet()
+                artwork.clearDiskCache()
+            }, lyricsMeasure = cache::measureStorage,
+            lyricsClear = { actualClears.incrementAndGet(); cache.clearStorage() },
+            privateMeasure = { throw AssertionError("Cleanup must not scan private copies") })
+        val historical = repository.clearCaches()
+        assertEquals(2, actualClears.get())
+        assertTrue(cache.write(key, OnlineLyricsText(text, null)) { true })
+        val retained = snapshot(listOf(File(fixture.context.noBackupFilesDir, "online-lyrics-cache-fixture")))
+        val journal = File(fixture.context.noBackupFilesDir, StorageClearJournal.FILE_NAME)
+        gateNext.set(true)
+        val clearing = async(Dispatchers.Default) { repository.clearCaches() }
+        try {
+            val unfinished = withContext(Dispatchers.IO) {
+                assertTrue(entered.await(10, TimeUnit.SECONDS))
+                journal.readBytes()
+            }
+            clearing.cancel()
+            assertFalse(clearing.isCompleted)
+            assertFalse(exited.get())
+            assertEquals(historical, repository.clearState.value)
+            try { repository.restoreClearState(); throw AssertionError("A cancelled cleanup released its command before physical exit") }
+            catch (failure: StorageException) { assertEquals(StorageIssue.BUSY, failure.issue) }
+            try {
+                fixture.fileOperations.withExclusiveLibraryMutation(requireNoPending = false) {
+                    throw AssertionError("A cancelled cleanup released its original mutation guard before physical exit")
+                }
+            } catch (failure: FileOperationException) { assertEquals(FileOperationIssue.BUSY, failure.issue) }
+            release.countDown()
+            withTimeout(15_000L) { clearing.join() }
+            assertTrue(exited.get())
+            assertEquals(2, actualClears.get())
+            assertEquals(StorageIssue.CANCELLED, checkNotNull(repository.clearState.value).issue)
+            assertEquals(StorageClearPhase.SETTLED, repository.clearRecovery.value.phase)
+            assertSnapshot(retained, listOf(File(fixture.context.noBackupFilesDir, "online-lyrics-cache-fixture")))
+            // Reconstruct the captured crash boundary after the sole original owner has retired.
+            withContext(Dispatchers.IO) { journal.writeBytes(unfinished) }
+            val restored = restorationOnlyRepository()
+            assertEquals(StorageClearRecovery(StorageClearPhase.ARTWORK, interrupted = true), restored.restoreClearState())
+            assertEquals(historical, restored.clearState.value)
+            assertEquals(2, actualClears.get())
+            assertSnapshot(retained, listOf(File(fixture.context.noBackupFilesDir, "online-lyrics-cache-fixture")))
+        } finally { release.countDown(); clearing.cancel(); clearing.join() }
+    }
+
+    @Test(timeout = 60_000L)
+    fun failedAcceptanceLeavesRealCachesUntouchedAndFailedSettlementRetainsThePriorObservedReport() = runBlocking {
+        ready()
+        val artwork = LocalArtworkRepository(fixture.context, fixture.io,
+            validateRead = { throw AssertionError("Cleanup must not read original audio") }, bitmaps = fixture.bitmaps)
+        val cacheRoot = File(fixture.context.noBackupFilesDir, "online-lyrics-cache-fixture")
+        val cache = DiskOnlineLyricsCache(cacheRoot)
+        val key = OnlineLyricsCacheKey("a".repeat(64), "b".repeat(64))
+        val firstText = "[00:00.00]First real cache\n".toByteArray(Charsets.UTF_8)
+        assertTrue(cache.write(key, OnlineLyricsText(firstText, null)) { true })
+        val image = checkNotNull(artwork.derived("c".repeat(64), 96, png()))
+        val journal = File(fixture.context.noBackupFilesDir, StorageClearJournal.FILE_NAME)
+        val blocker = File(journal.path + ".new")
+        val blockAcceptance = AtomicBoolean(true)
+        val blockSettlement = AtomicBoolean(false)
+        val clearCalls = AtomicInteger()
+        val repository = FileStorageRepository(fixture.context, fixture.io, fixture.fileOperations,
+            artworkMeasure = artwork::measureDiskCache,
+            artworkClear = { clearCalls.incrementAndGet(); artwork.clearDiskCache() },
+            lyricsMeasure = {
+                cache.measureStorage().also { if (blockAcceptance.getAndSet(false)) assertTrue(blocker.mkdir()) }
+            }, lyricsClear = {
+                clearCalls.incrementAndGet()
+                cache.clearStorage().also { if (blockSettlement.getAndSet(false)) assertTrue(blocker.mkdir()) }
+            }, privateMeasure = { throw AssertionError("Cleanup must not scan private copies") })
+        try {
+            val retained = snapshot(listOf(cacheRoot))
+            val artworkBefore = artwork.measureDiskCache()
+            try { repository.clearCaches(); throw AssertionError("Cleanup accepted an unwritable journal") }
+            catch (failure: StorageException) { assertEquals(StorageIssue.RECOVERY_REQUIRED, failure.issue) }
+            assertEquals(0, clearCalls.get())
+            assertNull(repository.clearState.value)
+            assertEquals(StorageIssue.RECOVERY_REQUIRED, repository.clearRecovery.value.issue)
+            assertFalse(journal.exists())
+            assertEquals(artworkBefore, artwork.measureDiskCache())
+            assertSnapshot(retained, listOf(cacheRoot))
+            assertTrue(blocker.delete())
+            val historical = repository.clearCaches()
+            assertEquals(2, clearCalls.get())
+            val nextText = "[00:00.00]A larger second cache retained in the new observation\n".toByteArray(Charsets.UTF_8)
+            assertTrue(cache.write(key, OnlineLyricsText(nextText, null)) { true })
+            blockSettlement.set(true)
+            try { repository.clearCaches(); throw AssertionError("Cleanup hid a terminal journal write failure") }
+            catch (failure: StorageException) { assertEquals(StorageIssue.RECOVERY_REQUIRED, failure.issue) }
+            assertEquals(4, clearCalls.get())
+            val actual = checkNotNull(repository.clearState.value)
+            assertEquals(0L, actual.lyricsAfter.bytes)
+            assertTrue(actual != historical)
+            assertEquals(StorageClearRecovery(StorageClearPhase.LYRICS, interrupted = true, issue = StorageIssue.RECOVERY_REQUIRED),
+                repository.clearRecovery.value)
+            assertTrue(blocker.delete())
+            val restored = restorationOnlyRepository()
+            assertEquals(StorageClearRecovery(StorageClearPhase.LYRICS, interrupted = true), restored.restoreClearState())
+            assertEquals(historical, restored.clearState.value)
+            assertEquals(4, clearCalls.get())
+            assertFalse(image.bitmap.isRecycled)
+            val valid = withContext(Dispatchers.IO) { journal.readBytes() }
+            val corrupt = valid.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
+            val unknownSchema = valid.copyOfRange(0, valid.size - 32).also { ByteBuffer.wrap(it).putInt(4, 2) }
+                .let { it + MessageDigest.getInstance("SHA-256").digest(it) }
+            for (invalid in listOf(corrupt, unknownSchema)) {
+                withContext(Dispatchers.IO) { journal.writeBytes(invalid) }
+                val rejected = restorationOnlyRepository()
+                try { rejected.restoreClearState(); throw AssertionError("Invalid cleanup state became a missing record") }
+                catch (failure: StorageException) { assertEquals(StorageIssue.RECOVERY_REQUIRED, failure.issue) }
+                assertEquals(StorageClearRecovery(issue = StorageIssue.RECOVERY_REQUIRED), rejected.clearRecovery.value)
+                assertNull(rejected.clearState.value)
+                try { repository.clearCaches(); throw AssertionError("Cleanup overwrote an invalid record") }
+                catch (failure: StorageException) { assertEquals(StorageIssue.RECOVERY_REQUIRED, failure.issue) }
+                assertEquals(4, clearCalls.get())
+            }
+            withContext(Dispatchers.IO) { journal.writeBytes(valid) }
+            val prior = checkNotNull(fixture.io.read { signal -> StorageClearJournal(fixture.context).read(signal) })
+            val next = StorageClearRecord(prior.revision + 1L, StorageClearPhase.OBSERVING, prior.report)
+            val failingWrites = listOf<(File) -> FileOutputStream>(
+                { file -> object : FileOutputStream(file) {
+                    override fun write(bytes: ByteArray) { super.write(bytes); super.close() }
+                } },
+                { file -> object : FileOutputStream(file) {
+                    override fun close() { super.close(); throw IOException("Controlled stage close failure") }
+                } },
+            )
+            for ((index, open) in failingWrites.withIndex()) {
+                val failing = StorageClearJournal(fixture.context, openStage = open)
+                try { fixture.io.read { signal -> failing.write(next, signal) }; throw AssertionError("A failed sync or close committed the stage") }
+                catch (failure: StorageException) {
+                    assertEquals(StorageIssue.RECOVERY_REQUIRED, failure.issue)
+                    if (index == 0) assertTrue(failure.cause is SyncFailedException)
+                    else assertEquals("Controlled stage close failure", failure.cause?.message)
+                }
+                assertArrayEquals(valid, withContext(Dispatchers.IO) { journal.readBytes() })
+                assertFalse(blocker.exists())
+                assertEquals(prior, fixture.io.read { signal -> StorageClearJournal(fixture.context).read(signal) })
+                assertEquals(4, clearCalls.get())
+            }
+            // Reconstruct a first-install crash without removing or rewriting the saved prior bytes.
+            val saved = File(temporary.newFolder("saved-cleanup"), "trusted.bin")
+            withContext(Dispatchers.IO) { Files.move(journal.toPath(), saved.toPath()) }
+            val firstAcceptance = StorageClearJournal.encode(StorageClearRecord(1L, StorageClearPhase.ACCEPTED, null))
+            for (partial in listOf(byteArrayOf(), firstAcceptance.copyOf(firstAcceptance.size / 2))) {
+                withContext(Dispatchers.IO) { blocker.writeBytes(partial) }
+                try { restorationOnlyRepository().restoreClearState(); throw AssertionError("Reading silently repaired an orphan stage") }
+                catch (failure: StorageException) { assertEquals(StorageIssue.RECOVERY_REQUIRED, failure.issue) }
+                assertArrayEquals(partial, withContext(Dispatchers.IO) { blocker.readBytes() })
+                assertEquals(4, clearCalls.get())
+            }
+            assertTrue(cache.write(key, OnlineLyricsText(firstText, null)) { true })
+            val retried = repository.clearCaches()
+            assertEquals(6, clearCalls.get())
+            assertTrue(checkNotNull(retried.lyricsBefore.bytes) > 0L)
+            assertEquals(0L, retried.lyricsAfter.bytes)
+            assertFalse(blocker.exists())
+            assertEquals(StorageClearRecovery(StorageClearPhase.SETTLED), restorationOnlyRepository().restoreClearState())
+            assertArrayEquals(valid, withContext(Dispatchers.IO) { saved.readBytes() })
+            val retrySaved = File(saved.parentFile, "retry.bin")
+            withContext(Dispatchers.IO) { Files.move(journal.toPath(), retrySaved.toPath()) }
+            val futureStage = firstAcceptance.copyOfRange(0, firstAcceptance.size - 32)
+                .also { ByteBuffer.wrap(it).putInt(4, 2) }.let { it + MessageDigest.getInstance("SHA-256").digest(it) }
+            withContext(Dispatchers.IO) { blocker.writeBytes(futureStage) }
+            try { repository.clearCaches(); throw AssertionError("Confirmed retry discarded a future schema stage") }
+            catch (failure: StorageException) { assertEquals(StorageIssue.RECOVERY_REQUIRED, failure.issue) }
+            assertArrayEquals(futureStage, withContext(Dispatchers.IO) { blocker.readBytes() })
+            assertEquals(6, clearCalls.get())
+            withContext(Dispatchers.IO) { blocker.delete(); Files.move(retrySaved.toPath(), journal.toPath()) }
+        } finally { blocker.delete(); image.close() }
     }
 
     @Test(timeout = 60_000L)
@@ -334,6 +539,13 @@ class FileStorageRepositoryIntegrationTest {
         assertTrue(withTimeout(20_000L) { fixture.coordinator.initializeStorage() } is BackupStartupState.Ready)
         fixture.fileOperations.initialize()
     }
+
+    private fun restorationOnlyRepository() = FileStorageRepository(fixture.context, fixture.io, fixture.fileOperations,
+        artworkMeasure = { throw AssertionError("Restoration must not measure artwork") },
+        artworkClear = { throw AssertionError("Restoration must not clear artwork") },
+        lyricsMeasure = { throw AssertionError("Restoration must not measure lyrics") },
+        lyricsClear = { throw AssertionError("Restoration must not clear lyrics") },
+        privateMeasure = { throw AssertionError("Restoration must not scan private copies") })
 
     private fun specifications(metadataFiles: LocalMetadataArtworkFiles,
         backupSpecification: () -> StorageDirectorySpec): List<StorageDirectorySpec> =

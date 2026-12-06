@@ -27,8 +27,18 @@ class FileStorageRepository(
     private val privateMeasure: suspend () -> StoragePrivateReport,
 ) {
     private val commands = Mutex()
+    private val clearJournal = StorageClearJournal(context)
+    private var clearRecord: StorageClearRecord? = null
     private val mutableClear = MutableStateFlow<StorageClearReport?>(null)
     val clearState = mutableClear.asStateFlow()
+    private val mutableClearRecovery = MutableStateFlow(StorageClearRecovery())
+    val clearRecovery = mutableClearRecovery.asStateFlow()
+
+    /** Visible-page restoration only reads the journal; it never resumes cache deletion. */
+    suspend fun restoreClearState(): StorageClearRecovery = command {
+        readClearRecord()
+        mutableClearRecovery.value
+    }
 
     suspend fun measure(): StorageReport = command {
         var originals = StorageCategory(0L, 0L)
@@ -55,33 +65,83 @@ class FileStorageRepository(
     }
 
     suspend fun clearCaches(): StorageClearReport = command {
+        readClearRecord(confirmedRetry = true)
         val beforeArtwork = measured(artworkMeasure)
         val beforeLyrics = measured(lyricsMeasure)
         val availableBefore = io.read { FileStoragePhysical.available(context) }
+        currentCoroutineContext().ensureActive()
+        persistClear(StorageClearPhase.ACCEPTED)
         var failure: StorageIssue? = null
         var cancellation: CancellationException? = null
+        var persistenceFailure: Exception? = null
         try {
+            currentCoroutineContext().ensureActive()
+            persistClear(StorageClearPhase.ARTWORK)
+            currentCoroutineContext().ensureActive()
             artworkClear()
+            currentCoroutineContext().ensureActive()
+            persistClear(StorageClearPhase.LYRICS)
             currentCoroutineContext().ensureActive()
             lyricsClear()
         } catch (cancelled: CancellationException) {
             cancellation = cancelled
             failure = StorageIssue.CANCELLED
         } catch (error: Exception) { failure = issue(error) }
-        val result = withContext(NonCancellable) {
-            try { awaitCommandRetired() }
-            catch (retired: Throwable) {
-                val cancelled = cancellation
-                if (cancelled == null) throw retired
-                if (cancelled !== retired) cancelled.addSuppressed(retired)
-                throw cancelled
-            }
-            StorageClearReport(beforeArtwork, measured(artworkMeasure), beforeLyrics, measured(lyricsMeasure), availableBefore,
+        val result = try { withContext(NonCancellable) {
+            awaitCommandRetired()
+            try { persistClear(StorageClearPhase.OBSERVING) }
+            catch (error: Exception) { persistenceFailure = error; failure = StorageIssue.RECOVERY_REQUIRED }
+            val observed = StorageClearReport(beforeArtwork, measured(artworkMeasure), beforeLyrics, measured(lyricsMeasure), availableBefore,
                 io.read { FileStoragePhysical.available(context) }, failure)
+            mutableClear.value = observed
+            try { persistClear(StorageClearPhase.SETTLED, observed) }
+            catch (error: Exception) {
+                persistenceFailure?.let { if (it !== error) error.addSuppressed(it) }
+                persistenceFailure = error
+            }
+            observed
+        } } catch (terminal: Throwable) {
+            mutableClearRecovery.value = mutableClearRecovery.value.copy(interrupted = true)
+            val cancelled = cancellation
+            if (cancelled == null) throw terminal
+            if (cancelled !== terminal) cancelled.addSuppressed(terminal)
+            throw cancelled
         }
-        mutableClear.value = result
-        cancellation?.let { throw it }
+        cancellation?.let { cancelled ->
+            persistenceFailure?.let { if (it !== cancelled) cancelled.addSuppressed(it) }
+            throw cancelled
+        }
+        persistenceFailure?.let { throw it }
         result
+    }
+
+    private suspend fun readClearRecord(confirmedRetry: Boolean = false) {
+        try {
+            val record = io.read { signal -> clearJournal.read(signal, confirmedRetry) }
+            clearRecord = record
+            mutableClear.value = record?.report
+            mutableClearRecovery.value = StorageClearRecovery(record?.phase,
+                interrupted = record != null && record.phase != StorageClearPhase.SETTLED)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) {
+            mutableClearRecovery.value = StorageClearRecovery(issue = StorageIssue.RECOVERY_REQUIRED)
+            throw StorageException(StorageIssue.RECOVERY_REQUIRED, error)
+        }
+    }
+
+    /** Small accepted/terminal writes retire on the existing IO channel before acknowledgement. */
+    private suspend fun persistClear(phase: StorageClearPhase, report: StorageClearReport? = clearRecord?.report) = withContext(NonCancellable) {
+        try {
+            val record = StorageClearRecord(Math.addExact(clearRecord?.revision ?: 0L, 1L), phase, report)
+            io.read { signal -> clearJournal.write(record, signal) }
+            clearRecord = record
+            mutableClearRecovery.value = StorageClearRecovery(phase)
+        } catch (error: Exception) {
+            val observed = mutableClearRecovery.value
+            mutableClearRecovery.value = observed.copy(interrupted = observed.phase != null && observed.phase != StorageClearPhase.SETTLED,
+                issue = StorageIssue.RECOVERY_REQUIRED)
+            throw StorageException(StorageIssue.RECOVERY_REQUIRED, error)
+        }
     }
 
     private suspend fun measured(action: suspend () -> StorageCategory): StorageCategory = try {

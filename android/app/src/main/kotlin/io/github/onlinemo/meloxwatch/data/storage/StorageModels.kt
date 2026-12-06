@@ -2,7 +2,7 @@ package io.github.onlinemo.meloxwatch.data.storage
 
 import io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor
 
-enum class StorageIssue { BUSY, PERMISSION_REVOKED, SOURCE_CHANGED, INCOMPLETE, STORAGE_FULL, CANCELLED, UNAVAILABLE, CLEANUP_REQUIRED }
+enum class StorageIssue { BUSY, PERMISSION_REVOKED, SOURCE_CHANGED, INCOMPLETE, STORAGE_FULL, CANCELLED, UNAVAILABLE, CLEANUP_REQUIRED, RECOVERY_REQUIRED }
 class StorageException(val issue: StorageIssue, cause: Throwable? = null) : Exception(issue.name, cause)
 
 /** Bytes are the observed subtotal; unknownFiles and issue distinguish an incomplete measurement. */
@@ -47,6 +47,22 @@ data class StorageClearReport(
     val availableAfter: Long?,
     val issue: StorageIssue? = null,
 )
+
+enum class StorageClearPhase { ACCEPTED, ARTWORK, LYRICS, OBSERVING, SETTLED }
+
+/** The report is the last observation; an unfinished phase never reuses it as a new result. */
+data class StorageClearRecovery(
+    val phase: StorageClearPhase? = null,
+    val interrupted: Boolean = false,
+    val issue: StorageIssue? = null,
+)
+
+internal data class StorageClearRecord(val revision: Long, val phase: StorageClearPhase, val report: StorageClearReport?) {
+    init {
+        require(revision > 0L)
+        require(phase != StorageClearPhase.SETTLED || report != null)
+    }
+}
 
 object StorageLimits { const val FREE_RESERVE_BYTES = 512L * 1024L * 1024L }
 
