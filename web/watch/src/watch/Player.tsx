@@ -1,0 +1,853 @@
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { haptic } from "../audio/haptics";
+import { Icon } from "../components/Icon";
+import { Glass, Header, Row, ScrollView, Waveform, gesture, smoothScroll, useWatch, type Shape } from "../components/ui";
+import { coverFor, coverOf, fmtTime, trackOf } from "../data/catalog";
+import { getPosition, playMode, player, useCurrentTrack, useStore } from "../store/store";
+import { local, useLocal } from "../local/store";
+
+const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+/** smootherStep，与原项目 TextRenderer 中一致 */
+const ss = (v: number) => {
+  const p = clamp01(v);
+  return p * p * p * (p * (p * 6 - 15) + 10);
+};
+
+// ───────────────────────── 背景（WatchNowPlayingBackground） ─────────────────────────
+
+/** 流体主题：按种子色生成一版随曲目变化的多色渐变（同一首稳定，不闪烁） */
+function fluid(seed: string) {
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) % 360;
+  const h2 = (h + 58) % 360;
+  const h3 = (h + 212) % 360;
+  return `radial-gradient(120% 90% at 18% 12%, hsl(${h} 72% 42%) 0%, transparent 62%),
+          radial-gradient(110% 85% at 88% 24%, hsl(${h2} 78% 38%) 0%, transparent 58%),
+          radial-gradient(120% 100% at 50% 96%, hsl(${h3} 66% 30%) 0%, transparent 66%),
+          linear-gradient(160deg, hsl(${h} 34% 14%), hsl(${h3} 30% 9%))`;
+}
+
+function Background({ cover, seed }: { cover: string; seed: string }) {
+  const blur = useStore((s) => s.settings.bgBlur);
+  const dim = useStore((s) => s.settings.bgDim);
+  const sat = useStore((s) => s.settings.bgSat);
+  const theme = useStore((s) => s.settings.theme);
+  const custom = useStore((s) => s.settings.themeImage);
+  const [layers, setLayers] = useState([cover]);
+  useEffect(() => {
+    setLayers((l) => (l[l.length - 1] === cover ? l : [l[l.length - 1], cover]));
+  }, [cover]);
+  // 纯黑主题：不放封面，直接黑底（省电、歌词最清晰）
+  if (theme === "black") return <div className="mx-npbg" data-theme="black" />;
+  // 流体主题：每首一份稳定渐变
+  if (theme === "fluid") {
+    return (
+      <div className="mx-npbg" data-theme="fluid" style={{ "--bg-blur": `${blur}px`, "--bg-dim": dim, "--bg-sat": sat, background: fluid(seed) } as CSSProperties} />
+    );
+  }
+  // 静态模糊 / 自定义图片：不随切歌换层
+  if (theme === "blur" || (theme === "custom" && custom)) {
+    // 静态：固定用进入该主题时的那张图，切歌不再换背景
+    const src = theme === "custom" && custom ? custom : layers[0];
+    return (
+      <div className="mx-npbg" data-theme={theme} data-static="true" style={{ "--bg-blur": `${blur}px`, "--bg-dim": dim, "--bg-sat": sat } as CSSProperties}>
+        <img src={src} alt="" draggable={false} />
+      </div>
+    );
+  }
+  return (
+    <div className="mx-npbg" data-theme="auto" style={{ "--bg-blur": `${blur}px`, "--bg-dim": dim, "--bg-sat": sat } as CSSProperties}>
+      {layers.map((c) => (
+        <img key={c} src={c} alt="" draggable={false} />
+      ))}
+    </div>
+  );
+}
+
+// ───────────────────────── 横向翻页（TabView .page，不显示页码） ─────────────────────────
+
+function Pager({ page, count, onPage, children }: { page: number; count: number; onPage: (p: number) => void; children: ReactNode }) {
+  const { scale } = useWatch();
+  const root = useRef<HTMLDivElement>(null);
+  const track = useRef<HTMLDivElement>(null);
+  const d = useRef({ on: false, decided: false, x: 0, y: 0, dx: 0, t: 0 });
+  const suppress = useRef(false);
+  const pageRef = useRef(page);
+  pageRef.current = page;
+
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    let cool = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || Math.abs(e.deltaX) < 18) return;
+      e.preventDefault();
+      const now = performance.now();
+      if (now < cool) return;
+      cool = now + 520;
+      const next = Math.min(count - 1, Math.max(0, pageRef.current + (e.deltaX > 0 ? 1 : -1)));
+      if (next !== pageRef.current) onPage(next);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [count, onPage]);
+
+  const end = () => {
+    const s = d.current;
+    if (!s.on) return;
+    s.on = false;
+    if (!s.decided) return;
+    const W = root.current?.clientWidth ?? 200;
+    const ldx = s.dx / scale;
+    const vel = ldx / Math.max(1, performance.now() - s.t);
+    let target = page;
+    if (ldx < -W * 0.22 || vel < -0.35) target = page + 1;
+    else if (ldx > W * 0.22 || vel > 0.35) target = page - 1;
+    target = Math.min(count - 1, Math.max(0, target));
+    const el = track.current;
+    if (el) {
+      el.style.transition = "";
+      el.style.transform = `translateX(${-target * 100}%)`;
+    }
+    if (target !== page) {
+      haptic("tick");
+      onPage(target);
+    }
+    suppress.current = true;
+    window.setTimeout(() => {
+      suppress.current = false;
+      if (gesture.owner === "pager") gesture.owner = null;
+    }, 0);
+  };
+
+  return (
+    <div
+      ref={root}
+      className="mx-pager"
+      onPointerDown={(e) => {
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+        d.current = { on: true, decided: false, x: e.clientX, y: e.clientY, dx: 0, t: performance.now() };
+      }}
+      onPointerMove={(e) => {
+        const s = d.current;
+        if (!s.on) return;
+        const dx = e.clientX - s.x;
+        const dy = e.clientY - s.y;
+        if (!s.decided) {
+          if (gesture.owner && gesture.owner !== "pager") {
+            s.on = false;
+            return;
+          }
+          if (Math.abs(dx) > 7 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+            s.decided = true;
+            gesture.owner = "pager";
+            try {
+              root.current?.setPointerCapture(e.pointerId);
+            } catch {
+              /* noop */
+            }
+          } else {
+            if (Math.abs(dy) > 12) s.on = false;
+            return;
+          }
+        }
+        let eff = dx;
+        if ((page === 0 && dx > 0) || (page === count - 1 && dx < 0)) eff = dx * 0.28;
+        s.dx = eff;
+        const el = track.current;
+        if (el) {
+          el.style.transition = "none";
+          el.style.transform = `translateX(calc(${-page * 100}% + ${eff / scale}px))`;
+        }
+      }}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onClickCapture={(e) => {
+        if (suppress.current) {
+          e.stopPropagation();
+          e.preventDefault();
+        }
+      }}
+    >
+      <div ref={track} className="mx-track" style={{ transform: `translateX(${-page * 100}%)` }}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// ───────────────────────── 队列（WatchQueueView） ─────────────────────────
+
+const MODE = {
+  seq: { icon: "arrowRight", name: "顺序播放" },
+  shuffle: { icon: "shuffle", name: "随机播放" },
+  all: { icon: "repeat", name: "列表循环" },
+  one: { icon: "repeat1", name: "单曲循环" },
+} as const;
+
+function QueuePage({ active }: { active: boolean }) {
+  const queue = useStore((s) => s.queue);
+  const index = useStore((s) => s.index);
+  const playing = useStore((s) => s.playing);
+  const mode = playMode(
+    useStore((s) => s.shuffle),
+    useStore((s) => s.repeat),
+  );
+  const ref = useRef<HTMLDivElement>(null);
+  const first = useRef(true);
+
+  // 当前歌曲滚动到中间（proxy.scrollTo(anchor: .center)，0.25s）
+  useEffect(() => {
+    const el = ref.current;
+    const row = el?.querySelector<HTMLElement>("[data-cur]");
+    if (!el || !row) return;
+    const top = row.offsetTop - el.clientHeight / 2 + row.offsetHeight / 2;
+    if (!active || first.current) el.scrollTop = Math.max(0, top);
+    else smoothScroll(el, top, 250);
+    first.current = false;
+  }, [active, index, queue]);
+
+  return (
+    <>
+      <ScrollView scrollRef={ref}>
+        {queue.map((id, i) => {
+          const t = trackOf(id);
+          if (!t) return null;
+          return (
+            <Row
+              key={`${id}-${i}`}
+              plain
+              current={i === index}
+              art={coverOf(id)}
+              title={t.title}
+              sub={t.artist}
+              right={i === index ? playing ? <Waveform on /> : <Icon name="pause" size={17} className="acc" /> : undefined}
+              onClick={() => (i === index ? player.toggle() : player.jumpTo(i))}
+            />
+          );
+        })}
+      </ScrollView>
+      <div className="mx-topfade" />
+      <div className="mx-hr">
+        <Glass
+          icon={MODE[mode].icon}
+          size={15}
+          label={`播放模式：${MODE[mode].name}`}
+          onClick={() => {
+            haptic("click");
+            player.cycleMode();
+          }}
+        />
+      </div>
+    </>
+  );
+}
+
+// ───────────────────────── 正在播放（WatchNowPlayingView） ─────────────────────────
+
+/**
+ * 进度轨迹（形状专属）：
+ * - 圆屏：沿屏幕边缘的表圈一周
+ * - 方屏：环绕封面描边（封面 56…152 × 44…140，外扩 4pt）
+ * 均从 12 点方向顺时针。
+ */
+function traceD(shape: Shape, sw: number, art: number, top: number) {
+  if (shape === "round") {
+    const c = sw / 2;
+    const r = c - 4;
+    return `M ${c} ${c - r} A ${r} ${r} 0 1 1 ${c - 0.01} ${c - r} Z`;
+  }
+  const cx = sw / 2;
+  const [x0, y0, x1, y1, r] = [cx - art / 2 - 4, top - 4, cx + art / 2 + 4, top + art + 4, 10];
+  return `M ${cx} ${y0} H ${x1 - r} A ${r} ${r} 0 0 1 ${x1} ${y0 + r} V ${y1 - r} A ${r} ${r} 0 0 1 ${x1 - r} ${y1} H ${x0 + r} A ${r} ${r} 0 0 1 ${x0} ${y1 - r} V ${y0 + r} A ${r} ${r} 0 0 1 ${x0 + r} ${y0} Z`;
+}
+
+function ProgressTrace({ show, scrubbing, volMode }: { show: boolean; scrubbing: boolean; volMode: boolean }) {
+  const { shape, sw, sh, art, artTop } = useWatch();
+  const track = useCurrentTrack();
+  const volume = useStore((s) => s.volume);
+  const prog = useRef<SVGPathElement>(null);
+  const knob = useRef<SVGCircleElement>(null);
+  const round = shape === "round";
+  const d = traceD(shape, sw, art, artTop);
+  // 圆屏的音量也画在表圈上，所以音量模式下同样需要显示
+  const visible = show || scrubbing || (round && volMode);
+
+  useEffect(() => {
+    if (!visible) return;
+    let raf = 0;
+    let len = 0;
+    let last = -1;
+    const loop = () => {
+      raf = requestAnimationFrame(loop);
+      const el = prog.current;
+      if (!el) return;
+      if (!len) len = el.getTotalLength();
+      const p = clamp01(getPosition() / track.dur);
+      if (Math.abs(p - last) < 0.0004) return;
+      last = p;
+      el.style.strokeDashoffset = (1 - p).toFixed(4);
+      const pt = el.getPointAtLength(len * p);
+      knob.current?.setAttribute("cx", pt.x.toFixed(2));
+      knob.current?.setAttribute("cy", pt.y.toFixed(2));
+    };
+    loop();
+    return () => cancelAnimationFrame(raf);
+  }, [visible, track, d]);
+
+  return (
+    <svg className="mx-trace" data-show={visible} data-scrub={scrubbing} data-vol={round && volMode} viewBox={`0 0 ${sw} ${sh}`} aria-hidden="true">
+      <path className="trk" d={d} />
+      <path ref={prog} className="prg" d={d} pathLength={1} strokeDasharray="1" strokeDashoffset="1" />
+      <circle ref={knob} className="knob" r="3.2" cx="-20" cy="-20" />
+      {round && <path className="vol" d={d} pathLength={1} strokeDasharray="1" strokeDashoffset={1 - volume} />}
+    </svg>
+  );
+}
+
+/** 拖动进度 / 调节音量时，临时占用歌手那一行显示数值。 */
+function StatusLine({ vol }: { vol: boolean }) {
+  const track = useCurrentTrack();
+  const volume = useStore((s) => s.volume);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (vol) return;
+    let raf = 0;
+    let last = "";
+    const loop = () => {
+      raf = requestAnimationFrame(loop);
+      const text = `${fmtTime(getPosition())} / ${fmtTime(track.dur)}`;
+      if (text !== last && ref.current) {
+        last = text;
+        ref.current.textContent = text;
+      }
+    };
+    loop();
+    return () => cancelAnimationFrame(raf);
+  }, [vol, track]);
+  return vol ? (
+    <div key="v" className="mx-pl-artist mx-pl-status" role="status">
+      音量 {Math.round(volume * 100)}%
+    </div>
+  ) : (
+    <div key="s" ref={ref} className="mx-pl-artist mx-pl-status" role="status" />
+  );
+}
+
+/**
+ * 音量控件（形状专属）：
+ * - 圆屏：右上弧位的玻璃按钮，音量显示在表圈上
+ * - 方屏：封面右侧、靠近表冠的竖向音量轨，轻点展开，可直接拖动
+ */
+function VolumeControl({ volMode }: { volMode: boolean }) {
+  const { shape, showVol, hideVol } = useWatch();
+  const volume = useStore((s) => s.volume);
+  const hasBtn = useStore((s) => s.settings.volButton);
+  const lvl = useRef<HTMLDivElement>(null);
+  const drag = useRef(false);
+  const toggle = () => {
+    haptic("click");
+    if (volMode) hideVol();
+    else showVol();
+  };
+
+  if (shape === "round") {
+    return hasBtn ? (
+      <div className="mx-hr">
+        <Glass icon="speaker" size={16} on={volMode} label={volMode ? "收起音量" : "音量"} onClick={toggle} />
+      </div>
+    ) : null;
+  }
+
+  const fromY = (y: number) => {
+    const r = lvl.current?.getBoundingClientRect();
+    if (!r || r.height <= 0) return;
+    player.setVolume(1 - (y - r.top) / r.height);
+    showVol();
+  };
+  return (
+    <div className="mx-glass mx-volrail" data-state={volMode ? "open" : hasBtn ? "btn" : "hidden"}>
+      <div
+        ref={lvl}
+        className="lvl"
+        role="slider"
+        tabIndex={volMode ? 0 : -1}
+        aria-label="音量"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(volume * 100)}
+        onPointerDown={(e) => {
+          if (!volMode) return;
+          e.stopPropagation();
+          drag.current = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          fromY(e.clientY);
+        }}
+        onPointerMove={(e) => drag.current && fromY(e.clientY)}
+        onPointerUp={() => (drag.current = false)}
+        onPointerCancel={() => (drag.current = false)}
+      >
+        <i style={{ height: `${volume * 100}%` }} />
+      </div>
+      <button type="button" className="ic" aria-label={volMode ? "收起音量条" : "音量"} aria-expanded={volMode} title="音量" onClick={toggle}>
+        <Icon name="speaker" size={16} />
+      </button>
+    </div>
+  );
+}
+
+function NowPlayingPage({ active }: { active: boolean }) {
+  const { turn, volMode, scrubbing, showVol } = useWatch();
+  const track = useCurrentTrack();
+  const playing = useStore((s) => s.playing);
+  const volume = useStore((s) => s.volume);
+  const shrink = useStore((s) => s.settings.shrinkPaused);
+  const showArtist = useStore((s) => s.settings.showArtist);
+  const showProgress = useStore((s) => s.settings.showProgress);
+  const wrap = useRef<HTMLDivElement>(null);
+  const turnRef = useRef(turn);
+  turnRef.current = turn;
+
+  // 在屏幕上滚动滚轮等同于转动表冠
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      turnRef.current(e.deltaY * 0.7, -e.deltaY * 0.0009);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
+  // 音量被别处改变（键盘、另一块表）时也显示音量条
+  const prevVol = useRef(volume);
+  useEffect(() => {
+    if (prevVol.current === volume) return;
+    prevVol.current = volume;
+    if (active) showVol();
+  }, [volume, active, showVol]);
+
+  const vol = active && volMode;
+  const scrub = active && scrubbing;
+  const status = vol || scrub;
+  return (
+    <div ref={wrap} style={{ position: "absolute", inset: 0 }}>
+      <ProgressTrace show={showProgress} scrubbing={scrub} volMode={vol} />
+      <img key={track.albumId} className="mx-pl-art" data-shrink={shrink && !playing} src={coverFor(track)} alt={`${track.albumTitle} 封面`} draggable={false} />
+      <div className="mx-pl-title" data-solo={!showArtist && !status}>
+        {track.title}
+      </div>
+      {status ? <StatusLine vol={vol} /> : showArtist && <div className="mx-pl-artist">{track.artist}</div>}
+      <Glass className="mx-pl-btn mx-pl-prev" icon="backward" size={15} label="上一首" onClick={player.prev} />
+      <button type="button" className="mx-glass mx-pl-btn mx-pl-play" aria-label={playing ? "暂停" : "播放"} title={playing ? "暂停" : "播放"} onClick={player.toggle}>
+        <svg width="19.5" height="19.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" data-play={!playing}>
+          {playing ? (
+            <>
+              <rect x="5.5" y="4.5" width="5" height="15" rx="1.4" />
+              <rect x="13.5" y="4.5" width="5" height="15" rx="1.4" />
+            </>
+          ) : (
+            <path d="M8 5.3v13.4a1 1 0 0 0 1.52.85l10.9-6.7a1 1 0 0 0 0-1.7L9.52 4.45A1 1 0 0 0 8 5.3z" />
+          )}
+        </svg>
+      </button>
+      <Glass className="mx-pl-btn mx-pl-next" icon="forward" size={15} label="下一首" onClick={() => player.next()} />
+      <VolumeControl volMode={vol} />
+    </div>
+  );
+}
+
+// ───────────────────────── 歌词（WatchLyricsView + WatchLyricTextRenderer） ─────────────────────────
+
+interface TokGeo {
+  el: HTMLElement;
+  left: number;
+  top: number;
+  w: number;
+}
+
+function LyricsPage({ active }: { active: boolean }) {
+  const { shape, sh, sw, nav } = useWatch();
+  const track = useCurrentTrack();
+  const offsetInfo = useLocal((s) => {
+    const t = track.localKey ? s.state.tracks[track.localKey] : undefined;
+    return t?.lyrics ? { kind: t.lyrics.kind, lineOnly: t.lyrics.lineOnly, offset: t.lyrics.offset } : null;
+  });
+  const rawSettings = useStore((s) => s.settings);
+  const lowPower = useStore((s) => s.lowPower);
+  // 省电模式：去掉模糊与辉光，逐字动画限制为 30 帧
+  const st = useMemo(() => (lowPower ? { ...rawSettings, blur: 0, glow: false, wordAnim: "eco" as const } : rawSettings), [rawSettings, lowPower]);
+  const lines = track.lyrics;
+  const [hi, setHi] = useState(-1);
+  const [vocal, setVocal] = useState(false);
+  const [sel, setSel] = useState(-1);
+  const scroller = useRef<HTMLDivElement>(null);
+  const lineRefs = useRef<(HTMLElement | null)[]>([]);
+  const browsing = useRef(false);
+  const idleTimer = useRef(0);
+  const hiRef = useRef(-1);
+
+  // 几何：与 WatchLyricsView 一致
+  const H = sh;
+  const fs = shape === "round" ? 17 : 18;
+  const anchor = Math.min(H * Math.min(Math.max(st.focusPos, 0.12), 0.5) + Math.min(Math.max(fs * 1.8, 30), 36), H * 0.68);
+  const a = anchor / H;
+  const padTop = Math.max(anchor, 28);
+  const padBottom = Math.max(H - anchor, 44);
+  const stride = fs * 1.2 + 16 + (st.showRoma ? Math.max(fs * st.romaScale, 9) * 1.2 + 2 : 0) + (st.showTrans ? 13 : 0);
+
+  const targetTop = (i: number) => {
+    const el = lineRefs.current[i];
+    return el ? el.offsetTop + a * el.offsetHeight - anchor : 0;
+  };
+
+  const follow = (i: number, animated: boolean) => {
+    const sc = scroller.current;
+    if (!sc || !lines || browsing.current) return;
+    if (i < 0) {
+      if (!animated) sc.scrollTop = 0;
+      return;
+    }
+    const gap = lines[i + 1] ? lines[i + 1].start - lines[i].start : lines[i].end - lines[i].start;
+    smoothScroll(sc, targetTop(i), animated ? Math.min(Math.max(gap * 0.35, 0.05), 0.3) * 1000 : 0);
+  };
+  const followRef = useRef(follow);
+  followRef.current = follow;
+
+  // 浏览态：手动滚动后 2.6 秒恢复跟随
+  const scheduleIdle = () => {
+    window.clearTimeout(idleTimer.current);
+    idleTimer.current = window.setTimeout(() => {
+      browsing.current = false;
+      followRef.current(hiRef.current, true);
+    }, 2600);
+  };
+  const onUser = () => {
+    browsing.current = true;
+    scheduleIdle();
+  };
+  useEffect(() => {
+    const sc = scroller.current;
+    if (!sc) return;
+    const on = () => browsing.current && scheduleIdle();
+    sc.addEventListener("scroll", on, { passive: true });
+    return () => {
+      sc.removeEventListener("scroll", on);
+      window.clearTimeout(idleTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines]);
+
+  useEffect(() => {
+    if (!active || !lines) return;
+    const sc = scroller.current;
+    if (!sc) return;
+    browsing.current = false;
+    let raf = 0;
+    let last = 0;
+    let curHi = -2;
+    let curVocal = false;
+    let toks: TokGeo[] = [];
+    let romas: TokGeo[] = [];
+    let tokKey: string[] = [];
+    let romaKey: number[] = [];
+    const lineKey: string[] = [];
+    const minDt = st.wordAnim === "eco" ? 1000 / 30 - 2 : 0;
+    const geo = lines.map((_, i) => {
+      const el = lineRefs.current[i];
+      return el ? { top: el.offsetTop, h: el.offsetHeight } : { top: 0, h: 0 };
+    });
+    const rise = Math.min(Math.max(fs * 0.1, 1.5), 6);
+    const glowR = fs * 0.2 * st.glowIntensity;
+    const glowO = Math.min(Math.max(st.glowIntensity, 0), 1);
+
+    const clearToks = () => {
+      for (const g of [...toks, ...romas]) {
+        g.el.style.removeProperty("--a");
+        g.el.style.removeProperty("--f");
+        g.el.style.transform = "";
+        g.el.style.filter = "";
+      }
+      toks = [];
+      romas = [];
+      tokKey = [];
+      romaKey = [];
+    };
+    const collect = (i: number) => {
+      const el = lineRefs.current[i];
+      if (!el) return;
+      const grab = (sel: string) =>
+        Array.from(el.querySelectorAll<HTMLElement>(sel)).map((n) => ({ el: n, left: n.offsetLeft, top: n.offsetTop, w: n.offsetWidth }));
+      toks = grab(".mx-ly-main [data-tk]");
+      romas = grab(".mx-ly-roma [data-tk]");
+      const chars = lines[i].tokens.reduce((n, t) => n + Math.max(1, t.text.trim().length), 0);
+      const avg = toks.reduce((n, g) => n + g.w, 0) / Math.max(1, chars);
+      // highlightGradientWidth 0.7 × 平均字宽，最小 2
+      el.style.setProperty("--f", `${Math.max(avg * 0.7, 2).toFixed(1)}px`);
+    };
+
+    const loop = (now: number) => {
+      raf = requestAnimationFrame(loop);
+      if (now - last < minDt) return;
+      last = now;
+      const t = getPosition() + st.advance;
+      let i = -1;
+      for (let k = 0; k < lines.length; k++) {
+        if (lines[k].start <= t) i = k;
+        else break;
+      }
+      const ln = lines[i];
+      const isVocal = !!ln && t < ln.end + 0.35;
+      if (i !== curHi || isVocal !== curVocal) {
+        const changed = i !== curHi;
+        const firstRun = curHi === -2;
+        clearToks();
+        curHi = i;
+        curVocal = isVocal;
+        hiRef.current = i;
+        setHi(i);
+        setVocal(isVocal);
+        if (ln && isVocal && st.wordByWord) collect(i);
+        if (changed) followRef.current(i, !firstRun);
+      }
+
+      // 行级：距离透明度 / 模糊（WatchLyricsFocusEffects）
+      const sTop = sc.scrollTop;
+      const uniform = browsing.current && st.uniformBrowse;
+      for (let k = 0; k < lines.length; k++) {
+        const el = lineRefs.current[k];
+        if (!el) continue;
+        const y = geo[k].top - sTop;
+        if (y > H + 90 || y + geo[k].h < -90) continue;
+        const dist = Math.abs(y - anchor) / stride;
+        const primary = k === i && isVocal;
+        const emph = primary ? 1 : 1 - 0.48 * st.dim;
+        const base = dist <= 1 ? 1 - dist * 0.44 : dist <= 2 ? 0.56 - (dist - 1) * 0.22 : Math.max(0.12, 0.34 - (dist - 2) * 0.07);
+        const op = emph * (uniform ? 1 : 1 - (1 - base) * st.dim);
+        const rel = i >= 0 ? k - i : 0;
+        const blur = uniform
+          ? 0
+          : Math.min(Math.max(dist - 1.35, 0) * 3.1, 10) * st.blur * st.distBlur + (primary ? 0 : (rel === -1 ? 2.4 : rel === 1 ? 0.7 : 0) * st.blur);
+        const key = `${op.toFixed(2)}|${blur.toFixed(1)}`;
+        if (lineKey[k] !== key) {
+          lineKey[k] = key;
+          el.style.opacity = op.toFixed(2);
+          el.style.filter = blur > 0.05 ? `blur(${blur.toFixed(1)}px)` : "";
+        }
+      }
+
+      // 逐字：羽化前沿 + 上浮 + 长音膨胀与辉光
+      if (!ln || !isVocal || !toks.length) return;
+      let act = -1;
+      let done = -1;
+      for (let j = 0; j < ln.tokens.length; j++) {
+        const tk = ln.tokens[j];
+        if (t >= tk.s && t < tk.e) act = j;
+        if (t >= tk.e) done = j;
+      }
+      let frontX = 0;
+      let row = -1e5;
+      if (act >= 0 && toks[act]) {
+        const tk = ln.tokens[act];
+        const dur = tk.e - tk.s;
+        const raw = clamp01((t - tk.s) / Math.max(0.01, dur));
+        const reveal =
+          dur >= st.longTone && dur > 0.46
+            ? clamp01(0.82 * ss((t - tk.s) / 0.3) + 0.08 * raw + 0.1 * ss((t - (tk.e - 0.16)) / 0.16))
+            : ss(raw);
+        frontX = toks[act].left + toks[act].w * reveal;
+        row = toks[act].top;
+      } else if (done >= 0 && toks[done]) {
+        frontX = toks[done].left + toks[done].w;
+        row = toks[done].top;
+      }
+      for (let j = 0; j < toks.length; j++) {
+        const g = toks[j];
+        const tk = ln.tokens[j];
+        if (!tk) continue;
+        const av = g.top < row - 2 ? 9999 : g.top > row + 2 ? -9999 : Math.round((frontX - g.left) * 2) / 2;
+        const dur = tk.e - tk.s;
+        const lift = t > tk.s ? ss((t - tk.s) / (dur + 0.32)) : 0;
+        let ty = -rise * lift;
+        let scale = 1;
+        let filter = "";
+        if (dur >= st.longTone) {
+          const prog = (t - tk.s) / Math.max(dur, 1);
+          const env = prog <= 0 || prog >= 1 ? 0 : prog <= 0.5 ? ss(prog / 0.5) : 1 - ss((prog - 0.5) / 0.5);
+          const amt = ss((dur - st.longTone) / Math.max(0.001, 2.8 - st.longTone));
+          const exp = env * (0.7 + 0.3 * amt);
+          scale = 1 + st.longExpand * exp;
+          ty -= exp * 0.025 * fs * (st.longExpand > 0 ? 1 : 0);
+          const gs = st.glow ? env * (0.32 + 0.38 * amt) * glowO : 0;
+          if (gs > 0.02)
+            filter = `drop-shadow(0 0 ${glowR.toFixed(1)}px rgba(255,255,255,${(gs * 0.55).toFixed(2)})) drop-shadow(0 0 ${(glowR * 0.35).toFixed(1)}px rgba(255,255,255,${gs.toFixed(2)}))`;
+        }
+        if (!filter && t < tk.s) {
+          const r = st.blur * 0.55 * (0.12 + 0.88 * ss((tk.s - t) / 2.4));
+          if (r > 0.1) filter = `blur(${r.toFixed(1)}px)`;
+        }
+        const key = `${av}|${ty.toFixed(2)}|${scale.toFixed(3)}|${filter}`;
+        if (tokKey[j] !== key) {
+          tokKey[j] = key;
+          g.el.style.setProperty("--a", `${av}px`);
+          g.el.style.transform = ty || scale !== 1 ? `translateY(${ty.toFixed(2)}px) scale(${scale.toFixed(3)})` : "";
+          g.el.style.filter = filter;
+        }
+      }
+      for (let j = 0; j < romas.length; j++) {
+        const g = romas[j];
+        const tk = ln.tokens[Number(g.el.dataset.tk)];
+        if (!tk) continue;
+        const p = Math.round(clamp01((t - tk.s) / Math.max(0.01, tk.e - tk.s)) * 50) / 50;
+        if (romaKey[j] === p) continue;
+        romaKey[j] = p;
+        g.el.style.setProperty("--f", `${Math.max(g.w * 0.7, 2).toFixed(1)}px`);
+        g.el.style.setProperty("--a", p <= 0 ? "-9999px" : p >= 1 ? "9999px" : `${(g.w * p).toFixed(1)}px`);
+      }
+    };
+    raf = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearToks();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, lines, shape, st, sh, sw]);
+
+  if (!lines) {
+    return (
+      <div className="mx-ly-none">
+        <Icon name="lyrics" size={30} />
+        <b>暂无歌词</b>
+        {track.localKey ? "这首本地曲目还没有关联歌词。" : "当前歌曲暂无滚动歌词。"}
+        {track.localKey && (
+          <button type="button" className="mx-glass mx-cap" style={{ marginTop: 10 }} onClick={() => nav.push({ name: "localLyric", trackKey: track.localKey! })}>
+            关联歌词
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <>
+    <ScrollView
+      scrollRef={scroller}
+      edge={false}
+      className="mx-ly"
+      onUser={onUser}
+      style={
+        {
+          paddingTop: padTop,
+          paddingBottom: padBottom,
+          "--ly-fs": `${fs}px`,
+          "--ly-scale": Math.max(st.lineScale, 1),
+          "--roma-scale": st.romaScale,
+          "--roma-op": st.romaOpacity,
+        } as CSSProperties
+      }
+    >
+      {lines.map((ln, i) => {
+        const hasRoma = st.showRoma && ln.tokens.some((t) => t.roma);
+        return (
+          <button
+            type="button"
+            key={i}
+            ref={(el) => {
+              lineRefs.current[i] = el;
+            }}
+            className="mx-ly-line"
+            data-on={i === hi && vocal}
+            data-sel={sel === i || undefined}
+            aria-label={`${ln.tokens.map((t) => t.text).join("")}，轻点跳转到这句歌词`}
+            onClick={() => {
+              browsing.current = false;
+              window.clearTimeout(idleTimer.current);
+              setSel(i);
+              window.setTimeout(() => setSel((s) => (s === i ? -1 : s)), 520);
+              haptic("click");
+              // 本地歌词已按 offset 修正过时间轴，这里直接跳到修正后的行首
+              player.seek(ln.start);
+            }}
+          >
+            <span className="mx-ly-in">
+              <span className="mx-ly-main">
+                {ln.tokens.map((t, j) => (
+                  <span key={j} className="mx-tk" data-tk={j}>
+                    {t.text}
+                  </span>
+                ))}
+              </span>
+              {hasRoma && (
+                <span className="mx-ly-roma">
+                  {ln.tokens.map((t, j) => (
+                    <span key={j} className="mx-tk" data-tk={j}>
+                      {t.roma}
+                    </span>
+                  ))}
+                </span>
+              )}
+              {st.showTrans && ln.trans && <span className="mx-ly-trans">/ {ln.trans}</span>}
+            </span>
+          </button>
+        );
+      })}
+    </ScrollView>
+    {track.localKey && offsetInfo && (
+        <div data-es className="lz-lyfoot">
+          <span>
+            {offsetInfo.kind === "lrc" ? "LRC" : offsetInfo.kind === "manual" ? "手选" : offsetInfo.kind === "embedded" ? "内嵌" : "在线"}
+            {offsetInfo.lineOnly ? "·行" : "·字"}
+            {offsetInfo.offset ? ` ${offsetInfo.offset > 0 ? "+" : ""}${offsetInfo.offset.toFixed(1)}s` : ""}
+          </span>
+          <div className="btns">
+            <button type="button" aria-label="歌词提前 0.1 秒" onClick={() => {
+              haptic("tick");
+              const v = Math.round((offsetInfo.offset - 0.1) * 10) / 10;
+              local.setLyricOffset(track.localKey!, v);
+            }}>−0.1s</button>
+            <button type="button" aria-label="歌词延后 0.1 秒" onClick={() => {
+              haptic("tick");
+              const v = Math.round((offsetInfo.offset + 0.1) * 10) / 10;
+              local.setLyricOffset(track.localKey!, v);
+            }}>+0.1s</button>
+            <button type="button" aria-label="编辑歌词" onClick={() => nav.push({ name: "localLyric", trackKey: track.localKey! })}>来源</button>
+          </div>
+        </div>
+    )}
+    </>
+  );
+}
+
+// ───────────────────────── 根视图（WatchRootView） ─────────────────────────
+
+export function Player({ page, setPage, active }: { page: number; setPage: (p: number) => void; active: boolean }) {
+  const { nav, volMode } = useWatch();
+  const track = useCurrentTrack();
+  const volBtn = useStore((s) => s.settings.volButton);
+  const cover = coverFor(track);
+  return (
+    <>
+      {/* 三页共用一层固定背景：翻页时只有内容移动，页面之间不再有接缝；歌词页仅略微压暗 */}
+      <Background cover={cover} seed={track?.title ?? "melox"} />
+      <div className="mx-lydim" data-on={page === 2} />
+      <Pager page={page} count={3} onPage={setPage}>
+        <section data-np-page="0" aria-label="播放队列">
+          <QueuePage active={active && page === 0} />
+        </section>
+        <section data-np-page="1" aria-label="正在播放">
+          <NowPlayingPage active={active && page === 1} />
+        </section>
+        <section data-np-page="2" aria-label="歌词">
+          <LyricsPage active={active && page === 2} />
+        </section>
+      </Pager>
+      <Header
+        center={page === 0 || (page === 1 && (volBtn || volMode))}
+        left={<Glass icon="list" size={15.6} label="打开菜单" onClick={() => nav.push({ name: "menu" })} />}
+        onTime={page === 0 ? undefined : () => {}}
+      />
+    </>
+  );
+}
