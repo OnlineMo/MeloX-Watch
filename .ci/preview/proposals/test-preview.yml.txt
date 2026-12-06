@@ -1,0 +1,118 @@
+name: Owner test preview
+'on':
+  workflow_dispatch:
+    inputs:
+      preview_version:
+        description: Test-preview version; only 0.0.1 permits later source updates in the same Release
+        type: string
+        required: true
+        default: 0.0.1
+      producing_run:
+        description: Exact successful stable Cloud build run ID
+        type: string
+        required: true
+        default: '47643885658'
+      producing_attempt:
+        description: Exact accepted stable run attempt
+        type: string
+        required: true
+        default: '1'
+      producing_artifact:
+        description: Exact signed stable Debug artifact ID; only Watch will be published
+        type: string
+        required: true
+        default: '15985832764'
+      confirmation:
+        description: Explicit Watch selection run/attempt/artifact:WATCH_APK_SHA256
+        type: string
+        required: true
+      web_url:
+        description: Optional verified Pages URL; leave empty until the site is deployed and checked
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: owner-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    name: verify-preview-input
+    if: github.repository == 'OnlineMo/MeloX-Watch' && github.repository_owner == 'OnlineMo' && github.repository_owner_id == '143324986' && github.actor == 'OnlineMo' && github.actor_id == '143324986' && github.triggering_actor == 'OnlineMo' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact-id: ${{ steps.archive.outputs.artifact-id }}
+      manifest: ${{ steps.verify.outputs.manifest }}
+      apk: ${{ steps.verify.outputs.apk }}
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+        sparse-checkout-cone-mode: false
+        sparse-checkout: |
+          /.ci/
+          /scripts/ci/
+          /.github/workflows/test-preview.yml
+          /.github/actions/setup-verify/
+          /version.properties
+          /docs/
+    - name: Install only the pinned workflow parser
+      run: >-
+        python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --target "$RUNNER_TEMP/ci-python" -r .ci/policy-requirements.txt
+    - name: Require the separately reviewed preview boundaries
+      run: python3 .ci/preview/guards.py preview .github/workflows/test-preview.yml
+      env:
+        PYTHONPATH: ${{ runner.temp }}/ci-python
+    - uses: ./.github/actions/setup-verify
+    - name: Verify exact original stable Watch Debug data
+      id: verify
+      run: python3 .ci/preview/publish.py verify --preview-version "$PREVIEW_VERSION" --run-id "$PRODUCING_RUN" --attempt "$PRODUCING_ATTEMPT" --artifact-id "$PRODUCING_ARTIFACT" --confirmation "$CONFIRMATION"
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PREVIEW_VERSION: ${{ inputs.preview_version }}
+        PRODUCING_RUN: ${{ inputs.producing_run }}
+        PRODUCING_ATTEMPT: ${{ inputs.producing_attempt }}
+        PRODUCING_ARTIFACT: ${{ inputs.producing_artifact }}
+        CONFIRMATION: ${{ inputs.confirmation }}
+    - id: archive
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: preview-verified-${{ github.run_id }}-${{ github.run_attempt }}
+        path: preview-verified/
+        if-no-files-found: error
+        retention-days: 14
+  publish:
+    name: publish-watch-preview
+    needs: verify
+    if: github.repository == 'OnlineMo/MeloX-Watch' && github.repository_owner == 'OnlineMo' && github.repository_owner_id == '143324986' && github.actor == 'OnlineMo' && github.actor_id == '143324986' && github.triggering_actor == 'OnlineMo' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+        sparse-checkout-cone-mode: false
+        sparse-checkout: |
+          /.ci/
+          /scripts/ci/
+          /.github/actions/setup-verify/
+          /version.properties
+          /docs/
+    - uses: ./.github/actions/setup-verify
+    - name: Append verified Watch assets and update only this preview body
+      run: python3 .ci/preview/publish.py publish --artifact-id "$VERIFIED_ARTIFACT" --manifest "$VERIFIED_MANIFEST" --apk "$VERIFIED_APK" --web-url "$WEB_URL"
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERIFIED_ARTIFACT: ${{ needs.verify.outputs.artifact-id }}
+        VERIFIED_MANIFEST: ${{ needs.verify.outputs.manifest }}
+        VERIFIED_APK: ${{ needs.verify.outputs.apk }}
+        WEB_URL: ${{ inputs.web_url }}

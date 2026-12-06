@@ -1,0 +1,309 @@
+"""Synthetic preview write-boundary checks; no network, Android tools or publication."""
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from build_applicability import application_changed, policy_changed
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name):
+    specification = importlib.util.spec_from_file_location('preview_' + name, ROOT / '.ci/preview' / (name + '.py'))
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+    return module
+
+
+publisher, guards, site = load('publish'), load('guards'), load('site')
+OLD, NEW, DIGEST = 'a' * 40, 'b' * 40, 'c' * 64
+
+
+class PreviewPublicationTests(unittest.TestCase):
+    def owner(self):
+        return {'GITHUB_ACTIONS': 'true', 'CI': 'true', 'GITHUB_REPOSITORY': 'OnlineMo/MeloX-Watch',
+                'GITHUB_REPOSITORY_OWNER': 'OnlineMo', 'GITHUB_REPOSITORY_OWNER_ID': '143324986',
+                'GITHUB_ACTOR': 'OnlineMo', 'GITHUB_ACTOR_ID': '143324986', 'GITHUB_TRIGGERING_ACTOR': 'OnlineMo',
+                'GITHUB_WORKFLOW': 'Owner test preview', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
+                'GITHUB_REF': 'refs/heads/main', 'GITHUB_SHA': OLD}
+
+    def release(self, source=OLD):
+        return {'immutable': False, 'draft': False, 'body':
+            f'<!-- TEST-PREVIEW-01-LATEST source={source} run=11 attempt=1 sha256={DIGEST} -->'}
+
+    def test_owner_only_manual_main_without_signing_secrets(self):
+        publisher.owner_context(self.owner())
+        for key, value in [('GITHUB_ACTOR_ID', '1'), ('GITHUB_TRIGGERING_ACTOR', 'other'),
+                           ('GITHUB_REF', 'refs/heads/contribution'), ('GITHUB_EVENT_NAME', 'pull_request'),
+                           ('SIGNING_KEY_B64', 'synthetic')]:
+            environment = self.owner() | {key: value}
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                publisher.owner_context(environment)
+
+    def test_preview_tag_does_not_enter_formal_v_history(self):
+        self.assertEqual(publisher.preview_tag('0.0.1'), 'preview-0.0.1')
+        for version in ('0.0.0', 'v0.0.1', '0.0.1-preview.1', '00.0.1', '../0.0.1'):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                publisher.preview_tag(version)
+
+    def test_asset_names_bind_full_source_run_attempt_and_hash(self):
+        name = publisher.asset_name(OLD, 11, 1, DIGEST, 'apk')
+        self.assertIn(OLD, name)
+        self.assertIn(DIGEST, name)
+        self.assertNotEqual(name, publisher.asset_name(NEW, 11, 1, DIGEST, 'apk'))
+        self.assertNotEqual(name, publisher.asset_name(OLD, 11, 2, DIGEST, 'apk'))
+
+    def test_existing_asset_must_match_its_hash_without_replacement(self):
+        asset = {'name': publisher.asset_name(OLD, 11, 1, DIGEST, 'apk'), 'state': 'uploaded', 'digest': 'sha256:' + DIGEST}
+        self.assertEqual(set(publisher.immutable_asset_inventory([asset])), {asset['name']})
+        for change in ({'digest': 'sha256:' + 'd' * 64}, {'state': 'starter'}, {'name': 'phone-debug.apk'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                publisher.immutable_asset_inventory([asset | change])
+        with self.assertRaises(ValueError):
+            publisher.immutable_asset_inventory([asset, asset])
+
+    def test_first_release_updates_to_descendant_source_only(self):
+        with patch.object(publisher, 'git', return_value=OLD):
+            publisher.validate_update('preview-0.0.1', 'preview-0.0.1', self.release(), NEW)
+        with patch.object(publisher, 'git', return_value=NEW), self.assertRaises(ValueError):
+            publisher.validate_update('preview-0.0.1', 'preview-0.0.1', self.release(), NEW)
+
+    def test_later_release_requires_new_version_instead_of_rolling(self):
+        publisher.validate_update('preview-0.0.1', 'preview-0.0.2', self.release(), OLD)
+        with self.assertRaises(ValueError):
+            publisher.validate_update('preview-0.0.1', 'preview-0.0.2', self.release(), NEW)
+
+    def test_immutable_setting_or_missing_pointer_cannot_be_assumed_safe(self):
+        with self.assertRaises(ValueError):
+            publisher.validate_update('preview-0.0.1', 'preview-0.0.1', self.release() | {'immutable': True}, NEW)
+        with self.assertRaises(ValueError):
+            publisher.validate_update('preview-0.0.1', 'preview-0.0.1', {'immutable': False, 'draft': False, 'body': ''}, NEW)
+        publisher.validate_update('preview-0.0.1', 'preview-0.0.1', {'immutable': False, 'draft': True, 'body': ''}, NEW)
+
+    def test_release_body_links_watch_only_and_discloses_pending_gates(self):
+        manifest = {'tag': 'preview-0.0.1', 'source_sha': NEW, 'tag_source_sha': OLD, 'run_id': 11, 'run_attempt': 1,
+                    'watch': {'asset': publisher.asset_name(NEW, 11, 1, DIGEST, 'apk'), 'sha256': DIGEST,
+                              'identity': {'version_name': '0.0.1', 'version_code': '1'}}}
+        text = publisher.release_body(manifest, 'provenance.json', '')
+        self.assertIn('下载最新手表APK', text)
+        self.assertNotIn('phone-debug.apk', text)
+        self.assertIn('256个原AC继续待验', text)
+        self.assertEqual(len(publisher.LATEST.findall(text)), 1)
+        with self.assertRaises(ValueError):
+            publisher.release_body(manifest, 'provenance.json', 'http://private.invalid/')
+
+    def test_pure_preview_paths_preserve_policy_checks_without_android_build(self):
+        changes = {'.ci/preview/publish.py', '.ci/preview/policy.json', '.ci/preview/site.py',
+                   'scripts/ci/test_preview_publication.py', 'web/index.html', 'web/watch/index.html'}
+        self.assertFalse(application_changed(changes))
+        self.assertTrue(policy_changed(changes))
+        self.assertTrue(application_changed(changes | {'android/app/src/main/Code.kt'}))
+
+    def test_site_copies_only_committed_regular_web_files(self):
+        self.assertEqual(site.regular_web_entry('100644', 'web/companion/index.html'), 'companion/index.html')
+        self.assertEqual(site.regular_web_entry('100644', 'web/watch/.gitignore'), 'watch/.gitignore')
+        for mode, path in [('120000', 'web/local.html'), ('160000', 'web/module'), ('100644', 'web/.local/secret.json'),
+                           ('100644', 'web/CNAME'), ('100644', 'docs/private.json'), ('100644', 'web/package.exe')]:
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                site.regular_web_entry(mode, path)
+
+    def test_site_assembles_generated_watch_and_static_companion_without_sources(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            static, dist, output = root / 'static', root / 'dist', root / 'output'
+            (static / 'companion').mkdir(parents=True)
+            dist.mkdir()
+            (static / 'index.html').write_text('static root', encoding='utf-8')
+            (static / 'companion/index.html').write_text('static companion', encoding='utf-8')
+            (dist / 'index.html').write_text('generated inline Watch', encoding='utf-8')
+            (dist / 'LICENSE').write_text('public license fixture', encoding='utf-8')
+            static_hashes, _ = site.copy_static(static, output)
+            watch_hashes, _ = site.copy_static(dist, output, 'watch')
+            self.assertEqual(set(static_hashes) | set(watch_hashes), {'index.html', 'companion/index.html', 'watch/index.html', 'watch/LICENSE'})
+            self.assertEqual((output / 'watch/index.html').read_text(encoding='utf-8'), 'generated inline Watch')
+
+    def test_site_rejects_npm_source_and_private_output_types(self):
+        for relative in ('src/view.tsx', 'node_modules/library.js', 'package-lock.json', 'credentials.p12'):
+            with self.subTest(relative=relative), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / 'source'
+                path = source / relative
+                path.parent.mkdir(parents=True)
+                path.write_text('synthetic fixture', encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    site.copy_static(source, root / 'output', 'watch')
+
+    def test_site_bounds_combined_static_watch_and_provenance_file_count(self):
+        static = {f'companion/{index}.js': DIGEST for index in range(1024)}
+        watch = {f'watch/{index}.js': DIGEST for index in range(1023)}
+        self.assertEqual(len(site.combined_outputs(static, watch, 1024, 1023)), 2047)
+        with self.assertRaises(ValueError):
+            site.combined_outputs(static, watch | {'watch/extra.js': DIGEST}, 1024, 1024)
+        with self.assertRaises(ValueError):
+            site.combined_outputs(static, watch, 50 * 1024 * 1024, 1)
+
+    def exercise_publish(self, *, immutable=False, collision=False):
+        """Exercise HTTP writes with synthetic bytes and every Android/API dependency replaced."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / '.ci').mkdir()
+            pin = 'e' * 64
+            (root / '.ci/signing-certificates.json').write_text(json.dumps({'debug': pin}), encoding='utf-8')
+            (root / '.ci/toolchain.properties').write_text('android.buildTools=synthetic\n', encoding='utf-8')
+            prepared = root / 'prepared'
+            prepared.mkdir()
+            apk_bytes = b'synthetic policy fixture, not an Android package'
+            digest = hashlib.sha256(apk_bytes).hexdigest()
+            apk_name = publisher.asset_name(NEW, 11, 1, digest, 'apk')
+            identity = {'package': 'io.github.onlinemo.meloxwatch.dev', 'version_name': '0.0.1',
+                        'version_code': '1', 'debuggable': True, 'profileable': False}
+            manifest = {'schema_version': 1, 'kind': 'watch-test-preview', 'preview_version': '0.0.1',
+                'tag': 'preview-0.0.1', 'tag_source_sha': OLD, 'source_sha': NEW, 'run_id': 11, 'run_attempt': 1,
+                'publication_scope': ['watch'], 'signing_kind': 'stable-debug',
+                'watch': {'asset': apk_name, 'sha256': digest, 'identity': identity,
+                          'certificate_sha256': pin, 'abis': ['x86_64']}}
+            manifest_bytes = publisher.json_bytes(manifest)
+            manifest_name = publisher.asset_name(NEW, 11, 1, hashlib.sha256(manifest_bytes).hexdigest(), 'json')
+            (prepared / apk_name).write_bytes(apk_bytes)
+            (prepared / manifest_name).write_bytes(manifest_bytes)
+            receipt = {'schema_version': 1, 'publication_source_sha': OLD, 'publication_run_id': 900,
+                'publication_run_attempt': 1, 'manifest': manifest_name,
+                'files': {apk_name: digest, manifest_name: hashlib.sha256(manifest_bytes).hexdigest()}}
+            (prepared / 'verification.json').write_text(json.dumps(receipt), encoding='utf-8')
+            writes, original = [], b'previous synthetic bytes'
+            old_digest = hashlib.sha256(original).hexdigest()
+            previous_name = publisher.asset_name(OLD, 10, 1, old_digest, 'apk')
+            assets = [{'name': previous_name, 'state': 'uploaded', 'digest': 'sha256:' + old_digest, 'id': 1}]
+            contents = {1: original}
+            if collision:
+                assets.append({'name': apk_name, 'state': 'uploaded', 'digest': 'sha256:' + 'f' * 64, 'id': 2})
+            release = self.release() | {'tag_name': 'preview-0.0.1', 'prerelease': True, 'id': 1, 'immutable': immutable}
+
+            class Client:
+                def get(self, route):
+                    if route == '/git/ref/heads/main':
+                        return {'object': {'sha': OLD}}
+                    if route == '/immutable-releases':
+                        return {'enabled': False}
+                    raise AssertionError(route)
+
+                def pages(self, route):
+                    if route == '/releases':
+                        return [release]
+                    if route == '/tags':
+                        return [{'name': 'preview-0.0.1', 'commit': {'sha': OLD}}]
+                    if route == '/releases/1/assets':
+                        return list(assets)
+                    raise AssertionError(route)
+
+                def request(self, method, route, data, **kwargs):
+                    writes.append((method, route))
+                    if method == 'POST' and '/assets?name=' in route:
+                        name = route.split('?name=', 1)[1]
+                        asset_id = len(contents) + 1
+                        contents[asset_id] = data
+                        assets.append({'name': name, 'state': 'uploaded',
+                                       'digest': 'sha256:' + hashlib.sha256(data).hexdigest(), 'id': asset_id})
+                        return assets[-1]
+                    if method == 'PATCH' and route.endswith('/releases/1'):
+                        release.update(data)
+                        return release
+                    raise AssertionError((method, route))
+
+                def download_release_asset(self, asset_id):
+                    return contents[asset_id]
+
+            def fetch(client, artifact_id, **values):
+                shutil.copytree(prepared, values['destination'])
+
+            environment = {'GITHUB_SHA': OLD, 'GITHUB_RUN_ID': '900', 'GITHUB_RUN_ATTEMPT': '1',
+                           'GITHUB_STEP_SUMMARY': str(root / 'summary.md')}
+            with patch.object(publisher, 'ROOT', root), patch.object(publisher, 'owner_context'), \
+                 patch.object(publisher, 'policy', return_value={'first_preview_version': '0.0.1', 'first_source_sha': OLD}), \
+                 patch.object(publisher, 'GitHub', return_value=Client()), patch.object(publisher, 'fetch_artifact', side_effect=fetch), \
+                 patch.object(publisher, 'git', return_value=OLD), patch.object(publisher, 'verify_protections'), \
+                 patch.object(publisher, 'build_tools'), patch.object(publisher, 'inspect_apk', return_value=identity), \
+                 patch.object(publisher, 'certificate', return_value=pin), patch.object(publisher, 'native_abis', return_value=['x86_64']), \
+                 patch.dict(publisher.os.environ, environment, clear=True):
+                if immutable or collision:
+                    with self.assertRaises(ValueError):
+                        publisher.publish(55, manifest_name, apk_name, '')
+                else:
+                    publisher.publish(55, manifest_name, apk_name, '')
+            self.assertEqual(contents[1], original)
+            return writes, release
+
+    def test_rolling_publish_adds_assets_updates_body_and_never_mutates_tag(self):
+        writes, release = self.exercise_publish()
+        self.assertEqual([method for method, _ in writes], ['POST', 'POST', 'PATCH'])
+        self.assertTrue(all('/assets?name=' in route for _, route in writes[:2]))
+        self.assertFalse(any('/git/' in route or method in ('DELETE', 'PUT') for method, route in writes))
+        self.assertIn('source=' + NEW, release['body'])
+        self.assertEqual(release['make_latest'], 'false')
+
+    def test_immutable_or_conflicting_existing_assets_stop_before_any_write(self):
+        for values in ({'immutable': True}, {'collision': True}):
+            with self.subTest(values=values):
+                writes, _ = self.exercise_publish(**values)
+                self.assertEqual(writes, [])
+
+
+class PreviewWorkflowTests(unittest.TestCase):
+    def job(self, permissions, steps, **values):
+        return {'runs-on': 'ubuntu-24.04', 'if': guards.OWNER_CONDITION, 'permissions': permissions, 'steps': steps, **values}
+
+    def preview(self):
+        return {'name': 'Owner test preview', 'on': {'workflow_dispatch': {}}, 'permissions': {'contents': 'read'},
+            'concurrency': {'group': 'owner-release', 'cancel-in-progress': False}, 'jobs': {
+                'verify': self.job({'contents': 'read', 'actions': 'read'}, [{'run': 'python3 .ci/preview/publish.py verify --artifact-id "$ID"'}], name='verify-preview-input'),
+                'publish': self.job({'contents': 'write', 'actions': 'read'}, [{'run': 'python3 .ci/preview/publish.py publish --artifact-id "$ID"'}], name='publish-watch-preview', needs='verify')}}
+
+    def pages(self):
+        return {'name': 'Owner Web preview', 'on': {'workflow_dispatch': {}}, 'permissions': {'contents': 'read'},
+            'concurrency': {'group': 'owner-pages', 'cancel-in-progress': False}, 'jobs': {
+                'prepare': self.job({'contents': 'read', 'pages': 'read'}, [
+                    {'uses': 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38',
+                     'with': {'node-version': '24.11.0', 'check-latest': False, 'package-manager-cache': False}},
+                    {'run': 'python3 .ci/preview/site.py --source-sha "$SHA" --output _site'}]),
+                'deploy': self.job({'pages': 'write', 'id-token': 'write'}, [{'uses': 'actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e'}],
+                    needs='prepare', environment={'name': 'github-pages'})}}
+
+    def test_preview_write_token_is_only_in_verified_publication(self):
+        guards.validate_preview(self.preview())
+        for job, scope in [('verify', 'contents'), ('verify', 'actions'), ('publish', 'actions')]:
+            changed = copy.deepcopy(self.preview())
+            changed['jobs'][job]['permissions'][scope] = 'write'
+            with self.subTest(job=job, scope=scope), self.assertRaises(ValueError):
+                guards.validate_preview(changed)
+
+    def test_preview_cannot_receive_secrets_run_build_scripts_or_cancel(self):
+        for command in ('python3 scripts/ci/sign.py sign debug', 'python3 scripts/ci/package_build.py debug', 'gradle assemble'):
+            changed = self.preview()
+            changed['jobs']['publish']['steps'][0]['run'] = command
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                guards.validate_preview(changed)
+        changed = self.preview()
+        changed['concurrency']['cancel-in-progress'] = True
+        with self.assertRaises(ValueError):
+            guards.validate_preview(changed)
+
+    def test_pages_oidc_and_pages_write_are_deployment_only(self):
+        guards.validate_pages(self.pages())
+        changed = self.pages()
+        changed['jobs']['prepare']['permissions']['pages'] = 'write'
+        with self.assertRaises(ValueError):
+            guards.validate_pages(changed)
+        changed = self.pages()
+        changed['jobs']['deploy']['steps'].append({'run': 'python3 unreviewed.py'})
+        with self.assertRaises(ValueError):
+            guards.validate_pages(changed)
+
+
+if __name__ == '__main__':
+    unittest.main()

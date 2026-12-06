@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "node": "24.11.0",
+  "npm": "11.6.1",
+  "watch_project": "watch",
+  "watch_output": "watch/dist",
+  "watch_base": "/MeloX-Watch/watch/"
+}

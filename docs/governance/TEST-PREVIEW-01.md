@@ -1,0 +1,59 @@
+# TEST-PREVIEW-01：首个公开测试预览
+
+2026-12-06 已确认首个公开手表测试预览和浏览器界面预览的独立范围。可直接选用已经核验的稳定 Debug Watch APK，不等待完整首版、正式候选或手机 APK。128项需求、256个原AC、真实设备、完整首版的手表＋手机正式候选及独立批准继续按10/12/21验收，readiness不因测试预览改变。
+
+本记录是实现提案。未创建tag、GitHub Release或Pages部署，工作流文件没有通过本主题PR修改。实际维护、云端执行、公开下载和浏览器/设备观察分别补证。
+
+## 已核验输入与当前设置
+
+首个预览固定初始来源 `6d82c51e3e537e4d5626104bc0bf8c68c1b2d271`，Cloud build `47643885658/1`，signed artifact `15985832764`。Watch SHA256为 `e546f8291e3b51b13a02bd70239ecb7c5764987f4615c3c67c762c42eb4193c3`，31002837 B，包名 `io.github.onlinemo.meloxwatch.dev`，APK版本 `0.0.1 / 1`，固定Debug证书 `ebc8227eb1ed5f7a1cda29d28bbd44a6b03d11aa46b9af9e607ef200166597ef`。独立核验摘要SHA256为 `16b2888352a5a755ebaa7dd16e087437ad1b2ff1dec10df1b08b163f15d1977d`；原始材料保持ignored本地。
+
+2026-12-06经现有认证只读客户端核对，repository immutable-releases `enabled=false`、`enforced_by=null`，Release清单为空。该读回只证明当时设置；发布前重读，不能将失败或缺失字段当false。没有更改仓库设置。
+
+源构建已经含两端APK，用它核对云端隔离不表示手机端完成；本测试预览只选择Watch角色，Release和latest链接都不发布手机APK。Debug签名不是正式Release证书，API/ABI打包信息不是实测兼容声明。
+
+## 唯一一次滚动首预览
+
+- 首个tag为 `preview-0.0.1`，第一次创建时指向上述初始source，后续永不移动或删除。版本文件和开发分支不因预览改写。
+- 初次公开只上传精确Watch APK和脱敏manifest。每个文件名含完整source、run、attempt和该文件SHA256。再次选择完全相同字节则核对已有资产并跳过，禁止覆盖或删除。
+- 该首个GitHub prerelease可以追加更新来源的Watch APK＋manifest。最新来源必须沿既有来源向前；旧资产与tag继续保持。Release body的latest链接指向新资产，并同时披露最新source、原tag source和实际APK版本。
+- 只有 `preview-0.0.1`获得这一滚动权限。其后预览使用严格递增的 `preview-x.y.z`，各自新建Release；已有后续预览不得用另一source继续滚动。
+- 预览版本与APK内开发版本分别记录。首预览中的新source不借重新签名或修改APK版本制造更新；需要新的开发版本时仍走所有者版本提案与云端构建。
+- 每次均为 `prerelease=true`、`make_latest=false`；项目稳定版本入口和正式 `vX.Y.Z`历史不被测试预览替代。现有政策拒绝非规范 `v*` tag，因此另用 `preview-*`，并为该范围新增禁更新/删除且无永久bypass的tag保护。
+
+仓库Release immutability与tag保护不同。启用前者后会限制已公开Release的资产变更，与首个滚动预览的追加要求冲突。若发布前读回已启用或目标Release为immutable，脚本停止并记录实际阻断，不自动关闭设置。保持不可变Release的替代只能另行明确决定资产托管/新版本策略；不能宣称已满足“同一Release追加资产”。
+
+## 云端分工
+
+[策略和发布脚本](../../.ci/preview/publish.py)置于已经要求所有者PR的`.ci/`路径。现有适用性分类对这类预览/静态Web变更执行政策检查并跳过Android；它不会放宽任何Android输入检查。正式candidate/release脚本、版本文件、证书pin和readiness保持原契约。
+
+`Owner test preview`仅OnlineMo/id143324986在main手动触发。只读verify job从成功的同仓库main/contribution Cloud build取原稳定Debug归档，复核run/attempt/actor数字ID、编译/签名/gate、GitHub归档摘要、签名前来源、完整测试归档、Watch包名/版本/证书/ABI/许可及选定hash。它只封存Watch APK和公开manifest，手机包不进入待发布集合。
+
+全新publish runner只checkout受控CI工具/配置/报告，不checkout应用或Web目录，不运行构建或签名脚本。只有这个job获得短期`GITHUB_TOKEN contents:write`；没有PAT、签名秘密或长期写凭据。它重新核验只读job的精确产物和当前main治理、实际保护、初始tag、已有资产摘要，上传新文件后下载复核本次原字节，再更新同一Release body。写请求不自动重试；失败由下一次精确来源恢复处理。
+
+正式发布和测试预览共用`owner-release`并发锁，`cancel-in-progress=false`，不取消现有运行。发布脚本不会将测试预览转成正式candidate或补填完整产品验收。
+
+## 浏览器预览
+
+公开入口为 `web/index.html`、`web/watch/`、`web/companion/`。Web伴侣优先提供，本地HTML作为过渡预览；Apple界面方向、WristTune实现参考与Watch设计目标由对应界面任务保存明确来源。页面效果、浏览器实际功能与原生手机/手表互操作分别记录，手机APK发布不替代Web交付。
+
+`Owner Web preview`是另一个main手动入口。prepare job仅contents/pages只读，复制该source的已提交普通Git blob，不收集ignored材料；拒绝符号链接、submodule、隐藏文件、已生成dist/node_modules输入、额外顶级目录和超预算内容。唯一普通源码例外为已审`web/watch/.gitignore`，仅暂存构建排除规则，不进入托管dist。在独立暂存目录使用固定Node24.11.0/npm11.6.1和原lock执行`npm ci --ignore-scripts --no-audit --no-fund --include=dev`与`npm --ignore-scripts run build`，不运行Android构建/签名。包管理器pre/post生命周期关闭，explicit build仍按已审代码执行；子进程不接收GitHub/npm秘密令牌，期限/日志预算或取消发生时回收进程组。
+
+已核验的Watch前端合同为`web/watch/package.json`与`package-lock.json`，原lock SHA256 `f2b1a61a23c185c3e949a550976c00032e8abd9402d8cb9f47ecf9ec3384038c`、165条记录，base为`/MeloX-Watch/watch/`。实际对应构建产出12份static文件，inline index.html为2971506 B；该界面任务的本地构建/浏览器证据不冒称新Pages云端部署。CI仅将该source的`watch/dist`输出拷到站点`watch/`，另组装普通顶层入口和静态companion；watch src、npm输入、node_modules和输入dist不进入托管产物。来源/Node/npm及最终文件hash另留manifest，构建不得修改冻结源码。
+
+Pages upload action会解引用链接，因此上传前再次拒绝输出links/hardlinks/隐藏及超预算文件。当前Vite singlefile内联script/style/font/image按原界面构建保持，不额外施加会阻断bundle的self-only CSP；原生真实浏览器连接与其CSP在相应功能合同另验。
+
+前端安装预算300秒、显式build预算120秒，分别保留进程组清理；完整prepare job上限10分钟还覆盖checkout/固定Node和解析器准备。静态入口/companion与Watch输出合并后连同provenance总文件数不超过2048、总内容不超过50 MiB。
+
+deploy job只运行固定SHA的GitHub Pages action，只有`pages:write`与`id-token:write`，没有contents写权限、checkout、npm或仓库程序。Pages Settings的GitHub Actions来源及`github-pages`环境由所有者在Actions Issue维护，工作流的configure-pages `enablement=false`，不自动增权限或传PAT。Pages成功后再核对公开URL、三个入口和source/run/文件摘要；未部署前Release body不加入可用性链接。首个Watch测试预览可先独立发布，Pages完成后再通过同一预览workflow补充body中的公开Web链接。
+
+Pages正式服务使用普通部署，不能启用deploy-pages的尚未公开PR-preview参数。公开地址为项目Pages路径；若未来使用自定义域名，另行授权并评估。
+
+## 实施与验收状态
+
+1. 本主题只提交策略/脚本/政策回归及说明；工作流草稿保存在`.ci/preview/proposals/`，供Actions Issue逐字节审阅。
+2. 通过Owner PR、contribution→main提升；通过新Actions Issue在两长期分支维护同样工作流，并读回预览tag保护、Pages配置和原保护。其后正常同步/状态提升使发布逻辑main有真实promotion和policy/gate证据。
+3. 执行Pages与测试预览的独立云端入口，记录各自source/run/attempt/artifact/hash和公开读回；本次尚未执行。
+4. Android安装、声音/长播、圆屏、性能、Watch X2/真实手机与全量原AC保持独立待验，不从公开下载成功反推产品通过。
+
+正式首版门槛仍在[10](../10-仓库治理与发布.md)、[12](../12-首个公开版本与责任清单.md)、[21](../21-本地播放器全量需求整合.md)。
