@@ -11,6 +11,7 @@ data class AppearanceOptions(
     val shrinkPaused: Boolean = false,
     val showArtist: Boolean = true,
     val showVolumeButton: Boolean = true,
+    val dynamicBlurEnabled: Boolean = true,
 ) {
     init {
         require(scalePercent in 85..120 && scalePercent % 5 == 0)

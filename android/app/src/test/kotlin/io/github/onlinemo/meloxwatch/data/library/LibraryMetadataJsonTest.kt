@@ -29,6 +29,30 @@ class LibraryMetadataJsonTest {
         assertEquals(failure, LibraryCodec.outcome(LibraryCodec.outcome(failure)))
     }
 
+    @Test fun oldMetadataAndOutcomeBytesStayStableWhileNewFieldsUseStrictSchemaTwo() {
+        val frozen = """{"schema":1,"title":"Frozen title","artist":"Frozen artist","artists":["Frozen artist"],"album":"Frozen album","albumArtist":"Frozen artist","durationMs":61000,"discNumber":1,"trackNumber":2,"compilation":false,"mimeType":"audio\/mpeg","parserVersion":1}"""
+        val frozenMetadata = LibraryCodec.metadata(frozen)
+        assertEquals(frozen, LibraryCodec.metadata(frozenMetadata))
+        val frozenOutcome = "{\"schema\":1,\"objectId\":\"frozen-audio\",\"metadata\":" + JSONObject.quote(frozen) + "}"
+        assertEquals(frozenOutcome, LibraryCodec.outcome(LibraryCodec.outcome(frozenOutcome)))
+        assertEquals(null, frozenMetadata.year); assertEquals(null, frozenMetadata.genre)
+        val old = LibraryCodec.metadata(metadata)
+        assertEquals(1, JSONObject(old).getInt("schema"))
+        assertEquals(old, LibraryCodec.metadata(LibraryCodec.metadata(old)))
+        val outcome = LibraryCodec.outcome(MetadataOutcome("audio", metadata))
+        assertEquals(outcome, LibraryCodec.outcome(LibraryCodec.outcome(outcome)))
+        val extended = metadata.copy(year = "2026-12-05", genre = "声乐")
+        val raw = LibraryCodec.metadata(extended)
+        assertEquals(2, JSONObject(raw).getInt("schema"))
+        assertEquals(extended, LibraryCodec.metadata(raw))
+        assertEquals(raw, LibraryCodec.metadata(LibraryCodec.metadata(raw)))
+        assertEquals(extended, LibraryCodec.outcome(LibraryCodec.outcome(MetadataOutcome("audio", extended))).metadata)
+        rejected { LibraryCodec.metadata(JSONObject(raw).apply { put("schema", 1) }.toString()) }
+        rejected { LibraryCodec.metadata(JSONObject(raw).apply { remove("genre") }.toString()) }
+        rejected { LibraryCodec.metadata(raw.replace("\"year\":\"2026-12-05\"", "\"year\":2026")) }
+        rejected { LibraryCodec.metadata(raw.replace("声乐", "x".repeat(4097))) }
+    }
+
     @Test fun rawNestedCodecDuplicateKeysAndNumberCoercionsAreRejectedBeforeJSONObjectCanNormalizeThem() {
         val raw = LibraryCodec.metadata(metadata)
         for (replacement in listOf("\"2\"", "2.0", "2e0", "true", "null", "2,\"channels\":1")) {

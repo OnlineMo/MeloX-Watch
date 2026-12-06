@@ -42,7 +42,6 @@
     <string name="probe_pause">暂停</string>
     <string name="probe_choose_another">选择其他文件</string>
     <string name="probe_connecting">正在连接播放服务…</string>
-    <string name="probe_no_audio">选择音频后开始播放。</string>
     <string name="probe_playback_failed">播放失败。</string>
     <string name="probe_playback_error">音频无法播放，请检查读取权限和格式，或选择其他文件。</string>
     <string name="probe_buffering">正在准备音频…</string>

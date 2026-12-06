@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -105,6 +106,60 @@ class BackupRoomRestoreTest {
         fixture.database.withTestReaderSql {
             assertEquals(tracks, scalarLong("SELECT g.memberCount FROM playlist_heads h JOIN playlist_generations g ON g.generationId=h.activeGenerationId WHERE h.playlistId='fixture-playlist'"))
         }
+    }
+
+    @Test(timeout = 60_000L)
+    fun oldTrackBytesAndNewTagDisplayFieldsCaptureAndRestoreWithoutReplacingCurrentMergeEdits() = runBlocking {
+        val old = BackupTestFixtures.track("a-legacy-tag-track", 1L).let {
+            BackupRecord(it.kind, it.key, it.values + ("cueReference" to BackupCell.Null))
+        }
+        val extended = BackupTestFixtures.track("b-extended-tag-track", 2L).let { BackupRecord(it.kind, it.key, it.values + mapOf(
+            "cueReference" to BackupCell.Null, "year" to BackupCell.Text("2026-12-05"), "genre" to BackupCell.Text("声乐"),
+            "displayTitleOverride" to BackupCell.Text("Friendly display"))) }
+        val source = directory("tag-source")
+        fixture.archiveInput = archive(source) { stage ->
+            stage.begin(BackupHeader(scopes = setOf(BackupScope.LIBRARY), sourceDatabaseVersion = 12,
+                createdEpochMs = BackupTestFixtures.EPOCH_MS))
+            stage.record(BackupRecord(BackupRecordKind.LIBRARY_META, "library", mapOf("shortAudioFilter" to BackupCell.Flag(false))))
+            stage.record(old); stage.record(extended)
+        }
+        suspend fun restore(mode: BackupMergeMode) {
+            fixture.attachClosedPlayback()
+            fixture.coordinator.confirmRestore(fixture.coordinator.previewRestore(input(), mode).token)
+        }
+        restore(BackupMergeMode.REPLACE_SELECTED)
+        val oldEntity = checkNotNull(fixture.database.libraryDao().currentTrack(old.key))
+        assertNull(oldEntity.year); assertNull(oldEntity.genre); assertNull(oldEntity.displayTitleOverride)
+        assertEquals(1, oldEntity.discNumber)
+        val newEntity = checkNotNull(fixture.database.libraryDao().currentTrack(extended.key))
+        assertEquals("2026-12-05", newEntity.year); assertEquals("声乐", newEntity.genre)
+        assertEquals("Friendly display", newEntity.displayTitleOverride); assertEquals("Friendly display", newEntity.displayTitle)
+        assertEquals("Fixture b-extended-tag-track", newEntity.title)
+        val destination = directory("tag-capture")
+        fixture.barrier.exclusively {
+            SqliteBackupStage.create(destination) {}.use { stage ->
+                stage.begin(BackupHeader(scopes = setOf(BackupScope.LIBRARY), createdEpochMs = BackupTestFixtures.EPOCH_MS))
+                RoomBackupCapture(fixture.database).captureMain(stage, includeResourceReferences = false)
+                stage.sealSnapshot()
+                assertArrayEquals(BackupJsonCodec.record(old), BackupJsonCodec.record(checkNotNull(stage.row(BackupRecordKind.TRACK, old.key))))
+                val captured = checkNotNull(stage.row(BackupRecordKind.TRACK, extended.key))
+                assertEquals(extended.trackExtensionText("year"), captured.trackExtensionText("year"))
+                assertEquals(extended.trackExtensionText("genre"), captured.trackExtensionText("genre"))
+                assertEquals(extended.trackExtensionText("displayTitleOverride"), captured.trackExtensionText("displayTitleOverride"))
+                fixture.archiveInput = destination.child("captured.zip").also { BackupArchiveWriter().write(stage, it) {} }
+            }
+        }
+        fixture.database.withTestWriterTransaction {
+            execute("UPDATE local_track_versions SET year='2025',genre='Current',displayTitleOverride='Current name',displayTitle='Current name' WHERE trackId=? AND validTo IS NULL", extended.key)
+        }
+        restore(BackupMergeMode.MERGE_KEEP_CURRENT)
+        val kept = checkNotNull(fixture.database.libraryDao().currentTrack(extended.key))
+        assertEquals("2025", kept.year); assertEquals("Current", kept.genre); assertEquals("Current name", kept.displayTitleOverride)
+        restore(BackupMergeMode.REPLACE_SELECTED)
+        val restored = checkNotNull(fixture.database.libraryDao().currentTrack(extended.key))
+        assertEquals("2026-12-05", restored.year); assertEquals("声乐", restored.genre)
+        assertEquals("Friendly display", restored.displayTitleOverride); assertEquals("Friendly display", restored.displayTitle)
+        assertEquals(newEntity.title, restored.title); assertEquals(newEntity.discNumber, restored.discNumber)
     }
 
     @Test(timeout = 30_000L)

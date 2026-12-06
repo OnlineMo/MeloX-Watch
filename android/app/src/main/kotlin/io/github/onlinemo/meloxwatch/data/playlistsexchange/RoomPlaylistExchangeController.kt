@@ -47,6 +47,8 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -69,6 +71,7 @@ class RoomPlaylistExchangeController(
     private val elapsedMs: () -> Long = SystemClock::elapsedRealtime,
     private val epochMs: () -> Long = System::currentTimeMillis,
     private val cleanupTimeoutMs: Long = CLOSE_MS,
+    private val cleanupDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : PlaylistExchangeController {
     private val owner = Mutex()
     private val dao = database.playlistExchangeDao()
@@ -487,7 +490,7 @@ class RoomPlaylistExchangeController(
     }
 
     private suspend fun <T> boundedCleanup(block: suspend () -> T): T = try {
-        withContext(NonCancellable) {
+        withContext(NonCancellable + cleanupDispatcher) {
             // The deadline limits awaiting this owned worker. Room treats every TCE as a
             // connection timeout, so its queue must receive an ordinary cancellation instead.
             // The shared writer helper must preserve this worker's Job through acquisition.

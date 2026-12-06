@@ -58,6 +58,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.IdentityHashMap
+import java.io.PrintWriter
 
 /**
  * 唯一主 Looper 后端的队列所有者。数据库有全部引用，内存只有当前窗口与一个合并写入。
@@ -841,6 +842,54 @@ class QueuePlaybackCoordinator(
         backend.currentMediaItem?.mediaId == settlement.ending.queueEntryId
 
     internal fun sessionBackend(): Player? = backend.takeIf { backendBound && !isDetached }
+
+    /** Explicit service dumps read scalars; source checks and physical I/O remain outside this path. */
+    internal fun dumpPlaybackState(writer: PrintWriter, actualBackendUsable: Boolean) {
+        assertMain()
+        val current = _state.value
+        val saved = current.snapshot
+        val window = loadedWindow
+        writer.println("queue.preparing=${current.preparing}")
+        writer.println("queue.failure=${current.failure?.issue?.name ?: "NONE"}")
+        writer.println("queue.storeIssue=${current.failure?.queueStoreIssue?.name ?: "NONE"}")
+        writer.println("queue.entryCount=${saved?.entryCount ?: -1L}")
+        writer.println("queue.windowCount=${window?.entries?.size ?: -1}")
+        writer.println("queue.savedPositionMs=${saved?.positionMs ?: -1L}")
+        writer.println("queue.currentItemPresent=${saved?.currentEntryId != null}")
+        writer.println("queue.windowMatchesQueue=${saved != null && window != null &&
+            saved.generationId == window.generationId && saved.queueRevision == window.queueRevision &&
+            saved.currentEntryId == window.current.queueEntryId}")
+        writer.println("queue.actionsLocked=${actions.isLocked}")
+        writer.println("queue.operationOccupied=${currentOperation != null}")
+        writer.println("queue.operationActive=${currentOperation?.isActive == true}")
+        writer.println("queue.commandOccupied=${commandJob != null}")
+        writer.println("queue.commandActive=${commandJob?.isActive == true}")
+        writer.println("queue.commandPending=${pendingCommand != null}")
+        writer.println("queue.sessionPreparationPresent=${sessionPreparation != null}")
+        writer.println("queue.sessionPreparationPlayRequested=${sessionPreparation?.playRequested == true}")
+        writer.println("queue.playPreparationActive=${hasPendingPlayPreparation()}")
+        writer.println("queue.applyingWindow=$applyingWindow")
+        writer.println("queue.preparedWindowCount=${preparedWindows.size}")
+        writer.println("queue.backendBound=$backendBound")
+        writer.println("queue.backendSwitching=$switchingBackend")
+        val actual = sessionBackend()?.takeIf { actualBackendUsable && !switchingBackend }
+        writer.println("player.available=${actual != null}")
+        if (actual != null) {
+            val error = actual.playerError
+            val duration = actual.duration
+            writer.println("player.state=${actual.playbackState}")
+            writer.println("player.playWhenReady=${actual.playWhenReady}")
+            writer.println("player.isPlaying=${actual.isPlaying}")
+            writer.println("player.errorPresent=${error != null}")
+            writer.println("player.errorCode=${error?.errorCode ?: -1}")
+            writer.println("player.itemCount=${actual.mediaItemCount}")
+            writer.println("player.currentItemMatchesQueue=${saved?.currentEntryId != null &&
+                actual.currentMediaItem?.mediaId == saved.currentEntryId}")
+            writer.println("player.positionMs=${actual.currentPosition}")
+            writer.println("player.durationKnown=${duration != C.TIME_UNSET && duration >= 0L}")
+            writer.println("player.durationMs=${duration.takeIf { it != C.TIME_UNSET && it >= 0L } ?: -1L}")
+        }
+    }
 
     /** 绑定实际仍装载的轮次；自然提交的短交接中逻辑checkpoint可能已指向后项。 */
     internal fun sleepTimerTrackBinding(): SleepTimerTrackBinding? {

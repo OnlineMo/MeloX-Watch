@@ -17,11 +17,13 @@ data class AudioTextTags(
     val trackNumber: String? = null,
     val discNumber: String? = null,
     val compilation: Boolean? = null,
+    val year: String? = null,
+    val genre: String? = null,
 )
 
-/** Bounded ID3v2.3/v2.4 and FLAC/Vorbis text. Unknown formats remain native-reader inputs. */
+/** 有界 ID3v2.3/v2.4、FLAC/Vorbis 和 RIFF/WAVE 文本；未知格式继续交给原生读取器。 */
 object AudioTagReader {
-    const val PARSER_VERSION = 2
+    const val PARSER_VERSION = 3
     const val MAX_TEXT_BYTES = 1024 * 1024
     const val MAX_PICTURE_BYTES = 16 * 1024 * 1024
     private const val MAX_TAG_SPAN = 32 * 1024 * 1024
@@ -40,8 +42,17 @@ object AudioTagReader {
             start[0] == 'I'.code.toByte() && start[1] == 'D'.code.toByte() && start[2] == '3'.code.toByte() ->
                 id3(input, start[3].toInt() and 255, pictures, signal)
             start.contentEquals("fLaC".toByteArray(Charsets.US_ASCII)) -> flac(input, pictures, signal)
+            start.contentEquals("RIFF".toByteArray(Charsets.US_ASCII)) -> if (pictures) AudioTextTags() to null else
+                waveTags(input, start, signal) to null
             else -> AudioTextTags() to null
         }
+    }
+
+    private fun waveTags(input: InputStream, first: ByteArray, signal: CancellationSignal?): AudioTextTags = try {
+        io.github.onlinemo.meloxwatch.data.fileoperations.WaveTagFileCodec(
+            io.github.onlinemo.meloxwatch.data.fileoperations.AudioTagFileCodec()).readText(input, first, signal ?: CancellationSignal())
+    } catch (failure: io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationException) {
+        throw SourceReadException(SourceReadIssue.METADATA_UNREADABLE, failure)
     }
 
     private fun id3(input: InputStream, version: Int, pictures: Boolean, signal: CancellationSignal?): Pair<AudioTextTags, ByteArray?> {
@@ -176,7 +187,8 @@ object AudioTagReader {
         val artists = fields["TPE1"].orEmpty().filter(String::isNotBlank)
         return AudioTextTags(first("TIT2"), artists.takeIf { it.isNotEmpty() }?.joinToString("\u0000")?.let(::boundedText),
             artists, first("TALB"), first("TPE2"), first("TRCK"), first("TPOS"),
-            first("TCMP")?.let { it == "1" || it.equals("true", true) })
+            first("TCMP")?.let { it == "1" || it.equals("true", true) },
+            first("TDRC") ?: first("TYER"), first("TCON"))
     }
 
     private fun id3Picture(payload: ByteArray): Pair<Int, ByteArray>? {
@@ -277,7 +289,8 @@ object AudioTagReader {
     }
 
     private fun fail(): Nothing = throw SourceReadException(SourceReadIssue.METADATA_UNREADABLE)
-    private val TEXT_FRAMES = setOf("TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TPOS", "TCMP")
+    private val TEXT_FRAMES = setOf("TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TPOS", "TCMP", "TDRC", "TYER", "TCON")
     private val VORBIS_KEYS = mapOf("TITLE" to "TIT2", "ARTIST" to "TPE1", "ALBUMARTIST" to "TPE2",
-        "ALBUM ARTIST" to "TPE2", "ALBUM" to "TALB", "TRACKNUMBER" to "TRCK", "DISCNUMBER" to "TPOS", "COMPILATION" to "TCMP")
+        "ALBUM ARTIST" to "TPE2", "ALBUM" to "TALB", "TRACKNUMBER" to "TRCK", "DISCNUMBER" to "TPOS", "COMPILATION" to "TCMP",
+        "DATE" to "TDRC", "GENRE" to "TCON")
 }

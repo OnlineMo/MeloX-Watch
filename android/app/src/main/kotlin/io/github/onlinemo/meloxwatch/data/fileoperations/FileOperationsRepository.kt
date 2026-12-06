@@ -32,9 +32,29 @@ class FileOperationsRepository(
     private val requireFileMutationReady: () -> Unit,
     private val onRecoveryStateChanged: suspend () -> Unit,
     private val systemDeletion: FileSystemDeletionGate = UnavailableFileSystemDeletionGate,
+    private val relatedLyricsResolver: (suspend (FileOperationTarget) -> io.github.onlinemo.meloxwatch.data.local.ObservedCandidate?)? = null,
 ) {
     private val mutableProgress = MutableStateFlow<FileOperationProgress?>(null)
     val progress = mutableProgress.asStateFlow()
+
+    /** Explicit inspection owns only its reads and never creates an executable journal request. */
+    internal suspend fun readTagFields(selected: FileSelectedTrack, read: suspend (io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor) -> FileTagReadResult): FileTagReadResult {
+        val reads = io.trackReads()
+        return withContext(reads) { guard.originalMutation {
+            try {
+                requireMutationReady()
+                val target = library.snapshot(selected, FileOperationKind.WRITE_TAGS)
+                library.check(target)
+                val descriptor = target.descriptor ?: fail(FileOperationIssue.SOURCE_UNAVAILABLE)
+                requireUnoccupiedSource(descriptor.source.spec.sourceId)
+                val result = read(descriptor)
+                library.check(target)
+                result
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { throw map(failure) }
+            finally { withContext(NonCancellable) { reads.awaitRetired() } }
+        } }
+    }
 
     suspend fun prepare(operationId: String, selection: FileSelectionToken, command: FileOperationCommand,
         producer: FileSelectionPageSource): FileOperationPreview = guard.originalMutation {
@@ -45,6 +65,7 @@ class FileOperationsRepository(
             val existing = worker { journal.record(operationId) }
             if (existing != null) return@originalMutation preview(existing)
             if (selection.totalCount == 0L && command.kind != FileOperationKind.REMOVE_SOURCE) fail(FileOperationIssue.EMPTY_SELECTION)
+            if (command.offerSameNameLyrics && (command.kind != FileOperationKind.DELETE_ORIGINAL || selection.totalCount != 1L)) fail(FileOperationIssue.INVALID_INPUT)
             val record = FileOperationRecord(operationId, selection, command, FileOperationCodec.commandBinding(selection, command))
             worker { journal.create(record) }
             command.removedSourceId?.let { sourceId ->
@@ -76,6 +97,18 @@ class FileOperationsRepository(
                     val newUnit = worker { journal.appendSelection(operationId, offset, selected, target) }
                     if (newUnit) {
                         freezeImpacts(operationId, target)
+                        if (command.offerSameNameLyrics && target.descriptor?.source?.spec?.kind == LocalSourceKind.TREE) {
+                            val resolver = relatedLyricsResolver ?: fail(FileOperationIssue.UNSUPPORTED_PROVIDER)
+                            val found = resolver(target)
+                            if (found != null) {
+                                val candidate = optionalRelatedLyrics(target, found, command.kind)
+                                library.check(target)
+                                if (candidate != null) {
+                                    val item = worker { journal.unit(operationId, target.unitKey) } ?: fail(FileOperationIssue.RECOVERY_REQUIRED)
+                                    worker { journal.updateItem(item.copy(artifacts = item.artifacts.copy(relatedLyrics = FileRelatedLyricsArtifact(candidate)))) }
+                                }
+                            }
+                        }
                         command.destination?.let { destination ->
                             val source = library.source(destination.sourceId)
                             val impact = FileOperationImpact("S:${source.spec.sourceId}", FileImpactKind.SOURCE, null,
@@ -104,6 +137,21 @@ class FileOperationsRepository(
                 onRecoveryStateChanged()
             }
         }
+    }
+
+    /** 附属项自身不能完整证明可删时不提供选项；音频身份与 TREE 授权仍独立重核。 */
+    private suspend fun optionalRelatedLyrics(target: FileOperationTarget,
+        found: io.github.onlinemo.meloxwatch.data.local.ObservedCandidate, kind: FileOperationKind): FileRelatedLyricsCandidate? = try {
+        worker { signal -> physical.freezeRelatedLyrics(target, found, signal) }
+    } catch (cancelled: CancellationException) { throw cancelled }
+    catch (failure: FileOperationException) {
+        if (failure.issue !in OPTIONAL_RELATED_ISSUES) throw failure
+        library.check(target)
+        val original = target.proof ?: fail(FileOperationIssue.INTEGRITY_FAILED)
+        val current = worker { signal -> physical.inspect(target, kind, signal) }
+        SafDocumentFileAccess.requireExact(original, current)
+        library.check(target)
+        null
     }
 
     suspend fun prepareSourceRemoval(operationId: String, sourceId: String, expectedAuthEpoch: Long): FileOperationPreview {
@@ -137,7 +185,14 @@ class FileOperationsRepository(
             worker { journal.updateRecord(record.copy(phase = FileOperationPhase.CANCELLED)) }
             return@originalMutation publish(record.operationId)
         }
-        worker { journal.updateRecord(record.copy(phase = FileOperationPhase.CONFIRMED)) }
+        worker {
+            val confirmed = record.copy(phase = FileOperationPhase.CONFIRMED)
+            if (record.command.offerSameNameLyrics) journal.confirmRecord(confirmed, confirmation.deleteRelatedLyrics)
+            else {
+                if (confirmation.deleteRelatedLyrics) fail(FileOperationIssue.CONFIRMATION_REQUIRED)
+                journal.updateRecord(confirmed)
+            }
+        }
         execute(record.copy(phase = FileOperationPhase.CONFIRMED))
     }
 
@@ -146,6 +201,10 @@ class FileOperationsRepository(
         requireMutationReady()
         val record = worker { journal.record(confirmation.operationId) } ?: fail(FileOperationIssue.INVALID_INPUT)
         validateConfirmation(preview(record), confirmation)
+        if (confirmation.accepted) visit(record.operationId) { item ->
+            val related = item.artifacts.relatedLyrics
+            if (confirmation.deleteRelatedLyrics != (related?.selected == true)) fail(FileOperationIssue.CONFIRMATION_REQUIRED)
+        }
         val returnedSystemFailure = record.command.kind == FileOperationKind.DELETE_ORIGINAL && record.phase == FileOperationPhase.NEEDS_RECOVERY
         if (!confirmation.accepted || !returnedSystemFailure && record.phase !in setOf(FileOperationPhase.FAILED, FileOperationPhase.PARTIAL, FileOperationPhase.WAITING_SOURCE_CONFIRMATION)) {
             return@originalMutation publish(record.operationId)
@@ -169,7 +228,8 @@ class FileOperationsRepository(
             }
         }
         visit(record.operationId) { item ->
-            if (item.phase == FileItemPhase.FAILED && item.artifacts == FileOperationArtifacts()) {
+            if (item.phase == FileItemPhase.FAILED && (item.artifacts == FileOperationArtifacts() || record.command.offerSameNameLyrics &&
+                    !item.artifacts.originalDeleted && item.artifacts.relatedLyrics != null && item.artifacts.systemDeletion == null)) {
                 worker { journal.updateItem(item.copy(phase = FileItemPhase.REQUESTED, issue = null)) }
             } else if (item.artifacts.systemDeletion?.state == FileSystemDeletionState.ACCEPTED &&
                 item.phase in setOf(FileItemPhase.NEEDS_RECOVERY, FileItemPhase.CANCELLED)) {
@@ -212,6 +272,7 @@ class FileOperationsRepository(
                 if (record.phase !in setOf(FileOperationPhase.REQUESTED, FileOperationPhase.PREVIEW)) {
                     worker { journal.updateRecord(record.copy(phase = FileOperationPhase.RUNNING)) }
                     reconcileObserved(record, reservation)
+                    if (record.command.offerSameNameLyrics) observeRelatedLyrics(operationId)
                 }
                 cancelRemaining(operationId)
                 finish(operationId, cancelled = true)
@@ -292,6 +353,7 @@ class FileOperationsRepository(
     }
 
     suspend fun readProgress(operationId: String): FileOperationProgress = publish(operationId)
+    internal suspend fun hasOperation(operationId: String): Boolean = worker { journal.record(operationId) != null }
     suspend fun operationPreview(operationId: String): FileOperationPreview = preview(worker { journal.record(operationId) }
         ?: fail(FileOperationIssue.INVALID_INPUT))
     suspend fun tagDifferences(operationId: String, unitKey: String): List<FileTagDifference> {
@@ -406,6 +468,10 @@ class FileOperationsRepository(
                         try {
                             library.check(item.target, original.command.destination)
                             verifyFrozenScope(item, original.command)
+                            item.artifacts.relatedLyrics?.takeIf { it.selected }?.let { related ->
+                                validateRelatedSource(related.candidate)
+                                worker { signal -> physical.validateRelatedLyrics(related.candidate, signal) }
+                            }
                             val applied = applyPhysical(original, item, reservation) { callerLostUnit = item.target.unitKey }
                             reconcile(applied, original.command, reservation)
                         } catch (failure: CancellationException) { throw failure }
@@ -417,6 +483,7 @@ class FileOperationsRepository(
                         publish(original.operationId)
                     }
                 }
+                if (original.command.offerSameNameLyrics) applyRelatedLyrics(original.operationId)
             } catch (failure: CancellationException) {
                 cancelled = true
                 primaryFailure = failure
@@ -430,6 +497,7 @@ class FileOperationsRepository(
                     // LocalProviderIo 的取消不能提前释放写入或原生资源围栏。
                     io.awaitIdle()
                     reconcileObserved(original, reservation, compensateInterruptedTag = true, callerLostUnit = callerLostUnit)
+                    if (original.command.offerSameNameLyrics) observeRelatedLyrics(original.operationId)
                     if (cancelled) cancelRemaining(original.operationId)
                     finish(original.operationId, cancelled)
                     onRecoveryStateChanged()
@@ -450,6 +518,67 @@ class FileOperationsRepository(
         val next = record.copy(phase = FileOperationPhase.RUNNING, sourceDeletionConfirmed = true)
         worker { journal.updateRecord(next) }
         return execute(next)
+    }
+
+    /** 音频已协调之后才处理附属实体；任何失败仍保留音频完成阶段和原冻结 LRC。 */
+    private suspend fun applyRelatedLyrics(operationId: String) {
+        visit(operationId) { listed ->
+            val current = worker { journal.unit(operationId, listed.target.unitKey) } ?: return@visit
+            val related = current.artifacts.relatedLyrics ?: return@visit
+            if (current.phase != FileItemPhase.INDEX_RECONCILED || !current.artifacts.originalDeleted ||
+                related.phase !in setOf(FileRelatedLyricsPhase.PENDING, FileRelatedLyricsPhase.FAILED)) return@visit
+            try {
+                validateRelatedSource(related.candidate)
+                worker { signal -> physical.validateRelatedLyrics(related.candidate, signal) }
+                worker { signal ->
+                    val started = current.copy(artifacts = current.artifacts.copy(relatedLyrics = related.copy(
+                        phase = FileRelatedLyricsPhase.DELETE_STARTED, issue = null)))
+                    journal.updateItem(started)
+                    physical.deleteRelatedLyrics(related.candidate, signal)
+                    journal.updateItem(started.copy(artifacts = started.artifacts.copy(relatedLyrics = related.copy(
+                        phase = FileRelatedLyricsPhase.DELETED, issue = null))))
+                }
+            } catch (cancelled: CancellationException) {
+                withContext(NonCancellable) { io.awaitIdle(); recordRelatedFailure(operationId, current.target.unitKey, FileOperationIssue.CANCELLED) }
+                throw cancelled
+            } catch (failure: Exception) {
+                withContext(NonCancellable) { io.awaitIdle(); recordRelatedFailure(operationId, current.target.unitKey, map(failure).issue) }
+            }
+            publish(operationId)
+        }
+    }
+
+    private suspend fun recordRelatedFailure(operationId: String, unitKey: String, issue: FileOperationIssue) {
+        val latest = worker { journal.unit(operationId, unitKey) } ?: return
+        val related = latest.artifacts.relatedLyrics ?: return
+        if (related.phase == FileRelatedLyricsPhase.DELETED) return
+        val phase = if (related.phase == FileRelatedLyricsPhase.DELETE_STARTED) FileRelatedLyricsPhase.NEEDS_OBSERVATION else FileRelatedLyricsPhase.FAILED
+        worker { journal.updateItem(latest.copy(artifacts = latest.artifacts.copy(relatedLyrics = related.copy(phase = phase, issue = issue)))) }
+    }
+
+    private suspend fun validateRelatedSource(candidate: FileRelatedLyricsCandidate) {
+        val current = library.source(candidate.source.spec.sourceId)
+        if (current.state != LibrarySourceState.ACTIVE || current.spec != candidate.source.spec ||
+            current.authEpoch != candidate.source.authEpoch || current.grantId != candidate.source.grantId || current.grant != candidate.source.grant)
+            fail(FileOperationIssue.PERMISSION_REVOKED)
+    }
+
+    /** 未开始的 LRC 保持待执行；重启收尾只观察已记录 DELETE_STARTED 的原对象。 */
+    private suspend fun observeRelatedLyrics(operationId: String) {
+        visit(operationId) { item ->
+            val related = item.artifacts.relatedLyrics ?: return@visit
+            if (item.phase != FileItemPhase.INDEX_RECONCILED || !item.artifacts.originalDeleted || !related.unsettled) return@visit
+            try {
+                validateRelatedSource(related.candidate)
+                val absent = worker { signal -> physical.relatedLyricsAbsent(related.candidate, signal) }
+                worker { journal.updateItem(item.copy(artifacts = item.artifacts.copy(relatedLyrics = related.copy(
+                    phase = if (absent) FileRelatedLyricsPhase.DELETED else FileRelatedLyricsPhase.FAILED,
+                    issue = if (absent) null else related.issue ?: FileOperationIssue.CANCELLED)))) }
+            } catch (failure: Exception) {
+                worker { journal.updateItem(item.copy(artifacts = item.artifacts.copy(relatedLyrics = related.copy(
+                    phase = FileRelatedLyricsPhase.NEEDS_OBSERVATION, issue = map(failure).issue)))) }
+            }
+        }
     }
 
     private suspend fun applyPhysical(record: FileOperationRecord, item: FileOperationItem,
@@ -747,6 +876,7 @@ class FileOperationsRepository(
             library.source(checkNotNull(record.command.removedSourceId)).state != LibrarySourceState.REMOVED
         val phase = when {
             uncoordinated || counts.needsRecovery > 0L -> FileOperationPhase.NEEDS_RECOVERY
+            counts.relatedLyricsFailed > 0L || counts.relatedLyricsPending > 0L && counts.completed > 0L -> FileOperationPhase.PARTIAL
             counts.waitingSourceDeletion > 0L && !record.sourceDeletionConfirmed && !cancelled -> FileOperationPhase.WAITING_SOURCE_CONFIRMATION
             cancelled -> FileOperationPhase.CANCELLED
             sourceNotRemoved -> FileOperationPhase.FAILED
@@ -844,6 +974,10 @@ class FileOperationsRepository(
         val TERMINAL = setOf(FileOperationPhase.COMPLETED, FileOperationPhase.CANCELLED, FileOperationPhase.FAILED)
         val STOP_ISSUES = setOf(FileOperationIssue.STORAGE_FULL, FileOperationIssue.STORAGE_UNAVAILABLE, FileOperationIssue.BUSY,
             FileOperationIssue.RECOVERY_REQUIRED, FileOperationIssue.PLAYBACK_RELEASE_UNCONFIRMED)
+        val OPTIONAL_RELATED_ISSUES = setOf(FileOperationIssue.PERMISSION_DENIED, FileOperationIssue.PERMISSION_REVOKED,
+            FileOperationIssue.FILE_MISSING, FileOperationIssue.SOURCE_UNAVAILABLE, FileOperationIssue.SOURCE_CHANGED,
+            FileOperationIssue.UNSUPPORTED_PROVIDER, FileOperationIssue.UNSUPPORTED_FORMAT, FileOperationIssue.INTEGRITY_FAILED,
+            FileOperationIssue.INCOMPLETE_SCOPE)
     }
 }
 

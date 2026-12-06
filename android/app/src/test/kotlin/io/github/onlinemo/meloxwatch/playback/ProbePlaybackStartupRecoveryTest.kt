@@ -1,5 +1,6 @@
 package io.github.onlinemo.meloxwatch.playback
 
+import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
@@ -8,6 +9,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionResult
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.onlinemo.meloxwatch.MeloXApplication
@@ -16,8 +22,20 @@ import io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationsState
 import io.github.onlinemo.meloxwatch.data.fileoperations.SqliteFileOperationJournal
 import io.github.onlinemo.meloxwatch.data.library.LibraryException
 import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
+import io.github.onlinemo.meloxwatch.data.local.fixtureAudioProvider
+import io.github.onlinemo.meloxwatch.data.queue.QueueInputPage
+import io.github.onlinemo.meloxwatch.data.queue.QueuePageSource
+import io.github.onlinemo.meloxwatch.data.queue.QueueReplacementRequest
+import io.github.onlinemo.meloxwatch.model.FrozenQueueView
+import io.github.onlinemo.meloxwatch.model.LocalAccess
+import io.github.onlinemo.meloxwatch.model.LocalLocationReference
+import io.github.onlinemo.meloxwatch.model.QueueEntry
+import io.github.onlinemo.meloxwatch.model.QueueMode
+import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
+import io.github.onlinemo.meloxwatch.model.TrackKey
 import io.github.onlinemo.meloxwatch.playback.dsp.ServiceDspSettingsOwner
 import io.github.onlinemo.meloxwatch.playback.sleep.ServiceSleepTimer
+import io.github.onlinemo.meloxwatch.ui.ProbeViewModel
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -115,6 +133,80 @@ class ProbePlaybackStartupRecoveryTest {
             application.onTerminate()
             ioScope.cancel()
         }
+    }
+
+    @Test
+    fun aLateControllerReadsTheCurrentLocalRestoreFailureWithoutReplayingItOrDiscardingTheQueue(): Unit = runBlocking {
+        val audio = File(application.cacheDir, "restore-queue-fixture.audio").apply { writeBytes(byteArrayOf(1)) }
+        val provider = fixtureAudioProvider("restore-queue-fixture", audio).apply { denied = true }
+        val view = FrozenQueueView("restore-queue-fixture", 0L, 2L)
+        val entries = (0L..1L).map { order ->
+            QueueEntry("restore-instance-$order", TrackKey(TrackKey.LOCAL_PROVIDER, "restore-track"), order, order,
+                displayName = "Restore fixture", durationMs = 3000L,
+                location = LocalLocationReference("restore-location", "content://restore-queue-fixture/audio",
+                    grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION, access = LocalAccess.TEMPORARY))
+        }
+        val saved = fromIo("queue.seed") {
+            application.queues.replace(QueueReplacementRequest("restore-seed", null, 0L, view,
+                mode = QueueMode(repeat = QueueRepeatMode.SINGLE, cycleLimit = 2), initialPositionMs = 1234L),
+                QueuePageSource { offset, limit -> QueueInputPage(view, offset, entries.drop(offset.toInt()).take(limit)) }).snapshot
+        }
+        val service = createService()
+        awaitInitialization(service)
+        val session = field<MediaSession>(service, "mediaSession")
+        val coordinator = field<QueuePlaybackCoordinator>(service, "coordinator")
+        assertTrue(field<Boolean>(service, "initializationComplete"))
+        assertFalse(session.sessionExtras.getBoolean(PlaybackCommands.STARTUP_RECOVERY_REQUIRED))
+        assertEquals(QueuePlaybackIssue.PERMISSION_DENIED, coordinator.state.value.failure?.issue)
+        assertNull(session.player.currentMediaItem)
+        assertFalse(session.player.playWhenReady)
+        assertEquals(saved, fromIo("queue.preserved") { application.queues.snapshot() })
+        assertEquals(entries, fromIo("queue.completeRows") { application.queues.page(saved.generationId, 0L) })
+        val readsAfterFailure = provider.queryReads to provider.audioReads
+
+        // The failure predates this real connection; its current snapshot supplies the reason.
+        val controller = connect(session)
+        assertEquals(QueuePlaybackIssue.PERMISSION_DENIED, PlaybackCommands.readSessionQueueIssue(controller.sessionExtras))
+        assertEquals(QueuePlaybackIssue.RECOVERY_REQUIRED, PlaybackCommands.readSessionQueueIssue(
+            Bundle(controller.sessionExtras).apply { putInt(PlaybackCommands.SESSION_QUEUE_ISSUE, 1) }))
+        val models = ViewModelStore()
+        val model = ViewModelProvider(models, viewModelFactory {
+            initializer { ProbeViewModel(application, SavedStateHandle()) }
+        })[ProbeViewModel::class.java]
+        try {
+            // Bind the real ViewModel to the already connected session, avoiding another service.
+            ReflectionHelpers.setField(model, "controller", controller)
+            ReflectionHelpers.setField(model, "isForeground", true)
+            ReflectionHelpers.callInstanceMethod<Void?>(model, "capturePlayback")
+            assertEquals(QueuePlaybackIssue.PERMISSION_DENIED, model.uiState.value.sessionQueueIssue)
+            assertNull(model.uiState.value.queueIssue)
+            assertFalse(model.uiState.value.playback.hasMedia)
+            assertEquals(readsAfterFailure, provider.queryReads to provider.audioReads)
+            model.pickerCancelled()
+            assertEquals(QueuePlaybackIssue.PERMISSION_DENIED, model.uiState.value.sessionQueueIssue)
+            assertEquals(saved, fromIo("queue.cancelPreserved") { application.queues.snapshot() })
+
+            // An explicit fixture queue edit permits a successful paused restore of an empty queue.
+            val empty = FrozenQueueView("restore-explicit-empty", 0L, 0L)
+            fromIo("queue.explicitEmpty") {
+                application.queues.replace(QueueReplacementRequest("restore-clear", saved.generationId,
+                    saved.queueRevision, empty, allowEmpty = true), QueuePageSource { offset, _ ->
+                    QueueInputPage(empty, offset, emptyList())
+                })
+            }
+            assertEquals(SessionResult.RESULT_SUCCESS, awaitFuture("queue.restoreAfterEdit",
+                controller.sendCustomCommand(PlaybackCommands.retryRestore, Bundle.EMPTY)).resultCode)
+            pumpUntil("controller.queueFailureCleared") {
+                !controller.sessionExtras.containsKey(PlaybackCommands.SESSION_QUEUE_ISSUE)
+            }
+            ReflectionHelpers.callInstanceMethod<Void?>(model, "capturePlayback")
+            assertNull(model.uiState.value.sessionQueueIssue)
+            assertNull(PlaybackCommands.readSessionQueueIssue(controller.sessionExtras))
+            assertNull(coordinator.state.value.failure)
+            assertSame(session, field<MediaSession>(service, "mediaSession"))
+            assertFalse(session.player.playWhenReady)
+            assertEquals(readsAfterFailure, provider.queryReads to provider.audioReads)
+        } finally { models.clear() }
     }
 
     @Test

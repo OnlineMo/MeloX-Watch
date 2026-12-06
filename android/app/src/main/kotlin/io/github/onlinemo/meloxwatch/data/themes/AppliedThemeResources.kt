@@ -2,8 +2,12 @@ package io.github.onlinemo.meloxwatch.data.themes
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
+import androidx.core.graphics.createBitmap
 import io.github.onlinemo.meloxwatch.data.fonts.AndroidLyricsFontDecoder
 import io.github.onlinemo.meloxwatch.data.fonts.FontWeightCapability
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontDecoder
@@ -17,6 +21,7 @@ import io.github.onlinemo.meloxwatch.data.local.SourceReadException
 import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
 import java.io.File
 import java.io.IOException
+import java.util.EnumMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -72,6 +77,79 @@ class AppliedThemeResources private constructor(
                 } finally {
                     decoded?.recycle()
                     reservation.close()
+                }
+            }
+        }
+    }
+
+    /** One store lock and one manifest check cover the complete, bounded icon atlas. */
+    internal suspend fun loadIcons(snapshot: ThemeSnapshot, targetPx: Int): ThemeIconAtlas? {
+        currentCoroutineContext().ensureActive()
+        if (targetPx !in 1..ThemeLimits.VALIDATION_IMAGE_EDGE) themeFail(ThemeIssue.INVALID_INPUT)
+        if (snapshot.effective is ThemeChoice.Builtin || snapshot.effectiveManifest.icons.isEmpty()) return null
+        return physical(abandoned = { atlas: ThemeIconAtlas -> atlas.close() }) { signal ->
+            val store = ThemeDirectoryStore(directoryProvider())
+            store.exclusively {
+                val manifest = installedManifest(store, snapshot, signal)
+                val ref = (snapshot.effective as ThemeChoice.Installed).ref
+                val edge = targetPx * 3
+                val regions = EnumMap<ThemeIconRole, ThemeIconRegion>(ThemeIconRole::class.java)
+                val key = backgroundKey("applied-icons-v1", ref.installationId, ref.manifestSha256, targetPx.toString())
+                var cached = bitmaps.acquire(key)
+                var reservation: ThemeBitmapReservation? = null
+                var mutable: Bitmap? = null
+                var immutable: Bitmap? = null
+                try {
+                    if (cached == null) {
+                        // Mutable atlas, immutable publication copy and one decoded icon coexist.
+                        reservation = bitmaps.reserve(2L * edge * edge * 4 + PlaybackBackgroundLimits.DECODE_BYTES)
+                        mutable = createBitmap(edge, edge, Bitmap.Config.ARGB_8888)
+                    }
+                    val canvas = mutable?.let(::Canvas)
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                    for (role in ThemeIconRole.entries) {
+                        signal.throwIfCanceled()
+                        val resourceId = manifest.icons[role] ?: continue
+                        val resource = manifest.resource(resourceId) ?: themeFail(ThemeIssue.MISSING_RESOURCE)
+                        if (resource.kind != ThemeResourceKind.IMAGE) themeFail(ThemeIssue.UNSUPPORTED_RESOURCE)
+                        val file = themeContainedFile(store.installationDirectory(ref.installationId), resource.path)
+                        val left = role.ordinal % 3 * targetPx
+                        val top = role.ordinal / 3 * targetPx
+                        regions[role] = ThemeIconRegion(left, top, targetPx, targetPx)
+                        // Cache hits still verify actual bytes; input allocation shares the same total budget.
+                        bitmaps.reserve(resource.byteCount).use {
+                            val bytes = validator.verifiedBytes(file, resource, signal)
+                            if (canvas != null) {
+                                val decoded = validator.decodeImage(bytes, resource.mediaType, targetPx, icon = true, signal = signal)
+                                try {
+                                    val scale = minOf(targetPx.toFloat() / decoded.width, targetPx.toFloat() / decoded.height)
+                                    val width = (decoded.width * scale).toInt().coerceIn(1, targetPx)
+                                    val height = (decoded.height * scale).toInt().coerceIn(1, targetPx)
+                                    val x = left + (targetPx - width) / 2
+                                    val y = top + (targetPx - height) / 2
+                                    canvas.drawBitmap(decoded, null, Rect(x, y, x + width, y + height), paint)
+                                } finally { decoded.recycle() }
+                            }
+                        }
+                    }
+                    signal.throwIfCanceled()
+                    val image = cached ?: run {
+                        immutable = checkNotNull(mutable).copy(Bitmap.Config.ARGB_8888, false)
+                            ?: themeFail(ThemeIssue.LOW_MEMORY)
+                        signal.throwIfCanceled()
+                        val published = bitmaps.publish(key, checkNotNull(immutable), checkNotNull(reservation), manifest.palette.textPrimary)
+                        immutable = null
+                        published
+                    }
+                    cached = image
+                    val atlas = ThemeIconAtlas(image, regions)
+                    cached = null
+                    atlas
+                } finally {
+                    cached?.close()
+                    immutable?.recycle()
+                    mutable?.recycle()
+                    reservation?.close()
                 }
             }
         }

@@ -38,9 +38,11 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -80,6 +82,7 @@ class LibraryStartupRetryTest {
                 models.forEach { model ->
                     field<Job?>(model, "observers")?.join()
                     field<Job?>(model, "retiringObservers")?.join()
+                    field<Job?>(model, "leaseJob")?.join()
                 }
                 if (::application.isInitialized) {
                     application.backups.closeForOwner()
@@ -119,6 +122,50 @@ class LibraryStartupRetryTest {
         assertEquals(1, counted.initializations.get())
         assertEquals(1, counted.overviews.get())
         assertSame(first, firstStartup())
+
+        val retained = checkNotNull(model.uiState.value.page).view
+        val exclusiveEntered = CompletableDeferred<Unit>()
+        val exclusiveRelease = CompletableDeferred<Unit>().also { initializationReleases += it }
+        val exclusive = ioScope.async {
+            val admissionStarted = System.nanoTime()
+            while (true) {
+                try {
+                    application.backupMutationBarrier.exclusively {
+                        exclusiveEntered.complete(Unit)
+                        exclusiveRelease.await()
+                    }
+                    break
+                } catch (failure: BackupException) {
+                    // Page publication can precede a short metadata writer's exit. Only rejected
+                    // fixture admission may retry; an entered owner's failure remains its result.
+                    if (failure.issue != BackupIssue.BUSY || exclusiveEntered.isCompleted ||
+                        System.nanoTime() - admissionStarted >= TimeUnit.SECONDS.toNanos(10L)) throw failure
+                    yield()
+                }
+            }
+        }
+        try {
+            awaitCondition { exclusiveEntered.isCompleted || exclusive.isCompleted }
+            if (!exclusiveEntered.isCompleted) fromIo { exclusive.await() }
+            check(exclusiveEntered.isCompleted)
+            val closing = field<Job>(model, "leaseJob")
+            model.onHidden()
+            awaitCondition { closing.isCompleted }
+            assertEquals(LibraryIssue.STORAGE_UNAVAILABLE, model.uiState.value.issue)
+            assertNotNull(fromIo { application.library.dao.view(retained.viewId) })
+            // Another explicit visibility cannot pass the still-unretired metadata while backup owns storage.
+            model.onVisible()
+            awaitState(model) { !it.loading && it.issue == LibraryIssue.BUSY }
+            assertEquals(2, counted.opens.get())
+            assertNotNull(fromIo { application.library.dao.view(retained.viewId) })
+        } finally {
+            exclusiveRelease.complete(Unit)
+            fromIo { exclusive.await() }
+        }
+        model.reload()
+        awaitState(model) { !it.loading && it.page != null && it.issue == null && counted.opens.get() == 3 }
+        assertFalse(retained.viewId == model.uiState.value.page?.view?.viewId)
+        assertNull(fromIo { application.library.dao.view(retained.viewId) })
     }
 
     @Test(timeout = 30_000L)

@@ -20,12 +20,21 @@ DOWNLOAD_ATTEMPTS = 3
 DOWNLOAD_BUDGET_SECONDS = 180
 DOWNLOAD_TIMEOUT_SECONDS = 60
 DOWNLOAD_RETRY_DELAYS = (1, 2)
+METADATA_ATTEMPTS = 3
+METADATA_BUDGET_SECONDS = 60
+METADATA_RETRY_DELAYS = (1, 2)
 
 
 def download_timeout(deadline):
     remaining = deadline - time.monotonic()
     require(remaining > 0, 'Artifact download exceeded retry budget')
     return min(DOWNLOAD_TIMEOUT_SECONDS, remaining)
+
+
+def metadata_timeout(deadline):
+    remaining = deadline - time.monotonic()
+    require(remaining > 0, 'GitHub metadata GET exceeded retry budget')
+    return min(METADATA_BUDGET_SECONDS, remaining)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -46,13 +55,30 @@ class GitHub:
                    'Accept': 'application/vnd.github+json', 'Content-Type': 'application/octet-stream' if binary else 'application/json'}
         body = data if binary else None if data is None else json.dumps(data).encode()
         request = urllib.request.Request(host + path, method=method, headers=headers, data=body)
-        try:
-            with urllib.request.build_opener(NoRedirect).open(request, timeout=60) as response:
-                content = response.read(MAX_ARCHIVE_BYTES + 1)
-                require(len(content) <= MAX_ARCHIVE_BYTES, 'GitHub response exceeds size limit')
-                return json.loads(content) if content else None
-        except urllib.error.HTTPError as error:
-            raise ValueError(f'GitHub {method} failed: HTTP {error.code}') from None
+        metadata_get = method == 'GET' and data is None and not binary and not upload
+        # Retries share the original request budget; writes and binary transfers keep their own contract.
+        deadline = time.monotonic() + METADATA_BUDGET_SECONDS if metadata_get else None
+        attempts = METADATA_ATTEMPTS if metadata_get else 1
+        for attempt in range(attempts):
+            try:
+                timeout = metadata_timeout(deadline) if metadata_get else 60
+                with urllib.request.build_opener(NoRedirect).open(request, timeout=timeout) as response:
+                    content = response.read(MAX_ARCHIVE_BYTES + 1)
+                    require(len(content) <= MAX_ARCHIVE_BYTES, 'GitHub response exceeds size limit')
+                    value = json.loads(content) if content else None
+                    if metadata_get:
+                        metadata_timeout(deadline)
+                    return value
+            except urllib.error.HTTPError as error:
+                retry = metadata_get and error.code in (502, 503, 504)
+                message = f'GitHub {method} failed: HTTP {error.code}'
+                error.close()
+            if not retry or attempt + 1 == attempts:
+                raise ValueError(message) from None
+            delay = METADATA_RETRY_DELAYS[attempt]
+            require(time.monotonic() + delay < deadline, 'GitHub metadata GET exceeded retry budget')
+            print(f'GitHub metadata GET retry {attempt + 2}/{attempts}', flush=True)
+            time.sleep(delay)
 
     def get(self, path):
         return self.request('GET', '/repos/' + REPOSITORY + path)

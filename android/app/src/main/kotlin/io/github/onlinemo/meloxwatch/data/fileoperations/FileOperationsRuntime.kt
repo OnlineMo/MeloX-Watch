@@ -11,6 +11,10 @@ import io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor
 import io.github.onlinemo.meloxwatch.data.library.RoomLocalLibraryRepository
 import io.github.onlinemo.meloxwatch.data.local.LocalProviderIo
 import io.github.onlinemo.meloxwatch.data.local.SourceReadException
+import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
+import io.github.onlinemo.meloxwatch.data.local.AndroidLocalSources
+import io.github.onlinemo.meloxwatch.data.local.AudioTagReader
+import io.github.onlinemo.meloxwatch.data.local.AudioTextTags
 import io.github.onlinemo.meloxwatch.data.queue.RoomQueueStore
 import io.github.onlinemo.meloxwatch.data.storage.FileStoragePhysical
 import io.github.onlinemo.meloxwatch.data.storage.StorageCategory
@@ -60,6 +64,7 @@ class FileOperationsRuntime(
     private val validateRead: suspend (LocalReadDescriptor) -> LocalReadDescriptor,
     private val requireFileMutationReady: () -> Unit,
     private val progressScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val relatedLyricsSources: io.github.onlinemo.meloxwatch.data.local.LocalSourceAccess = AndroidLocalSources(context, io),
 ) {
     private data class Components(val journal: FileOperationJournal, val guard: FileOperationMutationGuard,
         val library: RoomFileOperationLibrary, val repository: FileOperationsRepository, val selections: FileSelectionDraftOwner)
@@ -110,7 +115,51 @@ class FileOperationsRuntime(
     suspend fun restoreIndex(operationId: String) = initialized().repository.restoreIndex(operationId)
     suspend fun readProgress(operationId: String) = initialized().repository.readProgress(operationId)
     suspend fun operationPreview(operationId: String) = initialized().repository.operationPreview(operationId)
+    internal suspend fun hasOperation(operationId: String) = initialized().repository.hasOperation(operationId)
     suspend fun tagDifferences(operationId: String, unitKey: String) = initialized().repository.tagDifferences(operationId, unitKey)
+    suspend fun readTagFields(selected: FileSelectedTrack, viewRevision: Long): FileTagReadResult {
+        if (viewRevision < 0L || viewRevision > library.overview().revision) throw FileOperationException(FileOperationIssue.SOURCE_CHANGED)
+        return initialized().repository.readTagFields(selected) { descriptor ->
+            val before = validateRead(descriptor)
+            val result = try {
+                val facts = readTagsFromDescriptor(before) { input, signal -> AudioTagFileCodec().inspect(input, signal) }
+                FileTagReadResult(selected, facts.values, writableFormat = true)
+            } catch (unsupported: FileOperationException) {
+                if (unsupported.issue != FileOperationIssue.UNSUPPORTED_FORMAT) throw unsupported
+                val tags = readTagsFromDescriptor(before, AudioTagReader::readText)
+                FileTagReadResult(selected, textTagFields(tags), writableFormat = false)
+            }
+            if (validateRead(descriptor) != before) throw FileOperationException(FileOperationIssue.SOURCE_CHANGED)
+            result
+        }
+    }
+
+    suspend fun commitTrackDisplayName(key: TrackKey, expectedRevision: Long, name: String?, stillCurrent: () -> Boolean): io.github.onlinemo.meloxwatch.data.library.TrackDisplayNameSnapshot {
+        val ready = initialized()
+        return ready.guard.originalMutation {
+            requireFileMutationReady()
+            if (!stillCurrent()) throw LibraryException(LibraryIssue.CONFLICT)
+            library.commitTrackDisplayName(key, expectedRevision, name, stillCurrent)
+        }
+    }
+
+    private suspend fun <T> readTagsFromDescriptor(descriptor: LocalReadDescriptor, read: (java.io.InputStream, CancellationSignal) -> T): T =
+        io.read { signal ->
+            context.contentResolver.openAssetFileDescriptor(AndroidLocalSources.contentUri(descriptor.location.uri), "r", signal)?.use { file ->
+                file.createInputStream().use { read(it, signal) }
+            } ?: throw SourceReadException(SourceReadIssue.SOURCE_UNAVAILABLE)
+        }
+
+    private fun textTagFields(tags: AudioTextTags): Map<AudioTagField, List<String>?> = java.util.Collections.unmodifiableMap(mapOf(
+        AudioTagField.TITLE to tags.title?.let(::listOf),
+        AudioTagField.ARTISTS to tags.artists.takeIf { it.isNotEmpty() }?.toList(),
+        AudioTagField.ALBUM to tags.album?.let(::listOf),
+        AudioTagField.ALBUM_ARTIST to tags.albumArtist?.let(::listOf),
+        AudioTagField.TRACK_NUMBER to tags.trackNumber?.let(::listOf),
+        AudioTagField.DISC_NUMBER to tags.discNumber?.let(::listOf),
+        AudioTagField.YEAR to tags.year?.let(::listOf),
+        AudioTagField.GENRE to tags.genre?.let(::listOf),
+    ).mapValues { (_, values) -> values?.let { java.util.Collections.unmodifiableList(it) } })
     suspend fun items(operationId: String, afterOrdinal: Long? = null, limit: Int = FileOperationLimits.PAGE_SIZE) = initialized().repository.items(operationId, afterOrdinal, limit)
     suspend fun pending(afterOperationId: String? = null, limit: Int = FileOperationLimits.PAGE_SIZE) = initialized().repository.pending(afterOperationId, limit)
     suspend fun ignoredTracks(afterTrackId: String? = null, limit: Int = FileOperationLimits.PAGE_SIZE) = initialized().library.ignoredTracks(afterTrackId, limit)
@@ -178,6 +227,8 @@ class FileOperationsRuntime(
     suspend fun selectAllDraft(draft: FileSelectionDraft, selected: Boolean) = initialized().selections.selectAll(draft, selected)
     suspend fun selectionMembership(draft: FileSelectionDraft, keys: List<TrackKey>) = initialized().selections.membership(draft, keys)
     suspend fun selectionProducer(draft: FileSelectionDraft) = initialized().selections.producer(draft)
+    suspend fun selectionDraftPage(draft: FileSelectionDraft, after: io.github.onlinemo.meloxwatch.data.library.LibraryCursor? = null,
+        before: io.github.onlinemo.meloxwatch.data.library.LibraryCursor? = null) = initialized().selections.page(draft, after, before)
     suspend fun closeSelectionDraft(draft: FileSelectionDraft) = initialized().selections.close(draft)
     suspend fun hasPendingSource(sourceId: String): Boolean {
         val ready = initialized()
@@ -315,7 +366,8 @@ class FileOperationsRuntime(
                     val queueReferences = RoomFileOperationQueueReferences(library, bridge, queues, validateRead, journal, io)
                     val repository = FileOperationsRepository(bridge, journal, io, guard,
                         RoutingFileOperationAdapter(SafOriginalFileAdapter(context), AppCopyDeletionAdapter(context), MediaStoreOriginalDeletionAdapter(context)),
-                        ServiceClosingFileOperationGate(host), queueReferences, requireFileMutationReady, ::refreshState, systemDeletion)
+                        ServiceClosingFileOperationGate(host), queueReferences, requireFileMutationReady, ::refreshState, systemDeletion,
+                        FileRelatedLyricsResolver(relatedLyricsSources)::resolve)
                     synchronizeSystemDeletion(journal)
                     Components(journal, guard, bridge, repository, FileSelectionDraftOwner(library, journal, io)).also {
                         components = it

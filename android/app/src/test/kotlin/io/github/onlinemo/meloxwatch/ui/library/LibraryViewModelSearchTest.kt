@@ -14,6 +14,8 @@ import io.github.onlinemo.meloxwatch.data.database.MeloXDatabase
 import io.github.onlinemo.meloxwatch.data.library.LibraryCursor
 import io.github.onlinemo.meloxwatch.data.library.LibraryException
 import io.github.onlinemo.meloxwatch.data.library.LibraryFolder
+import io.github.onlinemo.meloxwatch.data.library.LibraryGroupKind
+import io.github.onlinemo.meloxwatch.data.library.LibraryGroupPage
 import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
 import io.github.onlinemo.meloxwatch.data.library.LibraryLimits
 import io.github.onlinemo.meloxwatch.data.library.LibraryOverview
@@ -25,6 +27,7 @@ import io.github.onlinemo.meloxwatch.data.library.LibraryViewToken
 import io.github.onlinemo.meloxwatch.data.library.LocalAudioMetadata
 import io.github.onlinemo.meloxwatch.data.library.LocalLibraryRepository
 import io.github.onlinemo.meloxwatch.data.library.RoomLocalLibraryRepository
+import io.github.onlinemo.meloxwatch.data.library.RoomPlaylistFences
 import io.github.onlinemo.meloxwatch.data.local.LocalGrantObservation
 import io.github.onlinemo.meloxwatch.data.local.LocalNodeKind
 import io.github.onlinemo.meloxwatch.data.local.LocalSourceKind
@@ -35,8 +38,24 @@ import io.github.onlinemo.meloxwatch.data.scan.MetadataOutcome
 import io.github.onlinemo.meloxwatch.data.scan.ScanCounters
 import io.github.onlinemo.meloxwatch.data.scan.ScanCoverage
 import io.github.onlinemo.meloxwatch.data.scan.ScanMode
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistLimits
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistMutation
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistMutationRequest
+import io.github.onlinemo.meloxwatch.data.playlists.PlaylistReference
+import io.github.onlinemo.meloxwatch.data.playlists.RoomPlaylistRepository
+import io.github.onlinemo.meloxwatch.data.queue.QueueInputPage
+import io.github.onlinemo.meloxwatch.data.queue.QueuePageSource
+import io.github.onlinemo.meloxwatch.data.queue.QueueReplacementRequest
+import io.github.onlinemo.meloxwatch.model.FrozenQueueView
 import io.github.onlinemo.meloxwatch.model.LibraryListContext
+import io.github.onlinemo.meloxwatch.model.QueueEntry
+import io.github.onlinemo.meloxwatch.model.QueueMode
+import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
+import io.github.onlinemo.meloxwatch.model.TrackKey
+import io.github.onlinemo.meloxwatch.playback.LibraryQueueAction
+import io.github.onlinemo.meloxwatch.playback.LibraryQueueCommand
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -52,6 +71,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -76,6 +96,7 @@ class LibraryViewModelSearchTest {
     private lateinit var database: MeloXDatabase
     private lateinit var library: RoomLocalLibraryRepository
     private lateinit var controlled: ControlledLibrary
+    @Volatile private var fixtureElapsedMs = 1_000L
     private var fixtureEpochMs = 1_790_000_000_000L
     private val models = mutableListOf<LibraryViewModel>()
     private val stores = mutableListOf<ViewModelStore>()
@@ -86,7 +107,7 @@ class LibraryViewModelSearchTest {
         assertTrue(app.backups.startup.value is BackupStartupState.Ready)
         database = Room.databaseBuilder(app, MeloXDatabase::class.java, File(temporaryFolder.root, "search.db").absolutePath)
             .setDriver(BundledSQLiteDriver()).addMigrations(MeloXDatabase.MIGRATION_1_2).build()
-        library = RoomLocalLibraryRepository(database, { 1_000L }, { fixtureEpochMs })
+        library = RoomLocalLibraryRepository(database, { fixtureElapsedMs }, { fixtureEpochMs })
         library.initialize()
         controlled = ControlledLibrary(library)
     }
@@ -98,6 +119,103 @@ class LibraryViewModelSearchTest {
             stores.forEach { it.clear() }
             if (::controlled.isInitialized) awaitCondition { controlled.activeCount == 0 }
         } finally { if (::database.isInitialized) database.close() }
+    }
+
+    @Test(timeout = 30_000L)
+    fun artistAlbumsOpenCompleteCollectionsAndRestoreTheirSourceAfterDetailAndRecreation() = runBlocking {
+        index(listOf(Fixture("a-shared.mp3", "A shared", "Artist A", "Shared", "Various artists"),
+            Fixture("b-shared.mp3", "B shared", "Artist B", "Shared", "Various artists"),
+            Fixture("solo.mp3", "Solo", "Artist A", "Solo", "Artist A")))
+        val saved = SavedStateHandle()
+        val first = visibleModel(saved)
+        first.show(LibraryScreen.ARTISTS)
+        val root = awaitState(first) { !it.loading && it.groupPage != null }
+        val artist = checkNotNull(root.groupPage).groups.single { it.title == "Artist A" }
+        first.openGroup(artist, LibraryGroupKind.ARTIST, checkNotNull(root.groupPage).view, checkNotNull(root.groupPageOwner))
+        var artistPage = awaitState(first) { !it.loading && it.isArtistGroup && it.groupPage != null }
+        val artistScrollId = artistPage.browseScrollId
+        val artistOwner = first.navigation.value
+        assertEquals(setOf("A shared", "Solo"), artistPage.page?.tracks?.map { it.title }?.toSet())
+        val shared = checkNotNull(artistPage.groupPage).groups.single { it.title == "Shared" }
+        assertEquals(1L, shared.trackCount)
+        first.openDetail(checkNotNull(artistPage.page).tracks.first())
+        assertTrue(first.back())
+        assertEquals(artistPage.groupPage?.view, first.uiState.value.groupPage?.view)
+        first.openGroup(shared, LibraryGroupKind.ALBUM, checkNotNull(artistPage.groupPage).view, artistOwner)
+        assertEquals(artist.key, first.uiState.value.query.artistKey)
+        artistPage = first.uiState.value
+        first.openGroup(shared, LibraryGroupKind.ALBUM, checkNotNull(artistPage.groupPage).view, checkNotNull(artistPage.groupPageOwner))
+        assertFalse(artistOwner.isCurrent)
+        val albumPage = awaitState(first) { !it.loading && it.query.albumKey == shared.key && it.page != null }
+        assertNull(albumPage.query.artistKey)
+        assertEquals(2L, albumPage.page?.view?.totalCount)
+        assertEquals(setOf("A shared", "B shared"), albumPage.page?.tracks?.map { it.title }?.toSet())
+        assertNull(albumPage.playDraft)
+        first.openDetail(checkNotNull(albumPage.page).tracks.first())
+        assertTrue(first.back())
+        assertEquals(shared.key, first.uiState.value.query.albumKey)
+        first.onHidden()
+        awaitCondition { controlled.activeCount == 0 }
+
+        val restored = model(SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) }))
+        restored.onVisible()
+        awaitState(restored) { !it.loading && it.query.albumKey == shared.key && it.page != null }
+        val albumOwner = restored.navigation.value
+        assertTrue(restored.back())
+        assertFalse(albumOwner.isCurrent)
+        val returnedArtist = awaitState(restored) { !it.loading && it.isArtistGroup && it.groupPage != null }
+        assertEquals(artistScrollId, returnedArtist.browseScrollId)
+        assertEquals(artist.key, returnedArtist.query.artistKey)
+        assertEquals(setOf("Shared", "Solo"), returnedArtist.groupPage?.groups?.map { it.title }?.toSet())
+        assertEquals(setOf("A shared", "Solo"), returnedArtist.page?.tracks?.map { it.title }?.toSet())
+        assertTrue(restored.back())
+        val returnedRoot = awaitState(restored) { !it.loading && it.screen == LibraryScreen.ARTISTS && it.groupPage != null }
+        assertEquals(root.browseScrollId, returnedRoot.browseScrollId)
+        assertEquals(1, controlled.maximumActiveCount)
+    }
+
+    @Test(timeout = 30_000L)
+    fun artistAlbumReturnPreservesPagedWindowsAndRetiresLateGroupReplies() = runBlocking {
+        index((0..204).map { Fixture("artist-$it.mp3", "Track $it", "Artist", "Album %03d".format(it), "Artist") })
+        val model = visibleModel()
+        model.show(LibraryScreen.ARTISTS)
+        val root = awaitState(model) { !it.loading && it.groupPage != null }
+        val artist = checkNotNull(root.groupPage).groups.single()
+        model.openGroup(artist, LibraryGroupKind.ARTIST, checkNotNull(root.groupPage).view, checkNotNull(root.groupPageOwner))
+        awaitState(model) { !it.loading && it.isArtistGroup && it.groupPage != null }
+        model.nextPage()
+        val trackWindow = awaitState(model) { !it.loading && it.pageStart == 100L }
+        model.nextGroups(checkNotNull(trackWindow.groupPage).view, checkNotNull(trackWindow.groupPageOwner))
+        val second = awaitState(model) { !it.loading && it.groupAfterKey != null }
+        val sourceAnchor = checkNotNull(second.page).tracks.first().trackKey
+        val sourceScrollId = second.browseScrollId
+        val album = checkNotNull(second.groupPage).groups.first()
+        model.openGroup(album, LibraryGroupKind.ALBUM, checkNotNull(second.groupPage).view, checkNotNull(second.groupPageOwner))
+        awaitState(model) { !it.loading && it.query.albumKey == album.key && it.page != null }
+        assertTrue(model.back())
+        val returned = awaitState(model) { !it.loading && it.isArtistGroup && it.groupPage != null }
+        assertEquals(sourceScrollId, returned.browseScrollId)
+        assertEquals(second.groupAfterKey, returned.groupAfterKey)
+        assertEquals(second.groupPage?.groups, returned.groupPage?.groups)
+        assertEquals(checkNotNull(second.browseWindowIdentity), returned.browseWindowIdentity)
+        assertEquals(100L, returned.pageStart)
+        assertEquals(sourceAnchor, returned.page?.tracks?.first()?.trackKey)
+
+        val gate = controlled.blockGroups(artist.key)
+        val oldOwner = model.navigation.value
+        model.nextGroups(checkNotNull(returned.groupPage).view, checkNotNull(returned.groupPageOwner))
+        awaitCondition { gate.entered.isCompleted }
+        model.show(LibraryScreen.ALL)
+        assertFalse(oldOwner.isCurrent)
+        assertTrue(checkNotNull(gate.owner).isCancelled)
+        awaitState(model) { !it.loading && it.query == LibraryQuery() && it.page != null }
+        gate.release.complete(Unit)
+        awaitCondition { gate.finished.isCompleted }
+        assertEquals(LibraryQuery(), model.uiState.value.query)
+        assertNull(model.uiState.value.groupPage)
+        assertNull(model.uiState.value.groupAfterKey)
+        assertEquals(205L, model.uiState.value.page?.view?.totalCount)
+        assertEquals(1, controlled.maximumActiveCount)
     }
 
     @Test(timeout = 30_000L)
@@ -119,6 +237,7 @@ class LibraryViewModelSearchTest {
         first.show(LibraryScreen.ALL)
         assertFalse(homeOwner.isCurrent)
         assertEquals(home.page?.view, first.uiState.value.page?.view)
+        awaitState(first) { !it.loading }
         first.nextPage()
         val lastPage = awaitState(first) { !it.loading && it.pageStart == 100L }
         assertTrue(first.back())
@@ -141,6 +260,81 @@ class LibraryViewModelSearchTest {
         assertFalse(restored.uiState.value.canPlay)
         assertFalse(restored.back())
         assertEquals(1, controlled.maximumActiveCount)
+    }
+
+    @Test(timeout = 30_000L)
+    fun expiredHomeReuseAndDetailReloadRequireANewPlayIntentAtTheNewFrozenView() = runBlocking {
+        val original = Fixture("old.mp3", "Original")
+        index(listOf(original))
+        val model = visibleModel()
+        val committed = mutableListOf<LibraryQueueCommand>()
+        model.show(LibraryScreen.ALL)
+        val initial = checkNotNull(awaitState(model) { !it.loading && it.page != null }.page)
+        val selected = initial.tracks.single().trackKey
+        model.preparePlay(selected) { committed += it }
+        val oldDraft = checkNotNull(awaitState(model) { !it.playPreparing && it.playDraft != null }.playDraft)
+        assertTrue(committed.isEmpty())
+
+        fixtureElapsedMs += LibraryLimits.VIEW_LEASE_MS + 1L
+        index(listOf(original, Fixture("new.mp3", "New")))
+        val oldOwner = model.navigation.value
+        model.showLocalHome()
+        assertFalse(oldOwner.isCurrent)
+        assertFalse(model.uiState.value.canPlay)
+        model.confirmPlay(LibraryQueueAction.REPLACE_COMPLETE_LIST) { committed += it }
+        val home = awaitState(model) { !it.loading && it.level == LibraryLevel.LOCAL_HOME &&
+            it.page?.view?.viewId != initial.view.viewId && it.page != null }
+        val fresh = checkNotNull(home.page)
+        assertEquals(selected, fresh.tracks.first().trackKey)
+        assertEquals(2L, fresh.view.totalCount)
+        assertTrue(fresh.view.revision > oldDraft.command.viewRevision)
+        assertNull(home.playDraft)
+        assertTrue(committed.isEmpty())
+        val oldFailure = runCatching { library.validateView(initial.view) }.exceptionOrNull()
+        assertEquals(LibraryIssue.VIEW_EXPIRED, (oldFailure as? LibraryException)?.issue)
+
+        // A valid navigation renews only its held lease, without reopening a collection.
+        fixtureElapsedMs += 100L
+        model.show(LibraryScreen.ALL)
+        assertFalse(model.uiState.value.canPlay)
+        val browse = awaitState(model) { !it.loading && it.level == LibraryLevel.BROWSE }
+        assertEquals(fresh.view, browse.page?.view)
+        assertEquals(fixtureElapsedMs + LibraryLimits.VIEW_LEASE_MS,
+            database.libraryDao().view(fresh.view.viewId)?.expiresElapsedMs)
+
+        model.openDetail(checkNotNull(browse.page).tracks.first())
+        fixtureElapsedMs += LibraryLimits.VIEW_LEASE_MS + 1L
+        model.preparePlay(selected) { committed += it }
+        val expired = awaitState(model) { !it.playPreparing && it.playIssue == LibraryIssue.VIEW_EXPIRED }
+        assertNull(expired.playDraft)
+        assertTrue(committed.isEmpty())
+        model.cancelPlay()
+        model.preparePlay(null, LibraryQueueAction.REPLACE_COMPLETE_LIST) { committed += it }
+        awaitState(model) { !it.playPreparing && it.playIssue == LibraryIssue.VIEW_EXPIRED }
+        assertNull(model.uiState.value.playDraft)
+        assertTrue(committed.isEmpty())
+        model.reload()
+        assertFalse(model.uiState.value.canPlay)
+        model.confirmPlay(LibraryQueueAction.REPLACE_COMPLETE_LIST) { committed += it }
+        val restored = awaitState(model) { !it.loading && it.screen == LibraryScreen.DETAIL &&
+            it.page?.view?.viewId != fresh.view.viewId && it.detail != null }
+        assertEquals(selected, restored.detail?.trackKey)
+        assertNull(restored.playDraft)
+        assertNull(restored.playIssue)
+        assertTrue(committed.isEmpty())
+
+        model.preparePlay(selected) { committed += it }
+        val newDraft = checkNotNull(awaitState(model) { !it.playPreparing && it.playDraft != null }.playDraft)
+        assertEquals(restored.page?.view?.viewId, newDraft.command.viewId)
+        assertTrue(oldDraft.command.operationId != newDraft.command.operationId)
+        assertEquals(initial.view.viewId, oldDraft.command.viewId)
+        assertEquals(initial.view.revision, oldDraft.command.viewRevision)
+        assertEquals(1L, oldDraft.command.viewCount)
+        assertTrue(committed.isEmpty())
+        model.confirmPlay(LibraryQueueAction.REPLACE_COMPLETE_LIST) { committed += it }
+        assertEquals(listOf(newDraft.command), committed)
+        assertEquals(1, controlled.maximumActiveCount)
+        Unit
     }
 
     @Test(timeout = 30_000L)
@@ -377,6 +571,131 @@ class LibraryViewModelSearchTest {
         assertNotNull(LibraryViewModel::class.java.getConstructor(Application::class.java, SavedStateHandle::class.java))
     }
 
+    @Test(timeout = 30_000L)
+    fun favoriteReadReusesTheSameTargetAndLateFailureCannotOverwriteANewerPageOrHiddenState() = runBlocking {
+        val fixtures = (0..100).map { Fixture("song-$it.mp3", "Song $it") }
+        index(fixtures)
+        val fences = RoomPlaylistFences(database)
+        val favorites = RoomPlaylistRepository(database, database.playlistDao(), { 1_000L }, { fixtureEpochMs },
+            processId = "search-favorites", folderFenceVerifier = fences, libraryFenceVerifier = fences)
+        favorites.initialize()
+        val model = visibleModel()
+        val initial = checkNotNull(model.uiState.value.page)
+        val track = initial.tracks.first()
+        suspend fun setFavorite(enabled: Boolean) {
+            val current = checkNotNull(favorites.snapshot(PlaylistLimits.FAVORITES_ID))
+            favorites.apply(PlaylistMutationRequest("search-favorite:${UUID.randomUUID()}", current.playlistId,
+                current.revision, PlaylistMutation.SetFavorite(PlaylistReference(trackKey = track.trackKey), enabled)))
+        }
+        val first = controlled.blockFavorites(LibraryIssue.STORAGE_UNAVAILABLE)
+        setFavorite(true)
+        awaitCondition { first.entered.isCompleted }
+        index(fixtures + Fixture("extra.mp3", "Extra"))
+        awaitState(model) { it.hasNewData && it.overview?.revision != initial.view.revision }
+        assertEquals(1, controlled.favoriteRefreshCalls)
+        assertTrue(checkNotNull(first.owner).isActive)
+
+        setFavorite(false)
+        val updated = awaitState(model) { !it.loading && it.page?.favoriteSnapshot == it.overview?.favoriteSnapshot &&
+            it.page?.favoriteSnapshot != initial.favoriteSnapshot }
+        assertEquals(2, controlled.favoriteRefreshCalls)
+        assertTrue(checkNotNull(first.owner).isCancelled)
+        assertEquals(initial.view, updated.page?.view)
+        assertEquals(initial.nextCursor, updated.page?.nextCursor)
+        first.release.complete(Unit)
+        awaitCondition { first.finished.isCompleted }
+        assertNull(model.uiState.value.favoriteProjectionIssue)
+        assertEquals(updated.page, model.uiState.value.page)
+
+        val hidden = controlled.blockFavorites()
+        setFavorite(true)
+        awaitCondition { hidden.entered.isCompleted }
+        model.onHidden()
+        hidden.release.complete(Unit)
+        awaitCondition { hidden.finished.isCompleted }
+        assertTrue(checkNotNull(hidden.owner).isCancelled)
+        assertEquals(updated.page, model.uiState.value.page)
+        assertNull(model.uiState.value.favoriteProjectionIssue)
+    }
+
+    @Test(timeout = 30_000L)
+    fun explicitCompletePlayAndRandomFreezeModeBeforeCommitAndReuseItOnRetry() = runBlocking {
+        index((0..100).map { Fixture("song-$it.mp3", "Song $it") })
+        val model = visibleModel()
+        val page = checkNotNull(model.uiState.value.page)
+        val committed = mutableListOf<LibraryQueueCommand>()
+        val navigation = mutableListOf<() -> Boolean>()
+        val dispatch: (LibraryQueueCommand) -> Unit = { command ->
+            committed += command
+            navigation += model.capturePlayNavigation(command)
+        }
+        for (action in listOf(LibraryQueueAction.REPLACE_COMPLETE_LIST, LibraryQueueAction.REPLACE_SHUFFLED_LIST)) {
+            val captured = QueueMode(shuffle = action == LibraryQueueAction.REPLACE_COMPLETE_LIST,
+                repeat = QueueRepeatMode.SINGLE, cycleLimit = 3)
+            seedQueue(captured)
+            model.cancelPlay()
+            model.preparePlay(null, action, dispatch)
+            val draft = checkNotNull(awaitState(model) { !it.playPreparing && it.playDraft?.submittedAction == action }.playDraft)
+            assertEquals(captured.copy(shuffle = action == LibraryQueueAction.REPLACE_SHUFFLED_LIST), draft.command.mode)
+            assertEquals(page.view.viewId, draft.command.viewId)
+            assertEquals(101L, draft.command.viewCount)
+            assertEquals(draft.command, committed.last())
+            assertTrue(navigation.last().invoke())
+
+            seedQueue(QueueMode(shuffle = !draft.command.mode.shuffle, repeat = QueueRepeatMode.LIST, cycleLimit = 7))
+            model.confirmPlay(action, dispatch)
+            assertEquals(draft.command, committed.last())
+            assertEquals(draft.command, model.uiState.value.playDraft?.command)
+            assertTrue(navigation.last().invoke())
+        }
+        val captured = QueueMode(shuffle = true, repeat = QueueRepeatMode.SINGLE, cycleLimit = 4)
+        seedQueue(captured)
+        model.cancelPlay()
+        assertTrue(navigation.all { !it.invoke() })
+        model.preparePlay(page.tracks.first().trackKey, onCommit = dispatch)
+        val row = checkNotNull(awaitState(model) { !it.playPreparing && it.playDraft != null }.playDraft)
+        assertEquals(captured, row.command.mode)
+        assertFalse(model.capturePlayNavigation(row.command).invoke())
+        model.confirmPlay(LibraryQueueAction.INSERT_AND_PLAY, dispatch)
+        val cancelledNavigation = navigation.last()
+        assertTrue(cancelledNavigation())
+        model.cancelPlay()
+        assertFalse(cancelledNavigation())
+
+        val selected = page.tracks.first().trackKey
+        model.preparePlay(selected, LibraryQueueAction.INSERT_AND_PLAY, dispatch)
+        awaitState(model) { !it.playPreparing && it.playDraft?.submittedAction == LibraryQueueAction.INSERT_AND_PLAY }
+        val hiddenNavigation = navigation.last()
+        val owner = model.navigation.value
+        assertTrue(hiddenNavigation())
+        assertFalse(cancelledNavigation())
+        model.onHidden()
+        assertTrue(owner.isCurrent)
+        assertFalse(hiddenNavigation())
+        model.onVisible()
+        awaitState(model) { !it.loading && it.page != null && it.page.view != page.view }
+        assertSame(owner, model.navigation.value)
+        assertFalse(hiddenNavigation())
+
+        model.preparePlay(selected, LibraryQueueAction.INSERT_AND_PLAY, dispatch)
+        awaitState(model) { !it.playPreparing && it.playDraft?.submittedAction == LibraryQueueAction.INSERT_AND_PLAY }
+        assertTrue(navigation.last().invoke())
+        assertFalse(hiddenNavigation())
+        model.show(LibraryScreen.ALL)
+        assertFalse(owner.isCurrent)
+        assertFalse(navigation.last().invoke())
+    }
+
+    private suspend fun seedQueue(mode: QueueMode) {
+        val previous = app.queues.snapshot()
+        val view = FrozenQueueView("mode-view:${UUID.randomUUID()}", 1L, 1L)
+        val entry = QueueEntry("mode-entry:${UUID.randomUUID()}", TrackKey(TrackKey.LOCAL_PROVIDER, "mode-track"), 0L, 0L)
+        app.queues.replace(QueueReplacementRequest("mode-replace:${UUID.randomUUID()}", previous?.generationId,
+            previous?.queueRevision ?: 0L, view, mode), QueuePageSource { offset, _ ->
+            QueueInputPage(view, offset, if (offset == 0L) listOf(entry) else emptyList())
+        })
+    }
+
     private fun model(saved: SavedStateHandle = SavedStateHandle()): LibraryViewModel {
         val store = ViewModelStore().also { stores += it }
         val factory = object : ViewModelProvider.Factory {
@@ -414,7 +733,8 @@ class LibraryViewModelSearchTest {
         while (!predicate()) { Shadows.shadowOf(Looper.getMainLooper()).idle(); delay(1L) }
     }
 
-    private data class Fixture(val filename: String, val title: String, val artist: String? = null, val album: String? = null)
+    private data class Fixture(val filename: String, val title: String, val artist: String? = null, val album: String? = null,
+        val albumArtist: String? = null)
 
     private suspend fun index(fixtures: List<Fixture>) {
         val source = library.registerSource(LocalSourceSpec("search-source", LocalSourceKind.TREE,
@@ -429,7 +749,8 @@ class LibraryViewModelSearchTest {
                 "content://search-fixture.invalid/document/audio-$index", "root", fixture.filename, "audio/mpeg",
                 LocalNodeKind.AUDIO, sizeBytes = 128L, providerContentToken = "native:audio-$index:1") })
             library.commitMetadata(token, batch.map { (index, fixture) -> MetadataOutcome("audio-$index",
-                LocalAudioMetadata(title = fixture.title, artist = fixture.artist, album = fixture.album, durationMs = 120_000L)) })
+                LocalAudioMetadata(title = fixture.title, artist = fixture.artist, album = fixture.album,
+                    albumArtist = fixture.albumArtist, durationMs = 120_000L)) })
         }
         while (true) {
             val directory = library.nextDirectory(token) ?: break
@@ -468,12 +789,16 @@ class LibraryViewModelSearchTest {
         private val gates = mutableListOf<Gate>()
         private var pendingPage: Gate? = null
         private var pendingClose: Gate? = null
+        private var pendingFavorites: Gate? = null
+        private var pendingGroups: Pair<String, Gate>? = null
+        private var favoriteReads = 0
         private var subscriptions = 0
         private var maximum = 0
         val activeCount: Int get() = synchronized(lock) { live.size }
         val maximumActiveCount: Int get() = synchronized(lock) { maximum }
         val openedSearches: List<String> get() = synchronized(lock) { opened.toList() }
         val overviewSubscriptionCount: Int get() = synchronized(lock) { subscriptions }
+        val favoriteRefreshCalls: Int get() = synchronized(lock) { favoriteReads }
 
         override fun observeOverview(): Flow<LibraryOverview> = actual.observeOverview().onStart {
             synchronized(lock) { subscriptions += 1 }
@@ -505,6 +830,20 @@ class LibraryViewModelSearchTest {
             return page
         }
 
+        override suspend fun groups(view: LibraryViewToken, kind: LibraryGroupKind, afterKey: String?, limit: Int): LibraryGroupPage {
+            val gate = synchronized(lock) { pendingGroups?.takeIf {
+                it.first == view.query.artistKey && kind == LibraryGroupKind.ALBUM && afterKey != null
+            }?.also { pendingGroups = null }?.second }
+            val page = actual.groups(view, kind, afterKey, limit)
+            if (gate != null) {
+                val owner = checkNotNull(currentCoroutineContext()[Job])
+                gate.owner = owner
+                owner.invokeOnCompletion { gate.finished.complete(Unit) }
+                withContext(NonCancellable) { gate.entered.complete(Unit); gate.release.await() }
+            }
+            return page
+        }
+
         override suspend fun closeView(viewId: String) {
             val gate = synchronized(lock) { pendingClose?.takeIf {
                 it.search == live[viewId]?.query?.search
@@ -517,11 +856,36 @@ class LibraryViewModelSearchTest {
             finally { synchronized(lock) { live.remove(viewId) } }
         }
 
+        override suspend fun refreshFavorites(page: LibraryPage): LibraryPage {
+            val gate = synchronized(lock) {
+                favoriteReads += 1
+                pendingFavorites.also { pendingFavorites = null }
+            }
+            val result = actual.refreshFavorites(page)
+            if (gate != null) {
+                val owner = checkNotNull(currentCoroutineContext()[Job])
+                gate.owner = owner
+                owner.invokeOnCompletion { gate.finished.complete(Unit) }
+                withContext(NonCancellable) {
+                    gate.entered.complete(Unit)
+                    gate.release.await()
+                    gate.failure?.let { throw LibraryException(it) }
+                }
+            }
+            return result
+        }
+
         fun blockPage(search: String, afterOnly: Boolean = false, failure: LibraryIssue? = null): Gate = synchronized(lock) {
             Gate(search, afterOnly, failure).also { pendingPage = it; gates += it }
         }
+        fun blockGroups(artistKey: String): Gate = synchronized(lock) {
+            Gate("").also { pendingGroups = artistKey to it; gates += it }
+        }
         fun blockClose(search: String): Gate = synchronized(lock) {
             Gate(search).also { pendingClose = it; gates += it }
+        }
+        fun blockFavorites(failure: LibraryIssue? = null): Gate = synchronized(lock) {
+            Gate("", failure = failure).also { pendingFavorites = it; gates += it }
         }
         fun releaseAll() = synchronized(lock) { gates.forEach { it.release.complete(Unit) } }
     }

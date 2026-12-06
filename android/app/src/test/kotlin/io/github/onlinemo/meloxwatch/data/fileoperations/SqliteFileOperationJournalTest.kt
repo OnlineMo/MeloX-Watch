@@ -125,6 +125,154 @@ class SqliteFileOperationJournalTest : FileOperationPhysicalTestFixture() {
         }
     }
 
+    @Test fun schemaOneAllSelectedExceptionsRemainReadableAndReselectedTailSurvivesReopen() {
+        val file = File(temporaryFolder.root, "journal-selection-order.db")
+        val initial = FileSelectionDraft(UUID.randomUUID().toString(), FileSelectionToken("selection-order-view", 1L, 3L))
+        val first = FileSelectedTrack(indexTarget(0L).trackKey, null, null)
+        val second = FileSelectedTrack(indexTarget(1L).trackKey, null, null)
+        val third = FileSelectedTrack(indexTarget(2L).trackKey, null, null)
+        var draft = initial
+        SqliteFileOperationJournal.open(file).use { journal ->
+            journal.createSelectionDraft(draft)
+            draft = journal.selectAllDraft(draft.draftId, draft.revision, true)
+            draft = journal.toggleSelectionDraft(draft.draftId, draft.revision, first)
+        }
+        BundledSQLiteDriver().open(file.absolutePath).use { connection ->
+            connection.prepare("PRAGMA user_version").use { query -> check(query.step()); assertEquals(1L, query.getLong(0)) }
+            connection.prepare("SELECT ordinal,schemaVersion FROM file_draft_tracks").use { query ->
+                check(query.step()); assertEquals(0L, query.getLong(0)); assertEquals(1L, query.getLong(1)) }
+        }
+        SqliteFileOperationJournal.open(file).use { reopened ->
+            assertEquals(draft, reopened.selectionDraft(draft.draftId))
+            assertEquals(setOf(first.trackKey), reopened.draftExceptions(draft.draftId, draft.revision, listOf(first.trackKey)))
+            assertTrue(reopened.selectedDraftTailPage(draft.draftId, draft.revision, null).isEmpty())
+            draft = reopened.toggleSelectionDraft(draft.draftId, draft.revision, first)
+            draft = reopened.toggleSelectionDraft(draft.draftId, draft.revision, second)
+            draft = reopened.toggleSelectionDraft(draft.draftId, draft.revision, second)
+        }
+        BundledSQLiteDriver().open(file.absolutePath).use { connection ->
+            connection.prepare("SELECT ordinal,schemaVersion FROM file_draft_tracks").use { query ->
+                var rows = 0
+                while (query.step()) { assertTrue(query.getLong(0) < 0L); assertEquals(2L, query.getLong(1)); rows++ }
+                assertEquals(2, rows)
+            }
+        }
+        SqliteFileOperationJournal.open(file).use { reopened ->
+            assertEquals(draft, reopened.selectionDraft(draft.draftId))
+            val keys = listOf(first.trackKey, second.trackKey, third.trackKey)
+            assertEquals(3L, draft.selectedCount)
+            assertTrue(reopened.draftExceptions(draft.draftId, draft.revision, keys).isEmpty())
+            assertEquals(setOf(first.trackKey, second.trackKey), reopened.draftBaseOmissions(draft.draftId, draft.revision, keys))
+            val firstPage = reopened.selectedDraftTailPage(draft.draftId, draft.revision, null, 1)
+            assertEquals(listOf(first.trackKey), firstPage.map { it.selected.trackKey })
+            val lastPage = reopened.selectedDraftTailPage(draft.draftId, draft.revision, firstPage.single().ordinal, 1)
+            assertEquals(listOf(second.trackKey), lastPage.map { it.selected.trackKey })
+            assertTrue(reopened.selectedDraftTailPage(draft.draftId, draft.revision, lastPage.single().ordinal, 1).isEmpty())
+            draft = reopened.toggleSelectionDraft(draft.draftId, draft.revision, first)
+            assertEquals(2L, draft.selectedCount)
+            assertEquals(setOf(first.trackKey), reopened.draftExceptions(draft.draftId, draft.revision, keys))
+            assertEquals(listOf(second.trackKey), reopened.selectedDraftTailPage(draft.draftId, draft.revision, null).map { it.selected.trackKey })
+            draft = reopened.selectAllDraft(draft.draftId, draft.revision, true)
+            assertEquals(3L, draft.selectedCount)
+            assertTrue(reopened.draftBaseOmissions(draft.draftId, draft.revision, keys).isEmpty())
+            assertTrue(reopened.selectedDraftTailPage(draft.draftId, draft.revision, null).isEmpty())
+        }
+    }
+
+    @Test fun schemaOneNegativeOverrideIsRejectedWithoutChangingSelectionOrCounters() {
+        val file = File(temporaryFolder.root, "journal-invalid-selection-shape.db")
+        val first = FileSelectedTrack(indexTarget(0L).trackKey, null, null)
+        val other = indexTarget(1L).trackKey
+        var draft = FileSelectionDraft(UUID.randomUUID().toString(), FileSelectionToken("invalid-selection-shape-view", 1L, 2L))
+        SqliteFileOperationJournal.open(file).use { journal ->
+            journal.createSelectionDraft(draft)
+            draft = journal.selectAllDraft(draft.draftId, draft.revision, true)
+            draft = journal.toggleSelectionDraft(draft.draftId, draft.revision, first)
+            draft = journal.toggleSelectionDraft(draft.draftId, draft.revision, first)
+        }
+        BundledSQLiteDriver().open(file.absolutePath).use { connection ->
+            connection.prepare("UPDATE file_draft_tracks SET schemaVersion=1 WHERE ordinal<0").use { it.step() }
+        }
+        SqliteFileOperationJournal.open(file).use { reopened ->
+            expectIssue(FileOperationIssue.RECOVERY_REQUIRED) { reopened.selectionDraft(draft.draftId) }
+            expectIssue(FileOperationIssue.RECOVERY_REQUIRED) { reopened.draftExceptions(draft.draftId, draft.revision, listOf(other)) }
+            expectIssue(FileOperationIssue.RECOVERY_REQUIRED) { reopened.draftBaseOmissions(draft.draftId, draft.revision, listOf(other)) }
+            expectIssue(FileOperationIssue.RECOVERY_REQUIRED) { reopened.selectedDraftTailPage(draft.draftId, draft.revision, null) }
+            expectIssue(FileOperationIssue.RECOVERY_REQUIRED) { reopened.toggleSelectionDraft(draft.draftId, draft.revision, first) }
+            expectIssue(FileOperationIssue.RECOVERY_REQUIRED) { reopened.selectAllDraft(draft.draftId, draft.revision, false) }
+        }
+        BundledSQLiteDriver().open(file.absolutePath).use { connection ->
+            connection.prepare("SELECT selectedCount,revision,ordinalSequence FROM file_selection_drafts").use { query ->
+                check(query.step())
+                assertEquals(draft.selectedCount, query.getLong(0))
+                assertEquals(draft.revision, query.getLong(1))
+                assertEquals(draft.ordinalSequence, query.getLong(2))
+            }
+            connection.prepare("SELECT ordinal,schemaVersion FROM file_draft_tracks").use { query ->
+                check(query.step()); assertTrue(query.getLong(0) < 0L); assertEquals(1L, query.getLong(1)) }
+        }
+    }
+
+    @Test fun selectedPayloadMustMatchIndexedTrackForSubsetAndReselectedWholeListTail() {
+        val first = FileSelectedTrack(indexTarget(0L).trackKey, null, null)
+        val replacement = FileSelectedTrack(indexTarget(1L).trackKey, null, null)
+        val replacementPayload = FileOperationCodec.selected(replacement)
+        for (allSelected in listOf(false, true)) {
+            val file = File(temporaryFolder.root, "journal-selection-identity-$allSelected.db")
+            var draft = FileSelectionDraft(UUID.randomUUID().toString(), FileSelectionToken("selection-identity-view", 1L, 2L))
+            SqliteFileOperationJournal.open(file).use { journal ->
+                journal.createSelectionDraft(draft)
+                if (allSelected) {
+                    draft = journal.selectAllDraft(draft.draftId, draft.revision, true)
+                    draft = journal.toggleSelectionDraft(draft.draftId, draft.revision, first)
+                }
+                draft = journal.toggleSelectionDraft(draft.draftId, draft.revision, first)
+            }
+            BundledSQLiteDriver().open(file.absolutePath).use { connection ->
+                connection.prepare("UPDATE file_draft_tracks SET payload=? WHERE draftId=? AND generation=? AND providerId=? AND trackId=?").use { query ->
+                    query.bindText(1, replacementPayload)
+                    query.bindText(2, draft.draftId)
+                    query.bindLong(3, draft.generation)
+                    query.bindText(4, first.trackKey.providerId)
+                    query.bindText(5, first.trackKey.trackId)
+                    query.step()
+                }
+            }
+            SqliteFileOperationJournal.open(file).use { reopened ->
+                expectIssue(FileOperationIssue.RECOVERY_REQUIRED) {
+                    reopened.draftExceptions(draft.draftId, draft.revision, listOf(first.trackKey))
+                }
+                if (allSelected) {
+                    expectIssue(FileOperationIssue.RECOVERY_REQUIRED) { reopened.selectedDraftTailPage(draft.draftId, draft.revision, null) }
+                    expectIssue(FileOperationIssue.RECOVERY_REQUIRED) {
+                        reopened.draftBaseOmissions(draft.draftId, draft.revision, listOf(first.trackKey))
+                    }
+                } else {
+                    expectIssue(FileOperationIssue.RECOVERY_REQUIRED) { reopened.selectedDraftPage(draft.draftId, draft.revision, null) }
+                }
+                expectIssue(FileOperationIssue.RECOVERY_REQUIRED) { reopened.toggleSelectionDraft(draft.draftId, draft.revision, first) }
+            }
+            BundledSQLiteDriver().open(file.absolutePath).use { connection ->
+                connection.prepare("SELECT selectedCount,revision,ordinalSequence FROM file_selection_drafts WHERE draftId=?").use { query ->
+                    query.bindText(1, draft.draftId)
+                    check(query.step())
+                    assertEquals(draft.selectedCount, query.getLong(0))
+                    assertEquals(draft.revision, query.getLong(1))
+                    assertEquals(draft.ordinalSequence, query.getLong(2))
+                }
+                connection.prepare("SELECT providerId,trackId,payload FROM file_draft_tracks WHERE draftId=? AND generation=?").use { query ->
+                    query.bindText(1, draft.draftId)
+                    query.bindLong(2, draft.generation)
+                    check(query.step())
+                    assertEquals(first.trackKey.providerId, query.getText(0))
+                    assertEquals(first.trackKey.trackId, query.getText(1))
+                    assertEquals(replacementPayload, query.getText(2))
+                    assertFalse(query.step())
+                }
+            }
+        }
+    }
+
     @Test fun unknownPersistedStateRefusesOpenInsteadOfEscapingPendingQuery() {
         val file = File(temporaryFolder.root, "journal-unknown-phase.db")
         val operation = record(0L)

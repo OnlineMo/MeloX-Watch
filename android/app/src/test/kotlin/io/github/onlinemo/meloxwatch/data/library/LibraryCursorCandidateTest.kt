@@ -32,11 +32,15 @@ import org.robolectric.annotation.SQLiteMode
 class LibraryCursorCandidateTest {
     @get:Rule val temporary = TemporaryFolder()
     private lateinit var fixture: CompanionRoomFixture
+    private lateinit var favoriteBaseline: LibraryFavoriteSnapshot
 
     @Before fun open() = runBlocking(Dispatchers.IO) {
         fixture = CompanionRoomFixture(RuntimeEnvironment.getApplication() as Context,
             File(temporary.root, "cursor-candidate-room.db"))
         fixture.initialize()
+        val favorites = checkNotNull(fixture.playlists.snapshot("system:favorites"))
+        assertEquals(0L, favorites.memberCount)
+        favoriteBaseline = LibraryFavoriteSnapshot(favorites.generationId, favorites.revision)
     }
 
     @After fun close() {
@@ -280,7 +284,8 @@ class LibraryCursorCandidateTest {
             originalExistence?.hasBeyond(it, before = true)
                 ?: (fixture.library.dao.scalar(LibrarySql.hasBeyond(view, it, before = true)) != 0L)
         }
-        return LibraryPage(view, ordered.map { it.model() }, next, previous)
+        // The independent cursor oracle retains every catalog field and checks the seeded empty favorite projection.
+        return LibraryPage(view, ordered.map { it.model().copy(favorite = false) }, next, previous, favoriteBaseline)
     }
 
     /** 仅冻结原 native 完整行序列；被测选窗、存在性和分页 owner 每次仍实际执行。 */

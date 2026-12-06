@@ -116,7 +116,7 @@ import io.github.onlinemo.meloxwatch.data.themes.TransferredThemeMigrations
         TransferredThemeCandidateEntity::class, CueDocumentEntity::class, CueGroupVersionEntity::class,
         CueNativeSegmentEntity::class, CueAliasEntity::class, CueAliasVersionEntity::class, CueAliasSegmentEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 abstract class MeloXDatabase : RoomDatabase() {
@@ -220,12 +220,23 @@ abstract class MeloXDatabase : RoomDatabase() {
             override fun migrate(connection: SQLiteConnection) { PlaylistReferenceUndoMigrations.applyV10ToV11(connection) }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            private val additions = listOf("year", "genre", "displayTitleOverride")
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for (column in additions) db.execSQL("ALTER TABLE local_track_versions ADD COLUMN $column TEXT DEFAULT NULL")
+            }
+            override fun migrate(connection: SQLiteConnection) {
+                for (column in additions) connection.prepare("ALTER TABLE local_track_versions ADD COLUMN $column TEXT DEFAULT NULL")
+                    .use { it.step() }
+            }
+        }
+
         fun open(context: Context, backupBarrier: BackupMutationBarrier? = null): MeloXDatabase = Room.databaseBuilder(
             context.applicationContext,
             MeloXDatabase::class.java,
             FILE_NAME,
         ).setDriver(BundledSQLiteDriver()).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-            MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+            MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
             .build().also { it.backupMutationBarrier = backupBarrier }
     }
 }

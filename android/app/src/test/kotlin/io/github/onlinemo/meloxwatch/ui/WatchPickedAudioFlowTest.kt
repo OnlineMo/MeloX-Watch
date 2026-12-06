@@ -12,11 +12,14 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotDisplayed
@@ -171,16 +174,20 @@ class WatchPickedAudioFlowTest {
                                 Column { repeat(24) { WatchText("Ordinary action $it") } }
                             }
                         } else if (state.page == ProbePage.PLAYBACK) {
-                            WatchNowPlayingPage(ScreenShape.ROUND,
-                                state.playback.title ?: app.getString(R.string.watch_choose_music), null,
-                                app.getString(R.string.watch_open_menu), model::openMenu,
-                                volumeLabel = app.getString(R.string.input_media_volume_title),
-                                onVolume = { model.showPage(ProbePage.VOLUME) },
-                                artwork = { size -> Box(Modifier.size(size)) },
-                                transport = { size, horizontal, reference -> WatchTransport(state, model, size, horizontal, reference) },
-                                visible = visible, scrollRequest = state.nowPlayingScrollRequest,
-                                isScrollRequestCurrent = model::isNowPlayingScrollRequestCurrent) {
-                                repeat(24) { WatchText("Ordinary hero action $it") }
+                            val density = LocalDensity.current
+                            // Retained hero scrolling belongs to the large-font fallback; the regular reference has one page.
+                            CompositionLocalProvider(LocalDensity provides Density(density.density, 1.3f)) {
+                                WatchNowPlayingPage(ScreenShape.ROUND,
+                                    state.playback.title ?: app.getString(R.string.watch_choose_music), null,
+                                    app.getString(R.string.watch_open_menu), model::openMenu,
+                                    volumeLabel = app.getString(R.string.input_media_volume_title),
+                                    onVolume = { model.showPage(ProbePage.VOLUME) },
+                                    artwork = { size -> Box(Modifier.size(size)) },
+                                    transport = { size, horizontal, reference -> WatchTransport(state, model, size, horizontal, reference) },
+                                    visible = visible, scrollRequest = state.nowPlayingScrollRequest,
+                                    isScrollRequestCurrent = model::isNowPlayingScrollRequestCurrent) {
+                                    repeat(24) { WatchText("Ordinary hero action $it") }
+                                }
                             }
                         } else WatchText(state.page.name)
                     }
@@ -491,6 +498,64 @@ class WatchPickedAudioFlowTest {
                 assertEquals(model.uiState.value.selectedQueueEntry?.queueEntryId, controller.currentMediaItem?.mediaId)
                 assertTrue(controller.playWhenReady)
             }
+        }
+
+        for (origin in listOf(ProbePage.LIBRARY, ProbePage.SEARCH)) {
+            val beforeCommands = commandCount
+            val command = LibraryQueueCommand(
+                viewId = "library-ack-view-${origin.name}", operationId = "library-ack-old-${origin.name}",
+                expectedGenerationId = null, expectedQueueRevision = 0L, selected = null,
+                viewRevision = 1L, viewCount = 205L, selectedOriginalOrder = null,
+                expectedCurrentEntryId = null, mode = QueueMode(), action = LibraryQueueAction.REPLACE_COMPLETE_LIST,
+            )
+            compose.runOnIdle {
+                model.showPage(origin)
+                model.playLibraryView(command) { true }
+            }
+            await { pending != null }
+            val originalReply = checkNotNull(pending)
+            val originalSlot = ReflectionHelpers.getField<Job?>(model, "playbackCommandJob")
+            val inputEpoch = model.uiState.value.inputFocusEpoch
+            assertNotNull(originalSlot)
+            var receiptPage = origin
+            compose.runOnIdle {
+                model.returnFromPage()
+                assertFalse(model.uiState.value.page == origin)
+                if (origin == ProbePage.SEARCH) model.showPage(origin)
+                receiptPage = model.uiState.value.page
+                assertFalse(inputEpoch == model.uiState.value.inputFocusEpoch)
+                assertTrue(model.playbackCommandBusy)
+                assertTrue(model.uiState.value.playbackCommandPending)
+                assertSame(originalSlot, ReflectionHelpers.getField<Job?>(model, "playbackCommandJob"))
+                assertSame(originalReply, pending)
+                assertFalse(originalReply.result.isDone)
+                assertFalse(originalReply.result.isCancelled)
+                model.retryQueueRestore()
+                assertEquals(QueuePlaybackIssue.BUSY, model.uiState.value.queueIssue)
+                assertEquals(beforeCommands + 1, commandCount)
+                reply(accepted = true)
+            }
+            await { !model.playbackCommandBusy && !model.uiState.value.playbackCommandPending }
+            assertEquals(receiptPage, model.uiState.value.page)
+            assertNull(model.uiState.value.nowPlayingScrollRequest)
+            assertTrue(originalReply.result.isDone)
+            assertFalse(originalReply.result.isCancelled)
+            assertNull(ReflectionHelpers.getField<Job?>(model, "playbackCommandJob"))
+
+            compose.runOnIdle {
+                model.showPage(origin)
+                model.playLibraryView(command.copy(operationId = "library-ack-new-${origin.name}")) { true }
+            }
+            await { pending != null }
+            compose.runOnIdle {
+                assertEquals(beforeCommands + 2, commandCount)
+                player.current("library-ack-playing-${origin.name}", "Accepted library track", true)
+                captureCurrent()
+                reply(accepted = true)
+            }
+            await { model.uiState.value.page == ProbePage.PLAYBACK && !model.playbackCommandBusy &&
+                !model.uiState.value.playbackCommandPending }
+            assertEquals("library-ack-playing-${origin.name}", model.uiState.value.playback.mediaId)
         }
     }
 

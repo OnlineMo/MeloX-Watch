@@ -4,6 +4,7 @@ import android.os.CancellationSignal
 import io.github.onlinemo.meloxwatch.data.library.LibrarySource
 import io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor
 import io.github.onlinemo.meloxwatch.model.TrackKey
+import io.github.onlinemo.meloxwatch.data.local.ObservedCandidate
 
 /** 仅使用短音乐数据库事务；外部文件打开与访问验证不在事务内执行。 */
 interface FileOperationLibrary {
@@ -23,6 +24,15 @@ interface FileOperationLibrary {
 /** 全部调用须持有应用的唯一物理 I/O 租约。 */
 interface FileOperationPhysicalAdapter {
     fun inspect(target: FileOperationTarget, kind: FileOperationKind, cancellation: CancellationSignal): PhysicalFileProof
+    fun freezeRelatedLyrics(target: FileOperationTarget, candidate: ObservedCandidate, cancellation: CancellationSignal): FileRelatedLyricsCandidate =
+        throw FileOperationException(FileOperationIssue.UNSUPPORTED_PROVIDER)
+    fun validateRelatedLyrics(candidate: FileRelatedLyricsCandidate, cancellation: CancellationSignal): Unit =
+        throw FileOperationException(FileOperationIssue.UNSUPPORTED_PROVIDER)
+    fun deleteRelatedLyrics(candidate: FileRelatedLyricsCandidate, cancellation: CancellationSignal): Unit =
+        throw FileOperationException(FileOperationIssue.UNSUPPORTED_PROVIDER)
+    /** 只观察已启动的冻结删除，不寻找新的同名文件，也不执行待删项。 */
+    fun relatedLyricsAbsent(candidate: FileRelatedLyricsCandidate, cancellation: CancellationSignal): Boolean =
+        throw FileOperationException(FileOperationIssue.UNSUPPORTED_PROVIDER)
     fun readTagFields(target: FileOperationTarget, cancellation: CancellationSignal): Map<AudioTagField, List<String>?> =
         throw FileOperationException(FileOperationIssue.UNSUPPORTED_FORMAT)
     fun apply(item: FileOperationItem, command: FileOperationCommand, sourceDeletionConfirmed: Boolean,

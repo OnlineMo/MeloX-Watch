@@ -30,6 +30,8 @@ data class LocalAudioMetadata(
     val mimeType: String? = null,
     val parserVersion: Int = 1,
     val codecParameters: LocalCodecParameters? = null,
+    val year: String? = null,
+    val genre: String? = null,
 ) {
     init {
         require(durationMs == null || durationMs > 0L)
@@ -37,10 +39,14 @@ data class LocalAudioMetadata(
         require(trackNumber == null || trackNumber >= 0)
         require(parserVersion > 0)
         require(artists.size <= 128)
-        require(listOf(title, artist, album, albumArtist, mimeType).all { it == null || it.length <= 4096 })
+        require(listOf(title, artist, album, albumArtist, mimeType, year, genre).all { it == null || it.length <= 4096 })
         require(artists.all { it.length <= 4096 })
     }
 }
+
+/** Display edits carry the library revision, never an authority to rewrite original tags. */
+data class TrackDisplayNameSnapshot(val trackKey: TrackKey, val revision: Long, val name: String?, val displayTitle: String)
+data class TrackDetailFacts(val sourceName: String?, val relativePath: String?, val sizeBytes: Long?)
 
 /** Observed input and converted PCM parameters; this does not declare a verified device/backend. */
 data class LocalCodecParameters(
@@ -90,7 +96,10 @@ data class LibraryOverview(
     val availableTracks: Long,
     val sourceCount: Long,
     val shortAudioFilter: Boolean,
+    val favoriteSnapshot: LibraryFavoriteSnapshot? = null,
 )
+
+data class LibraryFavoriteSnapshot(val generationId: String, val revision: Long)
 
 data class LibraryQuery(
     val search: String = "",
@@ -159,6 +168,7 @@ data class LibraryTrack(
     val displayArtist: String? = metadata.artists.firstOrNull() ?: metadata.artist,
     val displayAlbum: String? = metadata.album,
     val cueReference: LocalCueReference? = null,
+    val favorite: Boolean? = null,
 )
 
 data class LibraryPage(
@@ -166,6 +176,7 @@ data class LibraryPage(
     val tracks: List<LibraryTrack>,
     val nextCursor: LibraryCursor?,
     val previousCursor: LibraryCursor? = null,
+    val favoriteSnapshot: LibraryFavoriteSnapshot? = null,
 )
 
 data class LibraryGroup(val key: String, val title: String?, val subtitle: String?, val trackCount: Long)

@@ -1,6 +1,10 @@
 /* Visual reference: MeloX/MeloXWatch Library and Account views, GPL-3.0,
+
  * 09713edb847a0f0a3515a34f779cc630d4fe5985. Foundation rendering and lifecycle are original Android code. */
 package io.github.onlinemo.meloxwatch.ui.online
+
+import io.github.onlinemo.meloxwatch.ui.watch.watchHeaderBackdropChanges
+import io.github.onlinemo.meloxwatch.ui.watch.watchPlaybackArtwork
 
 import androidx.compose.foundation.Canvas
 import androidx.annotation.PluralsRes
@@ -75,6 +79,8 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 internal fun LazyListScope.onlineContent(state: OnlineUiState, model: OnlineViewModel, visible: Boolean,
     visibleKeys: List<Any> = emptyList(),
@@ -277,15 +283,21 @@ internal fun WatchBoundedArtwork(identity: Any?, edge: Dp, visible: Boolean,
     LaunchedEffect(holder, visible) {
         holder.close()
         bitmapRevision += 1L
+        var acquired: ThemeBitmapLease? = null
         if (visible && identity != null) try {
-            holder.lease = acquire(targetPx)
+            acquired = acquire(targetPx)
+            currentCoroutineContext().ensureActive()
+            holder.lease = acquired
+            acquired = null
             bitmapRevision += 1L
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { }
+        finally { acquired?.close() }
     }
     DisposableEffect(holder) { onDispose { holder.close() } }
     val colors = LocalWatchThemeColors.current
-    Box(Modifier.size(edge).clip(RoundedCornerShape(8.dp)).background(colors.surface), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(edge).clip(RoundedCornerShape(8.dp)).watchPlaybackArtwork(holder.lease, visible)
+        .watchHeaderBackdropChanges().background(colors.surface), contentAlignment = Alignment.Center) {
         val image = remember(holder, bitmapRevision) { holder.lease?.bitmap }
         if (image != null && !image.isRecycled) Image(image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Canvas(Modifier.size(minOf(edge * .4f, 36.dp))) {
@@ -323,7 +335,7 @@ internal fun WatchSearchField(value: String, change: (String) -> Unit, submit: (
     val colors = LocalWatchThemeColors.current
     val label = stringResource(R.string.online_search)
     BasicTextField(value, change, enabled = enabled, singleLine = true,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp))
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp)).watchHeaderBackdropChanges()
             .background(colors.surface).padding(12.dp).semantics { contentDescription = label },
         textStyle = TextStyle(color = colors.text, fontSize = 16.sp, fontFamily = LocalWatchThemeFonts.current.originalFamily,
             fontSynthesis = FontSynthesis.None),
@@ -342,7 +354,7 @@ private fun WatchQrCode(grid: OnlineQrGrid) {
     val label = stringResource(R.string.online_qr_accessibility)
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         val edge = minOf(maxWidth, 176.dp)
-        Box(Modifier.size(edge).clip(RoundedCornerShape(14.dp)).background(Color.White).padding(8.dp)) {
+        Box(Modifier.size(edge).clip(RoundedCornerShape(14.dp)).watchHeaderBackdropChanges().background(Color.White).padding(8.dp)) {
             Canvas(Modifier.fillMaxSize().semantics { contentDescription = label }) {
                 val cell = (size.minDimension / grid.edge).toInt().coerceAtLeast(1).toFloat()
                 val origin = Offset((size.width - cell * grid.edge) / 2f, (size.height - cell * grid.edge) / 2f)

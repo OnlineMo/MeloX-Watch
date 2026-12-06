@@ -184,6 +184,9 @@ data class LibraryTrackVersionEntity(
     val statisticsEpoch: Long = 0L,
     @ColumnInfo(defaultValue = "NULL") val codecParameters: String? = null,
     @ColumnInfo(defaultValue = "NULL") val cueReference: String? = null,
+    @ColumnInfo(defaultValue = "NULL") val year: String? = null,
+    @ColumnInfo(defaultValue = "NULL") val genre: String? = null,
+    @ColumnInfo(defaultValue = "NULL") val displayTitleOverride: String? = null,
 )
 
 @Entity(

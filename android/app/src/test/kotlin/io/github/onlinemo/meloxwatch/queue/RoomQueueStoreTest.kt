@@ -832,7 +832,7 @@ class RoomQueueStoreTest {
                     assertTrue(cursor.moveToFirst())
                     assertEquals("ok", cursor.getString(0))
                 }
-                assertEquals(11, independent.version)
+                assertEquals(12, independent.version)
                 independent.rawQuery("SELECT COUNT(*) FROM queue_entries", null).use { cursor ->
                     assertTrue(cursor.moveToFirst())
                     assertEquals(expectedEntries, cursor.getLong(0))

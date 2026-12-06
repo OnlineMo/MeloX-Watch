@@ -136,6 +136,10 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlist_members WHERE generationId = :generation AND referenceKey = :key")
     suspend fun memberByReference(generation: String, key: String): PlaylistMemberEntity?
 
+    @Query("SELECT DISTINCT g.playlistId FROM playlist_generations g JOIN playlist_members m " +
+        "ON m.generationId = g.dataGenerationId WHERE g.generationId IN (:generations) AND m.referenceKey = :key")
+    suspend fun catalogMemberPlaylists(generations: List<String>, key: String): List<String>
+
     @Query("SELECT referenceKey FROM playlist_members WHERE generationId = :generation AND referenceKey IN (:keys)")
     suspend fun existingReferences(generation: String, keys: List<String>): List<String>
 

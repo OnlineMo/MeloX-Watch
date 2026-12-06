@@ -1,5 +1,7 @@
 package io.github.onlinemo.meloxwatch.ui.queue
 
+import io.github.onlinemo.meloxwatch.ui.watch.watchHeaderBackdropChanges
+
 import androidx.annotation.MainThread
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -114,7 +116,7 @@ internal fun QueueRowArtwork(
         }
     }
     val colors = LocalWatchThemeColors.current
-    val modifier = Modifier.size(size).clip(RoundedCornerShape(4.dp)).background(colors.raised)
+    val modifier = Modifier.size(size).clip(RoundedCornerShape(4.dp)).watchHeaderBackdropChanges().background(colors.raised)
     val lease = presentation.lease
     if (lease != null) {
         Image(lease.bitmap.asImageBitmap(), contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)

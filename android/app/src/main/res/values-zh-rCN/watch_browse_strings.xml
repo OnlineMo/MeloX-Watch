@@ -1,0 +1,13 @@
+<resources>
+    <string name="watch_browse_play">播放</string>
+    <string name="watch_browse_shuffle">随机</string>
+    <string name="watch_browse_shuffle_action">随机播放完整列表</string>
+    <string name="watch_browse_recent">最近</string>
+    <string name="watch_browse_batch">批量操作</string>
+    <string name="watch_browse_batch_detail">选择曲目、移出索引、删除原文件</string>
+    <string name="watch_browse_batch_collapse">轻点收起</string>
+    <string name="watch_browse_footer">轻点播放，长按打开曲目详情。排序偏好按视图分别记忆；缺值固定在末尾。</string>
+    <string name="watch_browse_retry_operation">重试此操作</string>
+    <string name="watch_browse_current_track">当前曲目</string>
+    <string name="watch_browse_shuffle_impact">将 %1$s 替换为 %2$s，并随机选择起点。</string>
+</resources>

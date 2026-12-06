@@ -46,6 +46,7 @@ internal object BackupLogicalSchema {
             "compilation" to flag, "mimeType" to text(true, 256), "parserVersion" to number(minimum = 1, maximum = Int.MAX_VALUE.toLong()),
             "metadataIssue" to text(true, 64), "codecParameters" to text(true, LocalCodecParametersCodec.MAX_BYTES),
             "cueReference" to text(true, CueReferenceCodec.MAX_BYTES),
+            "year" to text(true), "genre" to text(true), "displayTitleOverride" to text(true),
         ),
         BackupRecordKind.TRACK_LOCATION to mapOf("trackId" to text(characters = 128), "locationId" to text(characters = 128)),
         BackupRecordKind.SOURCE_HINT to mapOf(
@@ -114,9 +115,11 @@ internal object BackupLogicalSchema {
                 BackupRecordKind.QUEUE_ENTRY, BackupRecordKind.LYRICS_TRACK, BackupRecordKind.THEME_INSTALLATION,
                 BackupRecordKind.METADATA_LYRICS, BackupRecordKind.METADATA_ARTWORK) && record.key.length > 128) reject()
         val legacy = if (record.kind in LEGACY_CUE_BACKUP_KINDS) setOf("cueReference") else emptySet()
-        if (record.values.keys != expected.keys && record.values.keys != expected.keys - legacy) reject()
+        val extensions = if (record.kind == BackupRecordKind.TRACK) TRACK_TAG_EXTENSION_FIELDS else emptySet()
+        if (record.values.keys !in setOf(expected.keys, expected.keys - legacy,
+                expected.keys - extensions, expected.keys - extensions - legacy)) reject()
         for ((name, spec) in expected) {
-            val value = record.values[name] ?: if (name in legacy) BackupCell.Null else reject()
+            val value = record.values[name] ?: if (name in legacy || name in extensions) BackupCell.Null else reject()
             if (value == BackupCell.Null && spec.nullable) continue
             val valid = when (spec.type) {
                 Type.TEXT -> value is BackupCell.Text && value.value.length <= spec.characters
@@ -135,8 +138,12 @@ internal object BackupLogicalSchema {
                     record.optionalText("album"), record.optionalText("albumArtist"), record.optionalLong("durationMs"),
                     record.optionalLong("discNumber")?.toInt(), record.optionalLong("trackNumber")?.toInt(), record.flag("compilation"),
                     record.optionalText("mimeType"), record.long("parserVersion").toInt(),
-                    codecParameters = record.optionalText("codecParameters")?.let(LocalCodecParametersCodec::decode)) }
+                    codecParameters = record.optionalText("codecParameters")?.let(LocalCodecParametersCodec::decode),
+                    year = record.trackExtensionText("year"), genre = record.trackExtensionText("genre")) }
                 catch (error: IllegalArgumentException) { throw BackupException(BackupIssue.INVALID_INPUT, error) }
+                record.trackExtensionText("displayTitleOverride")?.let { name ->
+                    if (name.isBlank() || name.any(Char::isISOControl)) reject()
+                }
             }
             BackupRecordKind.SOURCE_HINT -> {
                 if (LocalSourceKind.entries.none { it.name == record.text("kind") } ||
@@ -272,6 +279,13 @@ internal object BackupLogicalSchema {
 
 internal fun BackupRecord.text(name: String): String = (values[name] as? BackupCell.Text)?.value
     ?: throw BackupException(BackupIssue.INVALID_INPUT)
+
+internal val TRACK_TAG_EXTENSION_FIELDS = setOf("year", "genre", "displayTitleOverride")
+/** Missing extension keys describe an old record; they never restore a guessed value. */
+internal fun BackupRecord.trackExtensionText(name: String): String? {
+    if (kind != BackupRecordKind.TRACK || name !in TRACK_TAG_EXTENSION_FIELDS) throw BackupException(BackupIssue.INVALID_INPUT)
+    return if (name in values) optionalText(name) else null
+}
 internal fun BackupRecord.optionalText(name: String): String? = when (val value = values[name]) {
     BackupCell.Null -> null
     is BackupCell.Text -> value.value

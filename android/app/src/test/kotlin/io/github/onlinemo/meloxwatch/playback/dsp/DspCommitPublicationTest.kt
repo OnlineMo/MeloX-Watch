@@ -258,6 +258,56 @@ class DspCommitPublicationTest {
         } finally { held.release.complete(Unit) }
     }
 
+    @Test(timeout = 30_000) fun externalCommitBeforeTheEditorWriteRetainsItsUncommittedProposalAfterConflict() = runBlocking {
+        val barrier = BackupMutationBarrier()
+        val session = session(barrier)
+        initialize(session, barrier)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val attempts = AtomicInteger()
+        val delayed = object : DspSettingsStore by session.store {
+            override suspend fun compareAndSet(expectedRevision: Long, settings: DspSettings,
+                presets: List<DspPreset>): DspSaveResult {
+                attempts.incrementAndGet()
+                entered.complete(Unit)
+                release.await()
+                return session.store.compareAndSet(expectedRevision, settings, presets)
+            }
+        }
+        val runtime = DspRuntime()
+        val model = editor(delayed, runtime, barrier)
+        model.setVisible(true)
+        withTimeout(5_000) { model.state.first { it.editable } }
+        val proposal = DspSettings(leftPercent = 25)
+        model.change(proposal)
+        model.updatePresetName("Unsubmitted 音")
+        model.save()
+        try {
+            withTimeout(5_000) { entered.await() }
+            barrier.exclusively {
+                assertTrue(session.store.compareAndSet(0, DspSettings(rightPercent = 50), emptyList()) is DspSaveResult.Saved)
+            }
+            withTimeout(5_000) { model.state.first { it.saved.saved?.revision == 1L && it.recoveredDraft != null } }
+            val retained = model.state.value.recoveredDraft
+            assertEquals(DspStored(), retained?.baseline)
+            assertEquals(DspStored(settings = proposal), retained?.proposed)
+            assertEquals("Unsubmitted 音", retained?.presetName)
+            assertEquals(0L, model.state.value.baseRevision)
+            assertEquals(proposal, model.state.value.draft)
+            val externalBytes = session.file.readBytes()
+            release.complete(Unit)
+            withTimeout(5_000) { model.state.first { !it.working } }
+            assertEquals(DspSettingsIssue.CONFLICT, model.state.value.storageIssue)
+            assertEquals(retained, model.state.value.recoveredDraft)
+            assertFalse(model.state.value.editable)
+            assertFalse(model.state.value.savedFeedback)
+            assertEquals(DspSettings(rightPercent = 50), runtime.currentSettings())
+            model.save()
+            assertEquals(1, attempts.get())
+            assertArrayEquals(externalBytes, session.file.readBytes())
+        } finally { release.complete(Unit) }
+    }
+
     private class HeldWrite(private val fail: Boolean = false) {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

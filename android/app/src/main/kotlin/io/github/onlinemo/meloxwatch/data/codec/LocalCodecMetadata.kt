@@ -69,6 +69,7 @@ internal object LocalCodecMetadata {
                     discNumber = number(tags.discNumber), trackNumber = number(tags.trackNumber), compilation = tags.compilation ?: false,
                     mimeType = when (format.container) { "DSF" -> "audio/x-dsf"; "DFF" -> "audio/x-dff"; else -> "audio/x-ape" },
                     parserVersion = AudioTagReader.PARSER_VERSION,
+                    year = tags.year, genre = tags.genre,
                     codecParameters = LocalCodecParameters(format.container, format.encoding, format.inputSampleRate,
                         format.inputBitsPerSample, format.channels, format.pcm.sampleRate, format.pcm.bitsPerSample,
                         format.version, format.compressionLevel))
@@ -105,7 +106,8 @@ internal object LocalCodecMetadata {
             codecRequire(artists.size <= 128, CodecReadIssue.RESOURCE_LIMIT)
             AudioTextTags(fields["TITLE"], artist, artists.filter(String::isNotBlank).distinct(), fields["ALBUM"],
                 fields["ALBUMARTIST"] ?: fields["ALBUM ARTIST"], fields["TRACK"], fields["DISC"],
-                fields["COMPILATION"]?.let { it == "1" || it.equals("true", true) })
+                fields["COMPILATION"]?.let { it == "1" || it.equals("true", true) },
+                year = fields["YEAR"] ?: fields["DATE"], genre = fields["GENRE"])
         } else AudioTextTags()
     } catch (failure: CodecReadException) {
         if (failure.issue == CodecReadIssue.SOURCE_CHANGED) throw failure

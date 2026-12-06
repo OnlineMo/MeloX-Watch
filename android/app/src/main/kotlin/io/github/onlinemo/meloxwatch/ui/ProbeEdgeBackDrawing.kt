@@ -9,6 +9,18 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackGeometry
+import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdropFailure
+
+/** 正常帧只登记一个提供者；claim 在页面退休前 pin 最后成功呈现的资源。 */
+internal interface ProbeEdgeBackRecordedProvider {
+    fun pin(): ProbeEdgeBackRecordedHold?
+}
+
+internal interface ProbeEdgeBackRecordedHold : AutoCloseable {
+    val valid: Boolean
+    fun releaseUnadmitted()
+    fun retainAfterParentClearFailure()
+}
 
 /** A drawing resource belongs to the existing Visit; it does not own navigation or busy state. */
 internal interface ProbeEdgeBackSurfaceLease : AutoCloseable {
@@ -27,6 +39,7 @@ internal class ProbeEdgeBackDrawing(
         val geometry: WatchEdgeBackGeometry, val density: Density, val layoutDirection: LayoutDirection,
         val size: IntSize) {
         var reRecordRejected = false
+        var provider: ProbeEdgeBackRecordedProvider? = null
     }
     private var frame: Frame? = null
     private var recording: Frame? = null
@@ -36,6 +49,13 @@ internal class ProbeEdgeBackDrawing(
     /** Only a genuinely presented page can record or transfer its last normal drawing. */
     fun notePresented(page: ProbePageRuntime.PageBinding?) { presented = page }
 
+    fun noteProviderForRecording(provider: ProbeEdgeBackRecordedProvider) {
+        val exact = recording ?: return
+        if (frame !== exact || claimed != null || exact.reRecordRejected) return
+        if (exact.provider == null || exact.provider === provider) exact.provider = provider
+        else exact.reRecordRejected = true
+    }
+
     fun claim(selection: ProbePageRuntime.SelectionBinding, geometry: WatchEdgeBackGeometry,
         eligible: () -> Boolean): Lease? {
         val captured = frame ?: return null
@@ -44,22 +64,37 @@ internal class ProbeEdgeBackDrawing(
             presented?.visibleNow != true || presented?.selection !== selection ||
             captured.selection !== selection || captured.geometry != geometry || !captured.scope.matches(actual) ||
             !selection.selectedNow(actual.route)) return null
-        return Lease(captured, eligible).also { claimed = it }
+        val pinned = captured.provider?.pin()
+        if (captured.provider != null && pinned == null) return null
+        return Lease(captured, eligible, pinned).also { claimed = it }
     }
 
     inner class Lease internal constructor(private val captured: Frame,
-        private val eligible: () -> Boolean) : ProbeEdgeBackSurfaceLease {
+        private val eligible: () -> Boolean,
+        private var pinned: ProbeEdgeBackRecordedHold?) : ProbeEdgeBackSurfaceLease {
         override val valid: Boolean get() {
             val actual = readScope() ?: return false
             return claimed === this && frame === captured && layer?.isReleased == false &&
-                !captured.reRecordRejected && captured.selection.isCurrent && captured.scope.matches(actual) && eligible()
+                !captured.reRecordRejected && pinned?.valid != false && captured.selection.isCurrent && captured.scope.matches(actual) && eligible()
         }
         override fun matches(scope: ProbeEdgeBackScope, selection: ProbePageRuntime.SelectionBinding,
             geometry: WatchEdgeBackGeometry?): Boolean = valid && captured.scope.matches(scope) &&
                 captured.selection === selection && captured.geometry == geometry
 
         /** Admission rejection keeps the untouched normal drawing available to its visible page. */
-        fun releaseUnadmitted() { if (claimed === this) claimed = null }
+        fun releaseUnadmitted() {
+            if (claimed === this) {
+                claimed = null
+                try { pinned?.releaseUnadmitted() } finally { releasePinned() }
+            }
+        }
+
+        internal fun releasePinned() { val exact = pinned; pinned = null; exact?.close() }
+        internal fun retainFailedPin() {
+            val exact = pinned; pinned = null
+            if (exact == null) WatchHeaderBackdropFailure.retain(null)
+            else exact.retainAfterParentClearFailure()
+        }
 
         override fun close() { if (claimed === this) clear() }
     }
@@ -137,21 +172,30 @@ internal class ProbeEdgeBackDrawing(
 
     private fun clear() {
         val captured = frame
+        val exactClaim = claimed
         frame = null
         recording = null
         presented = null
         claimed = null
-        val exactLayer = layer ?: return
+        val exactLayer = layer ?: run {
+            exactClaim?.retainFailedPin()
+            return
+        }
+        var cleared = captured == null
         if (captured != null && !exactLayer.isReleased) {
             try {
                 exactLayer.translationX = 0f
                 // Replacing the commands removes native child dependencies and the old draw lambda.
                 exactLayer.record(captured.density, captured.layoutDirection, captured.size) { }
+                cleared = true
             } catch (_: RuntimeException) {
                 // The invalidated layer cannot be drawn; its composition owner still releases it.
                 layer = null
             }
         }
+        if (cleared) exactClaim?.releasePinned()
+        else if (exactClaim != null) exactClaim.retainFailedPin()
+        else WatchHeaderBackdropFailure.retain(null)
     }
 
     override fun close() {

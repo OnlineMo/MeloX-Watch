@@ -224,6 +224,26 @@ class RoomPlaylistRepository(
         }
     }
 
+    /** 同一目录页的成员投影只查索引，旧目录仍读取它所保留的成员代次。 */
+    suspend fun catalogMembership(page: PlaylistCatalogPage, trackKey: TrackKey): Set<String> = storage {
+        require(page.playlists.size <= PlaylistLimits.PAGE_SIZE)
+        val key = PlaylistReference(trackKey = trackKey).identityKey()
+        database.withPreservedTransaction {
+            requireCatalogView(page.view)
+            require(page.playlists.map { it.playlistId }.distinct().size == page.playlists.size)
+            val generations = page.playlists.map { snapshot ->
+                val generation = generationAt(snapshot.playlistId, page.view.revision)
+                    ?: throw PlaylistException(PlaylistIssue.SOURCE_CHANGED)
+                require(generation.model() == snapshot && snapshot.kind != PlaylistKind.FAVORITES)
+                requireDataOwner(generation)
+                generation.generationId
+            }
+            if (generations.isEmpty()) emptySet() else dao.catalogMemberPlaylists(generations, key).toSet().also { found ->
+                require(found.all { id -> page.playlists.any { it.playlistId == id } })
+            }
+        }
+    }
+
     override suspend fun openView(
         playlistId: String,
         owner: PlaylistViewOwner,

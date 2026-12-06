@@ -38,7 +38,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 
-/** 历史 3→4 DDL、生产 1→9 打开过程和固定的 1/2 schema 分别作为独立判定依据。 */
+/** 历史 3→4 DDL、生产 1→12 打开过程和固定的 1/2 schema 分别作为独立判定依据。 */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26], manifest = Config.NONE)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
@@ -226,15 +226,18 @@ internal class LyricsMigrationThreeToFourTest {
         // 后续版本保留已迁移的列和索引，旧DDL的精确变换仍须继续参与比较。
         val codecAdded = version >= 7L
         val cueAdded = version >= 8L
+        val trackDetailAdded = version >= 12L
         val codecCatalog = if (codecAdded) catalogWithCodecColumn(before.fullCatalog) else before.fullCatalog
-        val expectedCatalog = if (cueAdded) catalogWithCueAdditions(codecCatalog) else codecCatalog
+        val cueCatalog = if (cueAdded) catalogWithCueAdditions(codecCatalog) else codecCatalog
+        val expectedCatalog = if (trackDetailAdded) catalogWithTrackDetailColumns(cueCatalog) else cueCatalog
         assertEquals(expectedCatalog, query(FULL_V3_CATALOG_QUERY, block = ::statementRows))
         assertEquals(before.catalog, query(CATALOG_QUERY, block = ::statementRows))
         if (codecAdded) {
             val columns = query("PRAGMA table_info(local_track_versions)") { statement ->
                 buildList { while (statement.step()) add(statement.getText(1)) }
             }
-            val addedColumns = if (cueAdded) listOf("codecParameters", "cueReference") else listOf("codecParameters")
+            val addedColumns = (if (cueAdded) listOf("codecParameters", "cueReference") else listOf("codecParameters")) +
+                if (trackDetailAdded) listOf("year", "genre", "displayTitleOverride") else emptyList()
             assertEquals(before.rows.getValue("local_track_versions").columns + addedColumns, columns)
             assertEquals(0L, scalarLong("SELECT COUNT(*) FROM local_track_versions WHERE codecParameters IS NOT NULL"))
         }
@@ -244,11 +247,14 @@ internal class LyricsMigrationThreeToFourTest {
             val oldColumns = structure.rows.map { it[1].value }.toSet()
             assertEquals(table, structure, current.copy(rows = current.rows.filter { it[1].value in oldColumns }))
             if (cueAdded) {
-                val addedColumns = if (table == "local_track_versions") listOf("codecParameters", "cueReference") else listOf("cueReference")
+                val addedColumns = if (table == "local_track_versions") listOf("codecParameters", "cueReference") +
+                    (if (trackDetailAdded) listOf("year", "genre", "displayTitleOverride") else emptyList()) else listOf("cueReference")
                 assertEquals(table, before.rows.getValue(table).columns + addedColumns, current.rows.map { it[1].value })
                 assertEquals(0L, scalarLong("SELECT COUNT(*) FROM $table WHERE cueReference IS NOT NULL"))
             }
         }
+        if (trackDetailAdded) assertEquals(0L, scalarLong(
+            "SELECT COUNT(*) FROM local_track_versions WHERE year IS NOT NULL OR genre IS NOT NULL OR displayTitleOverride IS NOT NULL"))
     }
 
     /** V7仅增加这一个nullable列；旧定义、索引和原单元格仍逐字比较。 */
@@ -311,6 +317,27 @@ internal class LyricsMigrationThreeToFourTest {
         return before.copy(rows = (rows + expectedIndices).sortedWith(compareBy({ it[0].value }, { it[1].value })))
     }
 
+    /** V12追加三列，旧DDL和每个历史单元格继续参与精确比较。 */
+    private fun catalogWithTrackDetailColumns(before: FrozenCursorRows): FrozenCursorRows {
+        assertEquals(listOf("type", "name", "tbl_name", "sql"), before.columns)
+        var changed = 0
+        val rows = before.rows.map { row ->
+            if (row[0].value == "table" && row[1].value == "local_track_versions") {
+                changed++
+                val sql = checkNotNull(row[3].value)
+                val boundary = ", PRIMARY KEY("
+                val insertAt = sql.indexOf(boundary)
+                check(insertAt > 0 && sql.indexOf(boundary, insertAt + 1) < 0)
+                check(sql.substring(0, insertAt).endsWith("cueReference TEXT DEFAULT NULL"))
+                val expected = sql.substring(0, insertAt) + ", year TEXT DEFAULT NULL, genre TEXT DEFAULT NULL, " +
+                    "displayTitleOverride TEXT DEFAULT NULL" + sql.substring(insertAt)
+                row.mapIndexed { index, cell -> if (index == 3) cell.copy(value = expected) else cell }
+            } else row
+        }
+        assertEquals(1, changed)
+        return before.copy(rows = rows)
+    }
+
     private suspend fun assertRollbackAndRetry(file: File, before: V3Observation) {
         val historical = HistoricalMeloXV3Database.open(context, file.absolutePath)
         try {
@@ -328,7 +355,7 @@ internal class LyricsMigrationThreeToFourTest {
     }
 
     private suspend fun assertCurrentSchema(database: RoomDatabase, expectedLyricsRows: Long = 0L): String = database.withTestWriterSql {
-        assertEquals(11L, scalarLong("PRAGMA user_version"))
+        assertEquals(12L, scalarLong("PRAGMA user_version"))
         assertEquals(
             V3_TABLES + setOf("lyrics_track_preferences", "transferred_import_operations") + VERSION_SIX_NEW_TABLES + VERSION_EIGHT_CUE_TABLES + VERSION_NINE_METADATA_TABLES + VERSION_TEN_RELINK_TABLES + setOf("playlist_reference_undo"),
             applicationTables().toSet(),
@@ -340,6 +367,7 @@ internal class LyricsMigrationThreeToFourTest {
         }
         assertEquals(0L, scalarLong("SELECT COUNT(*) FROM queue_entries WHERE cueReference IS NOT NULL"))
         assertEquals(0L, scalarLong("SELECT COUNT(*) FROM local_track_versions WHERE cueReference IS NOT NULL OR codecParameters IS NOT NULL"))
+        assertEquals(0L, scalarLong("SELECT COUNT(*) FROM local_track_versions WHERE year IS NOT NULL OR genre IS NOT NULL OR displayTitleOverride IS NOT NULL"))
         assertEquals(0L, scalarLong("SELECT COUNT(*) FROM playlist_members WHERE cueReference IS NOT NULL"))
         assertEquals(0L, scalarLong("SELECT COUNT(*) FROM playlist_exchange_rows WHERE cueReference IS NOT NULL"))
         query("PRAGMA table_info(lyrics_track_preferences)") { rows ->
@@ -382,7 +410,7 @@ internal class LyricsMigrationThreeToFourTest {
     ).setDriver(BundledSQLiteDriver()).addMigrations(
         MeloXDatabase.MIGRATION_1_2, MeloXDatabase.MIGRATION_2_3, lastMigration,
         MeloXDatabase.MIGRATION_4_5, MeloXDatabase.MIGRATION_5_6, MeloXDatabase.MIGRATION_6_7, MeloXDatabase.MIGRATION_7_8,
-        MeloXDatabase.MIGRATION_8_9, MeloXDatabase.MIGRATION_9_10, MeloXDatabase.MIGRATION_10_11,
+        MeloXDatabase.MIGRATION_8_9, MeloXDatabase.MIGRATION_9_10, MeloXDatabase.MIGRATION_10_11, MeloXDatabase.MIGRATION_11_12,
     ).build()
 
     private fun supportOpen(file: File, failAfterDdl: Boolean): SupportSQLiteOpenHelper {

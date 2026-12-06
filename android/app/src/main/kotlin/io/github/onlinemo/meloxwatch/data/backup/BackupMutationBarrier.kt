@@ -20,6 +20,7 @@ class BackupMutationBarrier {
     private val lock = Any()
     private var writers = 0
     private var exclusive: Any? = null
+    private var readEpoch = Any()
     // Even a fresh process must inspect the durable restore journal before admitting writers.
     private var recoveryRequired = true
     private var initialized = false
@@ -27,6 +28,16 @@ class BackupMutationBarrier {
     private val deferred = LinkedHashMap<Any, Publication>()
     private val mutableState = MutableStateFlow(BackupAccessState.RECOVERY_REQUIRED)
     val state = mutableState.asStateFlow()
+
+    /** 同步读取实际准入；UI 的 StateFlow 可以合并短暂的排他状态，不能充当读回凭据。 */
+    internal fun captureReadyEpoch(): Any? = synchronized(lock) {
+        if (exclusive == null && !recoveryRequired) readEpoch else null
+    }
+
+    /** 读前取得的代次只在原排他代次尚未改变且实际仍 READY 时有效。 */
+    internal fun matchesReadyEpoch(epoch: Any?): Boolean = synchronized(lock) {
+        epoch != null && epoch === readEpoch && exclusive == null && !recoveryRequired
+    }
 
     /** Only the real startup owner checks/replays the journal and reads the native stores. */
     internal suspend fun initializeStorage(recoverPending: suspend () -> Unit) {
@@ -93,6 +104,7 @@ class BackupMutationBarrier {
         val owner = Any()
         synchronized(lock) {
             if (exclusive != null || writers != 0 || recoveryRequired && !recovery) throw BackupException(BackupIssue.BUSY)
+            readEpoch = Any()
             exclusive = owner
             mutableState.value = BackupAccessState.EXCLUSIVE_OPERATION
         }

@@ -347,6 +347,36 @@ class PlaybackCommandsTest {
     }
 
     @Test
+    fun aShuffledLibraryCommandKeepsItsRepeatModeAndStableFullRangeStart() {
+        for (mode in listOf(QueueMode(true, QueueRepeatMode.OFF), QueueMode(true, QueueRepeatMode.LIST),
+            QueueMode(true, QueueRepeatMode.SINGLE, 2))) {
+            val input = libraryCommand(null).copy(viewCount = Long.MAX_VALUE, mode = mode,
+                action = LibraryQueueAction.REPLACE_SHUFFLED_LIST)
+            val arguments = PlaybackCommands.libraryArguments(input)
+            val decoded = PlaybackCommands.readLibrary(arguments)
+            assertEquals(input, decoded)
+            assertFalse(arguments.containsKey("entries"))
+            assertFalse(arguments.containsKey("track"))
+            assertFalse(arguments.containsKey("uri"))
+            val start = libraryReplacementStart(input)
+            assertTrue(start in 0L until input.viewCount)
+            assertEquals(start, libraryReplacementStart(decoded))
+        }
+        assertEquals(0L, libraryReplacementStart(libraryCommand(null).copy(viewCount = 1L,
+            action = LibraryQueueAction.REPLACE_SHUFFLED_LIST)))
+    }
+
+    @Test
+    fun aShuffledCompleteListCannotCarryASelectedTrackOrDisableShuffle() {
+        val input = libraryCommand(null).copy(action = LibraryQueueAction.REPLACE_SHUFFLED_LIST)
+        rejects("a selected track cannot restrict a shuffled complete list") {
+            input.copy(selected = TrackKey(TrackKey.LOCAL_PROVIDER, "selected-local"), selectedOriginalOrder = 0L)
+        }
+        val arguments = PlaybackCommands.libraryArguments(input).apply { putBoolean("shuffle", false) }
+        rejects("the decoded shuffled-list intent requires shuffle") { PlaybackCommands.readLibrary(arguments) }
+    }
+
+    @Test
     fun malformedLibraryLeasesAndPrimitiveTypesRejectBeforeQueueMutation() {
         val mutations: List<Bundle.() -> Unit> = listOf(
             { putInt("revision", 0) }, { putLong("revision", -1L) }, { remove("revision") },

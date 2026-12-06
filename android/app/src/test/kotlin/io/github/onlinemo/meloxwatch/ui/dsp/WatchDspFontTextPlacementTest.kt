@@ -1,12 +1,15 @@
 package io.github.onlinemo.meloxwatch.ui.dsp
 
 import android.app.Application
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -19,6 +22,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.onlinemo.meloxwatch.data.backup.BackupMutationBarrier
 import io.github.onlinemo.meloxwatch.playback.dsp.DspActualState
 import io.github.onlinemo.meloxwatch.playback.dsp.DspLimits
@@ -31,6 +37,7 @@ import io.github.onlinemo.meloxwatch.playback.dsp.DspSnapshot
 import io.github.onlinemo.meloxwatch.playback.dsp.DspStored
 import io.github.onlinemo.meloxwatch.ui.DspVisibleFontText
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -41,6 +48,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -126,24 +134,38 @@ class WatchDspFontTextPlacementTest {
             DspPreset("curve-$it", "Curve $it 音", List(10) { 0 })
         })
         val snapshot = DspSnapshot(saved)
-        val state = DspEditorState(saved = snapshot, draft = saved.settings, presets = saved.presets,
-            baseRevision = saved.revision, visible = true, requiresRead = false)
         val store = object : DspSettingsStore {
             override val state = MutableStateFlow(snapshot)
-            override suspend fun read(): DspSnapshot = error("Viewport and input tests must not read storage")
+            override suspend fun read(): DspSnapshot = snapshot
             override suspend fun compareAndSet(expectedRevision: Long, settings: DspSettings,
                 presets: List<DspPreset>): DspSaveResult = error("Input edits must not save storage")
             override suspend fun recoverDefaults(expectedRecoveryToken: String): DspSaveResult =
                 error("Viewport tests must not recover storage")
         }
-        val model = DspViewModel(store, DspRuntime(), BackupMutationBarrier())
+        val barrier = BackupMutationBarrier()
+        runBlocking { barrier.initializeStorage { check(store.read() == snapshot) } }
+        lateinit var model: DspViewModel
         compose.runOnUiThread {
-            checkNotNull(controller).get().setContent {
+            val host = checkNotNull(controller).get()
+            model = ViewModelProvider(host, viewModelFactory {
+                initializer { DspViewModel(store, DspRuntime(), barrier) }
+            })[DspViewModel::class.java]
+            host.setContent {
+                val state by model.state.collectAsState()
+                DisposableEffect(model, visible) {
+                    model.setVisible(visible)
+                    onDispose { model.setVisible(false) }
+                }
                 Column(Modifier.fillMaxSize().clipToBounds().verticalScroll(rememberScrollState())) {
                     WatchDspSettings(state, DspActualState(), model, visible, corpus, onBack = {})
                 }
             }
         }
+        compose.waitUntil(5_000L) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            model.state.value.editable
+        }
+        compose.waitForIdle()
     }
 
     private fun openPresets() {

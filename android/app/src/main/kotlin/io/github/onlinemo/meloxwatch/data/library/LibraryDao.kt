@@ -40,6 +40,11 @@ data class LibraryRowRecord(
     val displayAlbumSubtitle: String?,
 )
 
+data class LibraryFavoriteRecord(
+    val providerId: String, val trackId: String, val favorite: Boolean?,
+    val generationId: String?, val revision: Long?,
+)
+
 data class LibraryGroupRecord(val groupKey: String, val title: String?, val subtitle: String?, val trackCount: Long)
 data class LibrarySectionRecord(val sectionKey: String, val trackCount: Long)
 data class LibraryTrackKeyRecord(val providerId: String, val trackId: String)
@@ -49,6 +54,13 @@ data class LibraryArtistLabelRecord(val providerId: String, val trackId: String,
 interface LibraryDao {
     @Query("SELECT * FROM library_meta WHERE id = 1") suspend fun meta(): LibraryMetaEntity?
     @Query("SELECT * FROM library_meta WHERE id = 1") fun observeMeta(): Flow<LibraryMetaEntity?>
+    @RawQuery(observedEntities = [LibraryMetaEntity::class,
+        io.github.onlinemo.meloxwatch.data.playlists.PlaylistHeadEntity::class,
+        io.github.onlinemo.meloxwatch.data.playlists.PlaylistGenerationEntity::class,
+        io.github.onlinemo.meloxwatch.data.playlists.PlaylistMemberEntity::class])
+    fun observePresentationMeta(query: RoomRawQuery): Flow<LibraryMetaEntity?>
+    @RawQuery suspend fun favoriteSnapshot(query: RoomRawQuery): LibraryFavoriteSnapshot?
+    @RawQuery suspend fun favoriteRows(query: RoomRawQuery): List<LibraryFavoriteRecord>
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertMeta(value: LibraryMetaEntity): Long
     @Update suspend fun updateMeta(value: LibraryMetaEntity): Int
     @Query("UPDATE library_meta SET revision = :nextRevision, nextAddedSequence = :nextSequence WHERE id = 1 AND revision = :expectedRevision")

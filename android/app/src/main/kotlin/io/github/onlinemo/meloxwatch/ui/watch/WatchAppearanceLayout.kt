@@ -2,7 +2,6 @@ package io.github.onlinemo.meloxwatch.ui.watch
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
@@ -10,6 +9,8 @@ import io.github.onlinemo.meloxwatch.model.ScreenShape
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchAppearance
 import kotlin.math.abs
 import kotlin.math.sqrt
+import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /** Only application layout changes. System density/fontScale and minimum hit areas stay authoritative. */
 @Composable
@@ -29,35 +30,57 @@ data class WatchRowEdgeContext(
 
 val LocalWatchRowEdgeContext = staticCompositionLocalOf<WatchRowEdgeContext?> { null }
 
-/** 返回边缘预览的行内宽度与中心；绘制据此等比缩放，布局和独立触区保持原尺寸。 */
-internal fun watchRowSurfaceBounds(
-    circle: BackgroundRoundClip,
-    rowInWindow: Rect,
-    verticalSamplePx: Float,
-    horizontalInsetPx: Float,
-): Rect {
-    val width = rowInWindow.width
-    val height = rowInWindow.height
-    val full = Rect(0f, 0f, width, height)
-    if (width <= 0f || height <= 0f) return full
-    val sample = minOf(height / 2f, verticalSamplePx)
-    val centerY = rowInWindow.top + height / 2f
-    fun halfChord(y: Float): Float {
-        val distance = abs(y - circle.centerY)
-        if (distance >= circle.radius) return 0f
-        return sqrt(circle.radius * circle.radius - distance * distance)
+/** The parent resolves forced layout and physical bounds once for row padding. */
+internal val LocalWatchListRound = staticCompositionLocalOf<Boolean?> { null }
+
+/** Explicit lazy content type for headings and other non-card content. */
+internal object WatchStaticListItem
+
+/** The frozen reference samples the original row height around its actual presented center. */
+internal fun watchReferenceRowRawScale(circle: BackgroundRoundClip, centerY: Double,
+    measuredHeight: Int, width: Float, samplePx: Float, insetPx: Float): Double {
+    if (measuredHeight <= 0 || width <= 0f || !centerY.isFinite()) return 1.0
+    val radius = circle.radius.toDouble()
+    val sample = minOf(measuredHeight / 2.0, samplePx.toDouble())
+    fun chord(y: Double): Double {
+        val distance = abs(y - circle.centerY.toDouble())
+        return if (distance >= radius) 0.0 else 2.0 * sqrt(radius * radius - distance * distance)
     }
-    val halfWidth = (minOf(halfChord(centerY - sample), halfChord(centerY + sample)) - horizontalInsetPx)
-        .coerceAtLeast(0f)
-    val circleCenter = circle.centerX - rowInWindow.left
-    val left = (circleCenter - halfWidth).coerceIn(0f, width)
-    val right = (circleCenter + halfWidth).coerceIn(0f, width)
-    val available = right - left
-    if (available >= width * 0.985f) return full
-    // 边缘预览至少保留半宽；完整内容滚到中央恢复原比例，并保持不透明材质。
-    val visualWidth = maxOf(width * 0.5f, available)
-    val visualCenter = circleCenter.coerceIn(visualWidth / 2f, width - visualWidth / 2f)
-    return Rect(visualCenter - visualWidth / 2f, 0f, visualCenter + visualWidth / 2f, height)
+    val available = minOf(chord(centerY - sample), chord(centerY + sample)) - insetPx * 2.0
+    return (available / maxOf(1.0, width.toDouble())).coerceIn(0.5, 1.0)
+}
+
+internal fun watchReferenceRowScale(raw: Double): Double =
+    if (raw > 0.985) 1.0 else floor(raw * 1000.0 + 0.5) / 1000.0
+
+internal fun watchReferenceRowAlpha(raw: Double): Float =
+    if (raw >= 0.74) 1f else (floor(((raw - 0.5) / 0.24).coerceAtLeast(0.0) * 100.0 + 0.5) / 100.0).toFloat()
+
+/** Resolves the reference curve at the center implied by one fixed layout edge, without another measure. */
+internal fun watchReferenceRowHeight(circle: BackgroundRoundClip, anchorY: Double, fromBottom: Boolean,
+    measuredHeight: Int, width: Float, samplePx: Float, insetPx: Float): Int {
+    if (measuredHeight <= 0 || !anchorY.isFinite()) return measuredHeight.coerceAtLeast(1)
+    var lower = maxOf(1, (measuredHeight * 0.5).roundToInt())
+    var upper = measuredHeight
+    var best = measuredHeight
+    var bestError = Int.MAX_VALUE
+    // Integer bounds shrink on every step; at most 31 steps cover the complete positive Int range.
+    repeat(32) {
+        if (lower > upper) return best
+        val candidate = lower + (upper - lower) / 2
+        val center = anchorY + if (fromBottom) -candidate / 2.0 else candidate / 2.0
+        val raw = watchReferenceRowRawScale(circle, center, measuredHeight, width, samplePx, insetPx)
+        val expected = (measuredHeight * watchReferenceRowScale(raw)).roundToInt().coerceAtLeast(1)
+        val difference = candidate - expected
+        val error = abs(difference)
+        if (error < bestError || error == bestError && candidate > best) {
+            best = candidate
+            bestError = error
+        }
+        if (difference == 0) return candidate
+        if (difference < 0) lower = candidate + 1 else upper = candidate - 1
+    }
+    return best
 }
 
 fun protectsPhysicalRoundBounds(preference: ScreenShape, actualRound: Boolean): Boolean =

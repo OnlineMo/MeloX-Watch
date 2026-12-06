@@ -3,7 +3,7 @@ package io.github.onlinemo.meloxwatch.ui.watch
 import android.view.ViewConfiguration
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,7 +72,7 @@ fun rememberRotaryAxisSteps(): (RotaryScrollEvent) -> Double? {
 
 /** At most one list scroll is in flight. A hidden page cancels it and never queues a burst. */
 @Composable
-fun rememberWatchRotaryScroll(listState: LazyListState, visible: Boolean): (RotaryScrollEvent) -> Boolean {
+fun rememberWatchRotaryScroll(listState: ScrollableState, visible: Boolean): (RotaryScrollEvent) -> Boolean {
     val scope = rememberCoroutineScope()
     val maximum = with(LocalDensity.current) { 80.dp.toPx() }
     var pending by remember(listState) { mutableStateOf<Job?>(null) }

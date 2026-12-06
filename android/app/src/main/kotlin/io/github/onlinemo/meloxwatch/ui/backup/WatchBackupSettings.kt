@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,13 +50,16 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
 import io.github.onlinemo.meloxwatch.ui.watch.WatchReferenceHeader
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPageTopFade
+import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdropSource
+import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchHeaderBackdrop
+import io.github.onlinemo.meloxwatch.ui.watch.WatchTransformingList
+import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchListState
 import io.github.onlinemo.meloxwatch.ui.watch.WatchScrollingHeader
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.watch.protectsPhysicalRoundBounds
-import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchRotaryScroll
 import io.github.onlinemo.meloxwatch.ui.watch.supportsWatchReferenceHeader
 import io.github.onlinemo.meloxwatch.ui.watch.watchPageMargins
-import io.github.onlinemo.meloxwatch.ui.watch.watchRotaryInput
 import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
 
 /** 共用 Foundation 整行控件；固定中央阅读弦和首尾留白，使大字/长说明可滚到中央。 */
@@ -73,7 +74,7 @@ fun WatchBackupSettings(
     onInputFocus: (Boolean, Boolean) -> Unit = { _, _ -> },
     hostOwnsHeader: Boolean = false,
 ) {
-    val listState = rememberLazyListState()
+    val listState = rememberWatchListState()
     if (!visible) {
         Box(modifier.fillMaxSize().clearAndSetSemantics { })
         return
@@ -94,7 +95,6 @@ fun WatchBackupSettings(
     val leftInset = insets.calculateLeftPadding(direction).value
     val topInset = insets.calculateTopPadding().value
     val round = protectsPhysicalRoundBounds(screenShape, configuration.isScreenRound)
-    val scroll = rememberWatchRotaryScroll(listState, visible)
     BoxWithConstraints(modifier.fillMaxSize().background(colors.background).safeDrawingPadding().imePadding()) {
         if (maxWidth.value <= 0f || maxHeight.value <= 0f || !maxWidth.value.isFinite() || !maxHeight.value.isFinite()) return@BoxWithConstraints
         val margins = watchPageMargins(maxWidth.value, maxHeight.value,
@@ -112,39 +112,49 @@ fun WatchBackupSettings(
             } else if (round) (geometry?.beforePaddingDp ?: maxHeight.value / 2f).dp else watchSpacing(12.dp)
             val after = if (fixedHeader) watchSpacing(if (round) 72.dp else 30.dp)
                 else if (round) (geometry?.afterPaddingDp ?: maxHeight.value / 2f).dp else watchSpacing(12.dp)
-            LazyColumn(
-                Modifier.fillMaxSize().watchRotaryInput(visible, "backup:${state.page}", onInputFocus, scroll),
-                state = listState,
-                contentPadding = PaddingValues(top = before, bottom = after + watchSpacing(16.dp)),
-                verticalArrangement = Arrangement.spacedBy(watchSpacing(8.dp)),
-                horizontalAlignment = AbsoluteAlignment.Left,
-            ) {
-                if (!hostOwnsHeader && !fixedHeader) backupItem("header", left, width) {
-                    WatchScrollingHeader(title, leaveLabel, onLeft = onBack,
-                        clockDescription = { "$it, $topLabel" },
-                        onScrollToTop = { listState.requestScrollToItem(0) })
-                }
-                backupStatus(state, actions, left, width)
-                when (state.page) {
-                    BackupUiPage.HOME -> backupHome(state, actions, left, width)
-                    BackupUiPage.EXPORT -> backupExport(state, actions, left, width)
-                    BackupUiPage.RESTORE -> backupRestore(state, actions, left, width)
-                    BackupUiPage.MISSING_FILES -> backupMissing(state, actions, left, width)
-                    BackupUiPage.RELINK -> backupRelink(state, actions, left, width)
-                }
-                if (state.working) backupItem("cancel", left, width) {
-                    if (state.cancellable) WatchActionRow(stringResource(R.string.backup_ui_cancel), onClick = actions.cancel)
-                    else WatchText(stringResource(if (state.cancelling) R.string.backup_ui_cancelling else R.string.backup_ui_closing))
-                }
-                if (state.page != BackupUiPage.HOME) backupItem("home", left, width) {
-                    WatchActionRow(stringResource(R.string.backup_ui_back), enabled = !state.working && !state.pickerPending &&
-                        !state.targetPickerPending, onClick = actions.home)
+            val transformRows = fixedHeader && round && appearance.scale == 1f
+            val itemLeft = if (transformRows) 0.dp else left
+            val headerBackdrop = rememberWatchHeaderBackdrop(before, listState, fixedHeader)
+            WatchHeaderBackdropSource(headerBackdrop) {
+                WatchTransformingList(
+                    modifier = if (transformRows) Modifier.width(width).align(androidx.compose.ui.Alignment.TopCenter)
+                        else Modifier.fillMaxSize(),
+                    state = listState, allowTransform = transformRows, visible = visible, ownerKey = "backup:${state.page}",
+                    onInputFocus = onInputFocus,
+                    contentPadding = PaddingValues(top = before, bottom = after + watchSpacing(16.dp)),
+                    verticalArrangement = Arrangement.spacedBy(watchSpacing(if (transformRows) 4.dp else 8.dp)),
+                    horizontalAlignment = AbsoluteAlignment.Left,
+                ) {
+                    if (!hostOwnsHeader && !fixedHeader) backupItem("header", itemLeft, width) {
+                        WatchScrollingHeader(title, leaveLabel, onLeft = onBack,
+                            clockDescription = { "$it, $topLabel" },
+                            onScrollToTop = { listState.requestScrollToItem(0) })
+                    }
+                    backupStatus(state, actions, itemLeft, width)
+                    when (state.page) {
+                        BackupUiPage.HOME -> backupHome(state, actions, itemLeft, width)
+                        BackupUiPage.EXPORT -> backupExport(state, actions, itemLeft, width)
+                        BackupUiPage.RESTORE -> backupRestore(state, actions, itemLeft, width)
+                        BackupUiPage.MISSING_FILES -> backupMissing(state, actions, itemLeft, width)
+                        BackupUiPage.RELINK -> backupRelink(state, actions, itemLeft, width)
+                    }
+                    if (state.working) backupItem("cancel", itemLeft, width) {
+                        if (state.cancellable) WatchActionRow(stringResource(R.string.backup_ui_cancel), onClick = actions.cancel)
+                        else WatchText(stringResource(if (state.cancelling) R.string.backup_ui_cancelling else R.string.backup_ui_closing))
+                    }
+                    if (state.page != BackupUiPage.HOME) backupItem("home", itemLeft, width) {
+                        WatchActionRow(stringResource(R.string.backup_ui_back), enabled = !state.working && !state.pickerPending &&
+                            !state.targetPickerPending, onClick = actions.home)
+                    }
                 }
             }
-            if (fixedHeader) WatchReferenceHeader(title, round, visible, leaveLabel,
-                leftGlyph = WatchGlyph.BACK, onLeft = onBack,
-                clockDescription = { "$it, $topLabel" },
-                onScrollToTop = { listState.requestScrollToItem(0) })
+            if (fixedHeader) {
+                WatchPageTopFade(before, headerBackdrop)
+                WatchReferenceHeader(title, round, visible, leaveLabel,
+                    leftGlyph = WatchGlyph.BACK, onLeft = onBack,
+                    clockDescription = { "$it, $topLabel" },
+                    onScrollToTop = { listState.requestScrollToItem(0) })
+            }
         }
     }
 }

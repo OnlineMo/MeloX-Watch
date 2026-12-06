@@ -152,7 +152,7 @@ internal class RoomBackupCapture(private val database: MeloXDatabase,
         ) {
             if (!it.step() || it.getLong(0) != 0L) throw BackupException(BackupIssue.UNSUPPORTED_VERSION)
         }
-        for (projection in projections(includeResourceReferences, schema >= 7L, schema >= 8L, schema >= 9L, includePrimaryLinks)) {
+        for (projection in projections(includeResourceReferences, schema >= 7L, schema >= 8L, schema >= 9L, includePrimaryLinks, schema >= 12L)) {
             if (projection.kind.scope !in scopes) continue
             var after: String? = null
             while (true) {
@@ -200,7 +200,7 @@ internal class RoomBackupCapture(private val database: MeloXDatabase,
         Projection(kind, key, from, where, columns.toList())
 
     private fun projections(includeResources: Boolean, includeCodecParameters: Boolean, includeCue: Boolean,
-        includeMetadata: Boolean, includePrimaryLinks: Boolean): List<Projection> = buildList {
+        includeMetadata: Boolean, includePrimaryLinks: Boolean, includeTagExtensions: Boolean): List<Projection> = buildList {
         add(simple(BackupRecordKind.LIBRARY_META, "'library'", "library_meta m", "m.id=1", f("shortAudioFilter", "m.shortAudioFilter")))
         add(Projection(BackupRecordKind.TRACK, "v.trackId", "local_track_versions v", "v.validTo IS NULL", listOf(
             t("providerId", "v.providerId"), f("member", "v.member"), n("firstAddedEpochMs", "v.firstAddedEpochMs"),
@@ -209,9 +209,16 @@ internal class RoomBackupCapture(private val database: MeloXDatabase,
             n("discNumber", "v.discNumber"), n("trackNumber", "v.trackNumber"), f("compilation", "v.compilation"), t("mimeType", "v.mimeType"),
             n("parserVersion", "v.parserVersion"), t("metadataIssue", "v.metadataIssue"),
             t("codecParameters", if (includeCodecParameters) "v.codecParameters" else "NULL"),
-            t("cueReference", if (includeCue) "v.cueReference" else "NULL"))) { key, raw ->
+            t("cueReference", if (includeCue) "v.cueReference" else "NULL"),
+            t("year", if (includeTagExtensions) "v.year" else "NULL"),
+            t("genre", if (includeTagExtensions) "v.genre" else "NULL"),
+            t("displayTitleOverride", if (includeTagExtensions) "v.displayTitleOverride" else "NULL"))) { key, raw ->
             BackupRecord(BackupRecordKind.TRACK, key, raw.toMutableMap().apply {
                 put("cueReference", portableCueCell(raw.optionalTextValue("cueReference")))
+                // Old empty extensions retain the exact logical bytes used by recovery digests.
+                if (TRACK_TAG_EXTENSION_FIELDS.all { raw[it] == BackupCell.Null }) {
+                    TRACK_TAG_EXTENSION_FIELDS.forEach { remove(it) }
+                }
             })
         })
         add(simple(BackupRecordKind.TRACK_LOCATION, "r.relationId", "local_track_locations r", "r.validTo IS NULL", t("trackId", "r.trackId"), t("locationId", "r.locationId")))

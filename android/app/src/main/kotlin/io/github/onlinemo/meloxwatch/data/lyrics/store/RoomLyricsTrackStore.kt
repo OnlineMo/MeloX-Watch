@@ -52,8 +52,15 @@ class RoomLyricsTrackStore(
         next: LyricsTrackPreferences,
         fence: LyricsTrackWriteFence,
         stillCurrent: suspend () -> Boolean,
-    ): LyricsTrackCommitResult {
-        if (expectedRevision < 0L || next.revision != expectedRevision || next.trackKey != fence.audio.trackKey) {
+    ): LyricsTrackCommitResult = commitBound(expectedRevision, next, fence.audio.trackKey, stillCurrent) { matches(fence) }
+
+    override suspend fun commitLibrary(expectedRevision: Long, next: LyricsTrackPreferences, fence: LyricsLibraryWriteFence,
+        stillCurrent: suspend () -> Boolean): LyricsTrackCommitResult =
+        commitBound(expectedRevision, next, fence.audio.trackKey, stillCurrent) { matches(fence) }
+
+    private suspend fun commitBound(expectedRevision: Long, next: LyricsTrackPreferences, key: TrackKey,
+        stillCurrent: suspend () -> Boolean, matches: suspend () -> Boolean): LyricsTrackCommitResult {
+        if (expectedRevision < 0L || next.revision != expectedRevision || next.trackKey != key) {
             return LyricsTrackCommitResult.Failed(null, LyricsTrackIssue.INVALID_INPUT)
         }
         if (!occupied.compareAndSet(false, true)) return LyricsTrackCommitResult.Failed(null, LyricsTrackIssue.BUSY)
@@ -63,13 +70,13 @@ class RoomLyricsTrackStore(
             if (!stillCurrent()) return LyricsTrackCommitResult.Stale(null)
             return database.withPreservedTransaction {
                 currentCoroutineContext().ensureActive()
-                if (!stillCurrent() || !matches(fence)) throw StaleTransaction(null)
+                if (!stillCurrent() || !matches()) throw StaleTransaction(null)
                 if (!dao.localTrackExists(next.trackKey.trackId)) lyricsTrackFail(LyricsTrackIssue.TRACK_MISSING)
                 val before = dao.row(next.trackKey.trackId)
                 val current = before?.decode(next.trackKey) ?: LyricsTrackPreferences(next.trackKey)
                 known = current
                 if (current.revision != expectedRevision) return@withPreservedTransaction LyricsTrackCommitResult.Conflict(current)
-                if (!stillCurrent() || !matches(fence)) throw StaleTransaction(current)
+                if (!stillCurrent() || !matches()) throw StaleTransaction(current)
                 if (current == next) return@withPreservedTransaction LyricsTrackCommitResult.Unchanged(current)
                 if (current.revision == Long.MAX_VALUE) lyricsTrackFail(LyricsTrackIssue.REVISION_EXHAUSTED)
                 val replacement = next.copy(revision = current.revision + 1L)
@@ -81,7 +88,7 @@ class RoomLyricsTrackStore(
                     return@withPreservedTransaction LyricsTrackCommitResult.Conflict(actual)
                 }
                 // Leave the native writer by throwing so a late owner/source/instance change rolls back the DML.
-                if (!stillCurrent() || !matches(fence)) throw StaleTransaction(current)
+                if (!stillCurrent() || !matches()) throw StaleTransaction(current)
                 currentCoroutineContext().ensureActive()
                 LyricsTrackCommitResult.Saved(replacement)
             }
@@ -109,6 +116,11 @@ class RoomLyricsTrackStore(
         queueRevision = fence.queueRevision,
         entryId = fence.queueEntryId,
     )
+
+    private suspend fun matches(fence: LyricsLibraryWriteFence): Boolean = dao.libraryFenceMatches(
+        fence.audio.trackKey.trackId, fence.audio.locationId, fence.audio.contentRevision,
+        fence.audio.sourceId, fence.audio.sourceRevision, fence.audio.authorizationEpoch,
+        fence.aliasId, fence.trackVersionId)
 
     private class StaleTransaction(val current: LyricsTrackPreferences?) : Exception()
 }

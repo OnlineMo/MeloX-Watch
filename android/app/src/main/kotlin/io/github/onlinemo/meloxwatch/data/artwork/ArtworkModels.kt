@@ -5,7 +5,7 @@ import io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor
 import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
 import java.nio.ByteBuffer
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicBoolean
+import io.github.onlinemo.meloxwatch.data.local.MemoryLeasePins
 
 object ArtworkLimits {
     const val MEMORY_BYTES = 8L * 1024 * 1024
@@ -28,8 +28,9 @@ class ArtworkException(val issue: ArtworkIssue, cause: Throwable? = null) : Exce
 
 /** The caller keeps the lease for the entire time the immutable bitmap is displayed. */
 class ArtworkLease internal constructor(val bitmap: Bitmap, val key: String, private val release: () -> Unit) : AutoCloseable {
-    private val closed = AtomicBoolean(false)
-    override fun close() { if (closed.compareAndSet(false, true)) release() }
+    private val pins = MemoryLeasePins(release)
+    internal fun retain(): AutoCloseable? = pins.retain()
+    override fun close() = pins.close()
 }
 
 internal fun artworkKey(descriptor: LocalReadDescriptor, path: ArtworkReadPath, targetPx: Int): String {

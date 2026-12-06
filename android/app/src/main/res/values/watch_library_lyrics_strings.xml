@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_library_lyrics_current">Current</string>
+    <string name="watch_library_lyrics_source">Source</string>
+    <string name="watch_library_lyrics_timeline">Lines / timing</string>
+    <string name="watch_library_lyrics_clear">Remove association</string>
+    <string name="watch_library_lyrics_clear_detail">Return to automatic matching</string>
+    <string name="watch_library_lyrics_from_file">From a file</string>
+    <string name="watch_library_lyrics_choose">Choose an .lrc file</string>
+    <string name="watch_library_lyrics_choose_detail">Preview first; cancellation keeps the current lyrics</string>
+    <string name="watch_library_lyrics_paste">Paste text</string>
+    <string name="watch_library_lyrics_text_field">Lyrics text</string>
+    <string name="watch_library_lyrics_discard">Discard preview</string>
+    <string name="watch_library_lyrics_replace">Confirmation replaces the current association. It can be removed later.</string>
+    <string name="watch_library_lyrics_confirm">Confirm</string>
+    <string name="watch_library_lyrics_export">Export LRC</string>
+    <string name="watch_library_lyrics_reading">Reading…</string>
+    <string name="watch_library_lyrics_retained">Choose another file, or read the current association before retrying.</string>
+    <string name="watch_library_lyrics_retry">Read again</string>
+    <string name="watch_library_lyrics_saved">Saved</string>
+    <string name="watch_library_lyrics_cancelled">Cancelled</string>
+    <string name="watch_library_lyrics_conflict">Settings changed. Review them again.</string>
+    <string name="watch_library_lyrics_changed">The track or permission changed. Read again.</string>
+    <string name="watch_library_lyrics_exported">LRC exported</string>
+    <string name="watch_library_lyrics_read_required">The save result needs checking. Read the current association before retrying.</string>
+    <string name="watch_library_lyrics_privacy">Parsing stays on this device. Multi-tag LRC and real enhanced word timestamps are supported.</string>
+    <string name="watch_library_lyrics_offset">Time offset (positive delays)</string>
+    <string name="watch_library_lyrics_offset_control">Earlier / later</string>
+    <string name="watch_library_lyrics_offset_value">%1$s seconds</string>
+    <string name="watch_library_lyrics_offset_save">Save</string>
+    <string name="watch_library_lyrics_offset_cancel">Cancel</string>
+    <string name="watch_library_lyrics_offset_zero">Zero</string>
+    <string name="watch_library_lyrics_offset_detail">Only the lyric clock changes. Audio and the LRC source offset are kept.</string>
+    <string name="watch_library_lyrics_source_manual">Manual association</string>
+    <string name="watch_library_lyrics_source_lrc">Same-folder LRC</string>
+    <string name="watch_library_lyrics_source_embedded">Embedded</string>
+    <string name="watch_library_lyrics_source_unread">Associated file · unreadable</string>
+    <string name="watch_library_lyrics_none">None</string>
+    <string name="watch_library_lyrics_busy">Please retry shortly</string>
+    <string name="watch_library_lyrics_permission">Read permission is unavailable</string>
+    <string name="watch_library_lyrics_limit">The lyrics exceed the reading limit</string>
+    <string name="watch_library_lyrics_invalid">The lyrics could not be parsed</string>
+    <string name="watch_library_lyrics_unreadable">The lyrics could not be read</string>
+    <plurals name="watch_library_lyrics_lines"><item quantity="one">%1$d line · line timing</item><item quantity="other">%1$d lines · line timing</item></plurals>
+    <plurals name="watch_library_lyrics_plain_lines"><item quantity="one">%1$d line · plain text</item><item quantity="other">%1$d lines · plain text</item></plurals>
+    <plurals name="watch_library_lyrics_word_lines"><item quantity="one">%1$d line · word timing</item><item quantity="other">%1$d lines · word timing</item></plurals>
+    <plurals name="watch_library_lyrics_preview_plain"><item quantity="one">%1$d text line</item><item quantity="other">%1$d text lines</item></plurals>
+    <plurals name="watch_library_lyrics_preview_lines"><item quantity="one">%1$d valid line · line timing</item><item quantity="other">%1$d valid lines · line timing</item></plurals>
+    <plurals name="watch_library_lyrics_preview_words"><item quantity="one">%1$d valid line · word timing</item><item quantity="other">%1$d valid lines · word timing</item></plurals>
+    <plurals name="watch_library_lyrics_invalid_times"><item quantity="one">Skipped %1$d invalid timestamp.</item><item quantity="other">Skipped %1$d invalid timestamps.</item></plurals>
+</resources>

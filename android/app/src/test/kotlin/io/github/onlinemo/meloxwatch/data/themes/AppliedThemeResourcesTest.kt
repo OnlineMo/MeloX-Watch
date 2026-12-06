@@ -43,6 +43,42 @@ import org.robolectric.annotation.GraphicsMode
 class AppliedThemeResourcesTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun allNineIconsShareTheLastDisplayLeaseAndCachedPixelsStillRejectChangedInput() = runBlocking {
+        val picture = Fixture.Asset("picture", "assets/picture.png", Fixture.png())
+        val icons = ThemeIconRole.entries.map { role ->
+            val name = role.name.lowercase(java.util.Locale.ROOT)
+            Fixture.Asset(name, "assets/icons/$name.png", Fixture.png(icon = true))
+        }
+        val installed = install(Fixture.packageOf(assets = listOf(picture) + icons,
+            icons = ThemeIconRole.entries.associate { it.name.lowercase(java.util.Locale.ROOT) to it.name.lowercase(java.util.Locale.ROOT) }))
+        val resources = AppliedThemeResources(installed.directory, installed.io, installed.owner)
+        val backgrounds = List(3) { resources.loadImage(installed.snapshot, picture.id, 32) }
+        try {
+            val atlas = checkNotNull(resources.loadIcons(installed.snapshot, 32))
+            try {
+                assertEquals(4, installed.owner.usage().leases)
+                for (role in ThemeIconRole.entries) {
+                    val image = checkNotNull(atlas.retain(role))
+                    try {
+                        assertEquals(96, image.bitmap.width)
+                        assertEquals(96, image.bitmap.height)
+                        assertEquals(Color.RED, image.bitmap.getPixel(image.region.left + 16, image.region.top + 16))
+                        assertEquals(0, Color.alpha(image.bitmap.getPixel(image.region.left, image.region.top)))
+                        assertEquals(4, installed.owner.usage().leases)
+                    } finally { image.close() }
+                }
+            } finally { atlas.close() }
+            val damaged = resourceFile(installed, icons[3].path)
+            val bytes = damaged.readBytes()
+            bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
+            damaged.writeBytes(bytes)
+            Fixture.expectSuspending(ThemeIssue.INTEGRITY_FAILED) { resources.loadIcons(installed.snapshot, 32) }
+            assertEquals(3, installed.owner.usage().leases)
+        } finally { backgrounds.forEach { it.close() }; installed.owner.trimUnused() }
+        assertEquals(0, installed.owner.usage().leases)
+        assertEquals(0L, installed.owner.usage().occupiedBytes)
+    }
+
     @Test fun imageAndIconRemainLoadableFromActualInstallationAfterPreviewIsGone() = runBlocking {
         val image = Fixture.Asset("picture", "assets/picture.png", Fixture.png())
         val icon = Fixture.Asset("play", "assets/play.png", Fixture.png(icon = true))

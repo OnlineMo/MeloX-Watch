@@ -14,7 +14,7 @@ import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
 
-enum class WritableTagContainer { NATIVE_FLAC, MP3_ID3_V24 }
+enum class WritableTagContainer { NATIVE_FLAC, MP3_ID3_V24, RIFF_WAVE_PCM }
 data class AudioTagFileFacts(val container: WritableTagContainer, val values: Map<AudioTagField, List<String>?>,
     val audioSha256: String, val audioBytes: Long, val metadataBytes: Long)
 private data class AudioPayloadProof(val sha256: String, val bytes: Long)
@@ -30,6 +30,7 @@ class AudioTagFileCodec {
     fun rewrite(input: InputStream, output: OutputStream, patch: AudioTagPatch, cancellation: CancellationSignal,
         beforeWrite: (Int) -> Unit): AudioTagFileFacts {
         val stream = BufferedInputStream(input, FileOperationLimits.BUFFER_BYTES)
+        if (isWave(stream, cancellation)) return WaveTagFileCodec(this).rewrite(stream, output, patch, cancellation, beforeWrite)
         val original = readHeader(stream, cancellation)
         val expected = original.values.toMutableMap().apply { putAll(patch.values) }
         val encoded = original.encode(patch)
@@ -41,9 +42,31 @@ class AudioTagFileCodec {
     /** 候选描述符同步并关闭后，适配器另开新流复读，不能把写入器自己的结果当验证。 */
     fun inspect(input: InputStream, cancellation: CancellationSignal): AudioTagFileFacts {
         val stream = BufferedInputStream(input, FileOperationLimits.BUFFER_BYTES)
+        if (isWave(stream, cancellation)) return WaveTagFileCodec(this).inspect(stream, cancellation)
         val header = readHeader(stream, cancellation)
         val audio = copyAudio(stream, null, header.prefix, header.container, cancellation) {}
         return AudioTagFileFacts(header.container, immutableTags(header.values), audio.sha256, audio.bytes, header.byteCount)
+    }
+
+    private fun isWave(input: BufferedInputStream, cancellation: CancellationSignal): Boolean {
+        input.mark(4)
+        val prefix = readRequired(input, 4, cancellation)
+        input.reset()
+        return prefix.contentEquals("RIFF".toByteArray(Charsets.US_ASCII))
+    }
+
+    internal fun embeddedTagValues(bytes: ByteArray, cancellation: CancellationSignal): Map<AudioTagField, List<String>?> =
+        embeddedHeader(bytes, cancellation).values
+
+    internal fun rewriteEmbeddedTag(bytes: ByteArray?, patch: AudioTagPatch, cancellation: CancellationSignal): ByteArray =
+        (bytes?.let { embeddedHeader(it, cancellation) } ?: Id3Header(emptyList(), byteCount = 0L)).encode(patch)
+
+    private fun embeddedHeader(bytes: ByteArray, cancellation: CancellationSignal): Id3Header {
+        if (bytes.size < 10 || !bytes.copyOfRange(0, 3).contentEquals("ID3".toByteArray(Charsets.US_ASCII))) invalid()
+        val input = java.io.ByteArrayInputStream(bytes)
+        val header = readHeader(input, cancellation) as? Id3Header ?: invalid()
+        if (input.read() != -1 || header.prefix.isNotEmpty()) invalid()
+        return header
     }
 
     private sealed interface Header {
@@ -297,6 +320,8 @@ class AudioTagFileCodec {
             AudioTagField.ALBUM_ARTIST -> "ALBUMARTIST"
             AudioTagField.TRACK_NUMBER -> "TRACKNUMBER"
             AudioTagField.DISC_NUMBER -> "DISCNUMBER"
+            AudioTagField.YEAR -> "DATE"
+            AudioTagField.GENRE -> "GENRE"
         }
         private fun flacField(key: String): AudioTagField? = AudioTagField.entries.firstOrNull { flacName(it) == key }
             ?: AudioTagField.ALBUM_ARTIST.takeIf { key == "ALBUM_ARTIST" }
@@ -307,6 +332,8 @@ class AudioTagFileCodec {
             AudioTagField.ALBUM_ARTIST -> "TPE2"
             AudioTagField.TRACK_NUMBER -> "TRCK"
             AudioTagField.DISC_NUMBER -> "TPOS"
+            AudioTagField.YEAR -> "TDRC"
+            AudioTagField.GENRE -> "TCON"
         }
         private fun id3Field(id: String): AudioTagField? = AudioTagField.entries.firstOrNull { id3Name(it) == id }
         private fun isMpegLayer3(bytes: ByteArray): Boolean = bytes.size >= 4 && (bytes[0].toInt() and 255) == 255 &&

@@ -1,0 +1,13 @@
+<resources>
+    <string name="watch_browse_play">Play</string>
+    <string name="watch_browse_shuffle">Shuffle</string>
+    <string name="watch_browse_shuffle_action">Shuffle the complete list</string>
+    <string name="watch_browse_recent">Recent</string>
+    <string name="watch_browse_batch">Batch actions</string>
+    <string name="watch_browse_batch_detail">Select tracks, remove from the index, or delete original files</string>
+    <string name="watch_browse_batch_collapse">Tap to collapse</string>
+    <string name="watch_browse_footer">Tap to play; long press for track details. Each view keeps its sort preference, with missing values last.</string>
+    <string name="watch_browse_retry_operation">Retry this operation</string>
+    <string name="watch_browse_current_track">Current track</string>
+    <string name="watch_browse_shuffle_impact">Replace %1$s with %2$s and choose a random starting track.</string>
+</resources>

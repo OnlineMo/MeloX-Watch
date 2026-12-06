@@ -1,5 +1,7 @@
 package io.github.onlinemo.meloxwatch.ui.themes
 
+import io.github.onlinemo.meloxwatch.ui.watch.watchHeaderBackdropChanges
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -182,7 +184,7 @@ fun WatchThemePreview(
         Column(modifier.fillMaxWidth().background(colors.background).padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             WatchText(stringResource(R.string.appearance_preview_heading, preview.manifest.displayName), primary = true)
-            Canvas(Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(12.dp))
+            Canvas(Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(12.dp)).watchHeaderBackdropChanges()
                 .onSizeChanged { measured = it }.clearAndSetSemantics {}) {
                 val base = if (preview.manifest.background.mode == ThemeBackgroundMode.BLACK) Color.Black else colors.background
                 drawRect(base)

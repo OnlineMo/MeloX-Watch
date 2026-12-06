@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontIssue
 import io.github.onlinemo.meloxwatch.playback.dsp.DspLimits
 import io.github.onlinemo.meloxwatch.ui.library.LibraryUiState
+import io.github.onlinemo.meloxwatch.ui.fileoperations.LibraryBatchState
+import io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationItem
 import io.github.onlinemo.meloxwatch.ui.library.ListeningUiState
 import io.github.onlinemo.meloxwatch.ui.online.OnlineScreen
 import io.github.onlinemo.meloxwatch.ui.online.OnlineUiState
@@ -139,10 +141,29 @@ internal fun probePageVisibleText(
     about: AboutUiState? = null,
     dspText: DspFontTextSnapshot? = null,
     listening: ListeningUiState? = null,
+    libraryBatch: LibraryBatchState? = null,
+    batchFileItems: List<FileOperationItem> = emptyList(),
 ): List<String> = buildList {
     val keys = visibleKeys.toSet()
+    if (page == ProbePage.LIBRARY && libraryBatch != null) {
+        libraryBatch.targets?.playlists.orEmpty().forEach { target ->
+            if ("library:batch:target:${target.playlistId}" in keys) add(target.name)
+        }
+        libraryBatch.tracks?.tracks.orEmpty().forEach { track ->
+            if ("library:batch:track:${track.trackKey.providerId}:${track.trackKey.trackId}" in keys) {
+                add(track.title)
+                track.displayArtist?.let(::add)
+                track.displayAlbum?.let(::add)
+            }
+        }
+        batchFileItems.forEach { item ->
+            if ("library:batch:result:${item.target.unitKey}" in keys) {
+                (item.target.proof?.displayName ?: item.target.displayName)?.let(::add)
+            }
+        }
+    }
     if (page == ProbePage.DSP && "dsp:settings" in keys && dspText != null) addAll(dspText.parts)
-    if (page.showsPlaybackMetadata()) {
+    if (page.showsPlaybackMetadata() && !(page == ProbePage.LIBRARY && libraryBatch != null)) {
         state.playback.title?.let(::add)
         val track = entry.playingTrack
         val artist = if (track != null) track.displayArtist else state.playback.artist
@@ -220,7 +241,7 @@ internal fun probePageVisibleText(
         }
     }
     if (page == ProbePage.SEARCH && "search:input" in keys) add(library.searchDraft)
-    if (page in setOf(ProbePage.LIBRARY, ProbePage.SEARCH)) {
+    if (page in setOf(ProbePage.LIBRARY, ProbePage.SEARCH) && libraryBatch == null) {
         val tracks = library.page?.tracks.orEmpty()
         for ((index, track) in tracks.withIndex()) {
             val gridKey = "pair:${tracks[index - index % 2].trackKey.trackId}"

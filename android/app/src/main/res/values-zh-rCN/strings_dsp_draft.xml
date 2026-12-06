@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dsp_recovered_draft">已保留未保存的音效更改。读取已保存值后，再核对恢复编辑。</string>
+    <string name="dsp_review_draft">核对并恢复编辑</string>
+    <string name="dsp_discard_draft">放弃恢复草稿</string>
+    <string name="dsp_recovered_conflict">已保存值发生了变化，原草稿仍保留供查看。放弃草稿后可编辑当前值。</string>
+</resources>
