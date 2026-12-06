@@ -1,5 +1,6 @@
 """Synthetic preview write-boundary checks; no network, Android tools or publication."""
 import copy
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -26,6 +27,127 @@ OLD, NEW, DIGEST = 'a' * 40, 'b' * 40, 'c' * 64
 
 
 class PreviewPublicationTests(unittest.TestCase):
+    def observation_fixture(self):
+        issue_body = 'synthetic owner Issue context'
+        config = {'immutability_observation': {'schema_version': 1, 'issue_number': 110,
+            'issue_body_sha256': hashlib.sha256(issue_body.encode()).hexdigest(),
+            'max_age_seconds': 600, 'max_comment_delay_seconds': 30, 'max_comment_pages': 4}}
+        selection = publisher.selected_watch(NEW, 11, 1, 22, DIGEST)
+        statement = {'schema_version': 1, 'kind': publisher.OBSERVATION_KIND, 'repository': 'OnlineMo/MeloX-Watch',
+            'issue_number': 110, 'owner': {'login': 'OnlineMo', 'id': 143324986}, 'publication_source_sha': OLD,
+            'preview_version': '0.0.1', 'selection': selection, 'observed_settings': {'enabled': False, 'enforced_by_owner': False},
+            'observed_at_utc': '2026-12-06T18:00:00Z', 'expires_at_utc': '2026-12-06T18:10:00Z',
+            'hold_setting_unchanged': True, 'hold_evidence_unchanged': True}
+        issue = {'number': 110, 'state': 'open', 'repository_url': 'https://api.github.com/repos/OnlineMo/MeloX-Watch',
+            'user': {'login': 'OnlineMo', 'id': 143324986}, 'body': issue_body, 'comments': 1,
+            'updated_at': '2026-12-06T18:00:05Z'}
+        comment = {'id': 41, 'user': {'login': 'OnlineMo', 'id': 143324986, 'type': 'User'},
+            'author_association': 'OWNER', 'issue_url': 'https://api.github.com/repos/OnlineMo/MeloX-Watch/issues/110',
+            'created_at': '2026-12-06T18:00:05Z', 'updated_at': '2026-12-06T18:00:05Z',
+            'body': publisher.OBSERVATION_MARKER + '\n' + json.dumps(statement)}
+        now = datetime.datetime(2026, 12, 6, 18, 0, 10, tzinfo=datetime.timezone.utc)
+        return config, selection, statement, issue, comment, now
+
+    def read_observation(self, config, selection, issue, comments, now):
+        def public(route):
+            return copy.deepcopy(comments if '/comments?' in route else issue)
+        with patch.object(publisher, 'public_json', side_effect=public):
+            return publisher.owner_observation(config, '0.0.1', OLD, selection, now=now)
+
+    def test_owner_observation_exact_fresh_context_and_publish_seal(self):
+        config, selection, statement, issue, comment, now = self.observation_fixture()
+        seal = self.read_observation(config, selection, issue, [comment], now)
+        self.assertEqual(seal['comment_id'], 41)
+        self.assertEqual(seal['selection'], selection)
+        manifest = {'source_sha': NEW, 'run_id': 11, 'run_attempt': 1, 'artifact_id': 22,
+                    'preview_version': '0.0.1', 'watch': {'sha256': DIGEST}}
+        with patch.object(publisher, 'owner_observation', return_value=seal):
+            publisher.require_observation_seal(config, manifest, {'immutability_observation': seal}, OLD)
+            for replacement in (None, seal | {'comment_id': 42}, seal | {'comment_id': 41.0},
+                                seal | {'body_sha256': 'd' * 64}):
+                with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                    publisher.require_observation_seal(config, manifest, {'immutability_observation': replacement}, OLD)
+
+    def test_owner_observation_unknown_edited_stale_or_wrong_tuple_blocks(self):
+        changes = [('observed_settings', {'enabled': True, 'enforced_by_owner': False}),
+                   ('observed_settings', {'enabled': False}), ('observed_settings', {'enabled': False, 'enforced_by_owner': None}),
+                   ('observed_settings', {'enabled': 0, 'enforced_by_owner': False}), ('publication_source_sha', NEW),
+                   ('owner', {'login': 'OnlineMo', 'id': 143324986.0}), ('hold_evidence_unchanged', False),
+                   ('schema_version', True), ('expires_at_utc', '2026-12-06T18:10:01Z'),
+                   ('observed_at_utc', '2026-12-06T18:00:06Z')]
+        for key in ('run_id', 'run_attempt', 'artifact_id'):
+            _, selection, *_ = self.observation_fixture()
+            changes.append(('selection', selection | {key: float(selection[key])}))
+        _, selection, *_ = self.observation_fixture()
+        changes.extend([('selection', selection | {'run_attempt': True}),
+                        ('selection', selection | {'source_sha': OLD}), ('selection', selection | {'watch_sha256': 'd' * 64})])
+        for key, value in changes:
+            config, selection, statement, issue, comment, now = self.observation_fixture()
+            statement[key] = value
+            comment['body'] = publisher.OBSERVATION_MARKER + '\n' + json.dumps(statement)
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                self.read_observation(config, selection, issue, [comment], now)
+        config, selection, statement, issue, comment, now = self.observation_fixture()
+        for change in ({'updated_at': '2026-12-06T18:00:06Z'}, {'user': {'login': 'other', 'id': 1, 'type': 'User'}},
+                       {'created_at': '2026-12-06T18:00:31Z', 'updated_at': '2026-12-06T18:00:31Z'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.read_observation(config, selection, issue, [comment | change], now)
+        with self.assertRaises(ValueError):
+            self.read_observation(config, selection, issue, [comment], now + datetime.timedelta(seconds=590))
+
+    def test_owner_observation_complete_latest_extant_history_never_falls_back(self):
+        config, selection, statement, issue, comment, now = self.observation_fixture()
+        newer = comment | {'id': 42, 'body': 'Owner revoked or superseded this observation'}
+        with self.assertRaises(ValueError):
+            self.read_observation(config, selection, issue | {'comments': 2}, [comment, newer], now)
+        for history, count in (([], 1), ([comment], 2), ([comment, comment], 2), ([comment], 401)):
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                self.read_observation(config, selection, issue | {'comments': count}, history, now)
+        with patch.object(publisher, 'public_json', side_effect=ValueError('HTTP403')):
+            with self.assertRaises(ValueError):
+                publisher.owner_observation(config, '0.0.1', OLD, selection, now=now)
+        with patch.object(publisher, 'public_json', side_effect=[issue, [comment], issue | {'comments': 2}]):
+            with self.assertRaises(ValueError):
+                publisher.owner_observation(config, '0.0.1', OLD, selection, now=now)
+
+    def test_observation_policy_and_public_transport_are_strict_and_bounded(self):
+        config = publisher.policy()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / '.ci/preview').mkdir(parents=True)
+            for key in ('schema_version', 'issue_number', 'max_age_seconds', 'max_comment_delay_seconds', 'max_comment_pages', 'schema_bool'):
+                changed = copy.deepcopy(config)
+                field = 'schema_version' if key == 'schema_bool' else key
+                changed['immutability_observation'][field] = True if key == 'schema_bool' else float(changed['immutability_observation'][field])
+                (root / '.ci/preview/policy.json').write_text(json.dumps(changed), encoding='utf-8')
+                with self.subTest(key=key), patch.object(publisher, 'ROOT', root), self.assertRaises(ValueError):
+                    publisher.policy()
+        route = '/repos/OnlineMo/MeloX-Watch/issues/110'
+        requests = []
+
+        class Response:
+            raw, url = b'{"public":true}', 'https://api.github.com' + route
+            def __enter__(self): return self
+            def __exit__(self, *values): return None
+            def geturl(self): return self.url
+            def read(self, limit): return self.raw[:limit]
+
+        class Opener:
+            def open(self, request, *, timeout):
+                requests.append((dict(request.header_items()), timeout))
+                return Response()
+
+        with patch.object(publisher.urllib.request, 'build_opener', return_value=Opener()):
+            self.assertEqual(publisher.public_json(route), {'public': True})
+            self.assertFalse(any(key.lower() == 'authorization' for key in requests[0][0]))
+            self.assertEqual(requests[0][1], 15)
+            for raw, url in ((b'x' * (1024 * 1024 + 1), Response.url),
+                             (b'{"duplicate":false,"duplicate":true}', Response.url),
+                             (b'{}', 'https://different.invalid/')):
+                with self.subTest(url=url), patch.object(Response, 'raw', raw), patch.object(Response, 'url', url), self.assertRaises(ValueError):
+                    publisher.public_json(route)
+            with self.assertRaises(ValueError):
+                publisher.public_json('/repos/OnlineMo/MeloX-Watch/immutable-releases')
     def owner(self):
         return {'GITHUB_ACTIONS': 'true', 'CI': 'true', 'GITHUB_REPOSITORY': 'OnlineMo/MeloX-Watch',
                 'GITHUB_REPOSITORY_OWNER': 'OnlineMo', 'GITHUB_REPOSITORY_OWNER_ID': '143324986',
@@ -165,6 +287,7 @@ class PreviewPublicationTests(unittest.TestCase):
                         'version_code': '1', 'debuggable': True, 'profileable': False}
             manifest = {'schema_version': 1, 'kind': 'watch-test-preview', 'preview_version': '0.0.1',
                 'tag': 'preview-0.0.1', 'tag_source_sha': OLD, 'source_sha': NEW, 'run_id': 11, 'run_attempt': 1,
+                'artifact_id': 22,
                 'publication_scope': ['watch'], 'signing_kind': 'stable-debug',
                 'watch': {'asset': apk_name, 'sha256': digest, 'identity': identity,
                           'certificate_sha256': pin, 'abis': ['x86_64']}}
@@ -174,6 +297,7 @@ class PreviewPublicationTests(unittest.TestCase):
             (prepared / manifest_name).write_bytes(manifest_bytes)
             receipt = {'schema_version': 1, 'publication_source_sha': OLD, 'publication_run_id': 900,
                 'publication_run_attempt': 1, 'manifest': manifest_name,
+                'immutability_observation': {'synthetic': 'exact sealed owner observation'},
                 'files': {apk_name: digest, manifest_name: hashlib.sha256(manifest_bytes).hexdigest()}}
             (prepared / 'verification.json').write_text(json.dumps(receipt), encoding='utf-8')
             writes, original = [], b'previous synthetic bytes'
@@ -189,8 +313,6 @@ class PreviewPublicationTests(unittest.TestCase):
                 def get(self, route):
                     if route == '/git/ref/heads/main':
                         return {'object': {'sha': OLD}}
-                    if route == '/immutable-releases':
-                        return {'enabled': False}
                     raise AssertionError(route)
 
                 def pages(self, route):
@@ -228,6 +350,7 @@ class PreviewPublicationTests(unittest.TestCase):
                  patch.object(publisher, 'policy', return_value={'first_preview_version': '0.0.1', 'first_source_sha': OLD}), \
                  patch.object(publisher, 'GitHub', return_value=Client()), patch.object(publisher, 'fetch_artifact', side_effect=fetch), \
                  patch.object(publisher, 'git', return_value=OLD), patch.object(publisher, 'verify_protections'), \
+                 patch.object(publisher, 'owner_observation', return_value={'synthetic': 'exact sealed owner observation'}), \
                  patch.object(publisher, 'build_tools'), patch.object(publisher, 'inspect_apk', return_value=identity), \
                  patch.object(publisher, 'certificate', return_value=pin), patch.object(publisher, 'native_abis', return_value=['x86_64']), \
                  patch.dict(publisher.os.environ, environment, clear=True):

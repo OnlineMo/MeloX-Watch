@@ -2,13 +2,13 @@
 
 2026-12-06 已确认首个公开手表测试预览和浏览器界面预览的独立范围。可直接选用已经核验的稳定 Debug Watch APK，不等待完整首版、正式候选或手机 APK。128项需求、256个原AC、真实设备、完整首版的手表＋手机正式候选及独立批准继续按10/12/21验收，readiness不因测试预览改变。
 
-本记录是实现提案。未创建tag、GitHub Release或Pages部署，工作流文件没有通过本主题PR修改。实际维护、云端执行、公开下载和浏览器/设备观察分别补证。
+本记录保留2026-12-06首稿的提案快照；该首稿中“尚未执行”不转作后续实际状态。工作流文件没有通过普通主题PR修改。实际维护、云端执行、公开下载和浏览器/设备观察分别在[仓库状态](../13-仓库状态.md)补证。
 
 ## 已核验输入与当前设置
 
 首个预览固定初始来源 `6d82c51e3e537e4d5626104bc0bf8c68c1b2d271`，Cloud build `47643885658/1`，signed artifact `15985832764`。Watch SHA256为 `e546f8291e3b51b13a02bd70239ecb7c5764987f4615c3c67c762c42eb4193c3`，31002837 B，包名 `io.github.onlinemo.meloxwatch.dev`，APK版本 `0.0.1 / 1`，固定Debug证书 `ebc8227eb1ed5f7a1cda29d28bbd44a6b03d11aa46b9af9e607ef200166597ef`。独立核验摘要SHA256为 `16b2888352a5a755ebaa7dd16e087437ad1b2ff1dec10df1b08b163f15d1977d`；原始材料保持ignored本地。
 
-2026-12-06经现有认证只读客户端核对，repository immutable-releases `enabled=false`、`enforced_by=null`，Release清单为空。该读回只证明当时设置；发布前重读，不能将失败或缺失字段当false。没有更改仓库设置。
+2026-12-06首稿的认证读回记录为repository immutable-releases `enabled=false`、Release清单为空。此前`enforced_by=null`是读取未存在字段造成的误记，不能证明owner enforcement状态；实际字段为`enforced_by_owner:boolean`。2026-12-07完整设置读回核得`enabled=false`与`enforced_by_owner=false`，回执SHA256为`edf3f7e261519a54fd9907fcf9faf9b8864b6edc8233e4097bfeda6dd0af3035`。这些读回只证明各自当时状态，不把失败、缺失、null或403当false；发布前证据按下述有界所有者观察契约重新取得。未关闭或放宽仓库immutability设置。
 
 源构建已经含两端APK，用它核对云端隔离不表示手机端完成；本测试预览只选择Watch角色，Release和latest链接都不发布手机APK。Debug签名不是正式Release证书，API/ABI打包信息不是实测兼容声明。
 
@@ -22,6 +22,20 @@
 - 每次均为 `prerelease=true`、`make_latest=false`；项目稳定版本入口和正式 `vX.Y.Z`历史不被测试预览替代。现有政策拒绝非规范 `v*` tag，因此另用 `preview-*`，并为该范围新增禁更新/删除且无永久bypass的tag保护。
 
 仓库Release immutability与tag保护不同。启用前者后会限制已公开Release的资产变更，与首个滚动预览的追加要求冲突。若发布前读回已启用或目标Release为immutable，脚本停止并记录实际阻断，不自动关闭设置。保持不可变Release的替代只能另行明确决定资产托管/新版本策略；不能宣称已满足“同一Release追加资产”。
+
+## 首预览的有界所有者设置观察
+
+首轮Watch预览`47685039754/1`的verify在`GET /immutable-releases`取得HTTP403，publish跳过，没有tag或Release写入。该端点需要Administration read；短期`GITHUB_TOKEN`没有此权限。repository普通元数据没有这个字段，`Release.immutable`仅描述具体Release；draft的`immutable=false`不能证明仓库设置已关闭。
+
+仅对可滚动首预览`preview-0.0.1`，所有者用既有本地admin认证在新正常main提升及门禁后实际读取设置，并在公开Issue #110追加结构化观察。管理员令牌不进入工作流，不新增PAT、secret、workflow权限或Action。云端只匿名读取固定GitHub HTTPS Issue端点；Issue作者/原body hash、完整有界评论清单与GitHub服务端作者身份均核验。最多读取四页、每页100条，每个响应不超过1 MiB、每次15秒；超界、缺页、读失败及歧义都阻断。
+
+声明必须绑定schema/kind、repository、OnlineMo/id143324986、Issue #110、精确当前publication main SHA、预览版本、原稳定source/run/attempt/artifact/Watch SHA256、实际`enabled=false`及`enforced_by_owner=false`两项布尔值。数字字段严格区分int、float和bool。观察时间为UTC整秒；GitHub `created_at`必须在实际观察之后0–30秒内，且与`updated_at`相同；expiry固定为观察时间＋600秒。静态policy不保存“设置已关闭”结论，只规定证据来源和界限。
+
+只接纳完整当前清单中的最新仍存在的owner声明；较新的owner声明即使格式无效也阻断旧证据回退。非owner评论不授予许可。REST不能证明首次读取前是否存在已删除的较新撤销记录，因此所有者同时承诺在有效窗内保持设置不变，不编辑/删除该声明或后继撤销记录；撤销只能追加并保留。该证据明确是最多10分钟的可信owner-admin观察，不冒称workflow实时重读admin设置，也不隐瞒比直接API读回更宽的观察至写入窗口。
+
+verify在取APK前核观察与精确选择，并将comment ID/body SHA、publication SHA与producing tuple封入`verification.json`。publish在首次写请求前、body发布前分别重新读取最新声明，严格比较同一seal及其有效时间；原声明消失、被编辑、被替换、latest变更、source/tuple不同、stale/future或未知设置均停止，不能用更新声明替换已封存的许可。目标Release的`immutable is False`、现有tag/资产原字节、治理和签名核验仍独立执行。后续不滚动的新版本不借draft状态推定仓库设置；已有Release不可变时仍拒绝追加。
+
+此变更只修首个实验预览的证据取得方式，正式candidate/release、版本、证书及readiness契约保持原值。声明由所有者在新实际main来源上另行生成；旧失败run不因代码修复而重跑或补记通过。
 
 ## 云端分工
 
