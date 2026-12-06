@@ -46,6 +46,8 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPowerSnapshot
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
@@ -151,7 +153,7 @@ internal fun LyricsTextBlock(
     romanization: String? = null,
     wordProgress: Double? = null,
     wordDurationMs: Long? = null,
-    lineDistance: Int = 0,
+    focusGeometry: LyricsFocusGeometry? = null,
     browsing: Boolean = false,
     completedPrefixEnd: Int? = null,
 ) {
@@ -168,7 +170,7 @@ internal fun LyricsTextBlock(
     val shape = RoundedCornerShape(8.dp)
     val alignment = if (options.alignment == LyricsAlignment.CENTER) TextAlign.Center else TextAlign.Start
     val effects = options.effects
-    val dynamicBlur = LocalWatchAppearance.current.dynamicBlurEnabled
+    val dynamicBlur = LocalWatchAppearance.current.dynamicBlurEnabled && LocalWatchPowerSnapshot.current.powerSaveMode != true
     val unfocused = (!active || browsing && effects.uniformBrowseDim) && !pressed && !focused
     val actualProgress = wordProgress?.takeIf { it.isFinite() && it in 0.0..1.0 &&
         wordRange != null && wordDurationMs != null && wordDurationMs > 0L && options.emphasizeWords }
@@ -215,15 +217,18 @@ internal fun LyricsTextBlock(
             textLayout?.getPathForRange(0, prefixEnd)
         } else null
     }
-    val haloRadius = if (dynamicBlur && unfocused) {
-        (effects.baseBlurIntensity * 2f + effects.distanceBlurIntensity * lineDistance.coerceIn(0, 6) * 2f).coerceAtMost(8f)
-    } else 0f
+    val haloRadius = if (!pressed && !focused) lyricsReferenceBlur(focusGeometry, effects, active, browsing, dynamicBlur) else 0f
     val density = LocalDensity.current
     val blurRadius = with(density) { haloRadius.dp.toPx() }
+    val window = LocalWindowInfo.current.containerSize
+    val glyphSize = textLayout?.size
     // Focused controls and large text retain sharp glyphs; only the visible text layers own blur.
-    val glyphBlur = remember(blurRadius, density.fontScale) {
-        if (Build.VERSION.SDK_INT >= 31 && blurRadius > 0f && density.fontScale <= 1f) {
-            BlurEffect(blurRadius, blurRadius, TileMode.Decal)
+    val glyphBlur = remember(blurRadius, density.fontScale, window, glyphSize) {
+        if (Build.VERSION.SDK_INT >= 31 && blurRadius > 0f && density.fontScale <= 1f && glyphSize != null &&
+            window.width > 0 && window.height > 0 && glyphSize.width <= window.width && glyphSize.height <= window.height) {
+            // The shared header uses the same Android radius-to-sigma mapping for CSS blur.
+            val radius = maxOf(0.01f, (blurRadius - 0.5f) / 0.57735f)
+            BlurEffect(radius, radius, TileMode.Decal)
         } else null
     }
     val glyphModifier = if (glyphBlur == null) Modifier else Modifier.graphicsLayer { renderEffect = glyphBlur }
@@ -289,9 +294,6 @@ internal fun LyricsTextBlock(
                 fontSize = (options.textSizeSp * if (active) effects.currentLineScale else 1f).sp,
                 lineHeight = (options.textSizeSp * effects.currentLineScale * if (transparent) 1.2f else 1.4f).sp,
                 textAlign = alignment,
-                shadow = if (haloRadius > 0f && glyphBlur == null && density.fontScale <= 1f) {
-                    Shadow(color.copy(alpha = 0.55f), Offset.Zero, blurRadius)
-                } else null,
             ),
             onTextLayout = { if (textLayout != it) textLayout = it },
         )

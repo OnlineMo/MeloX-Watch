@@ -1,0 +1,123 @@
+package io.github.onlinemo.meloxwatch.ui.watch
+
+import androidx.annotation.MainThread
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontSettings
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayState
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsClockMapping
+import io.github.onlinemo.meloxwatch.data.themes.AppearanceOptions
+import io.github.onlinemo.meloxwatch.ui.ProbePage
+import io.github.onlinemo.meloxwatch.ui.ProbePageRuntime
+import io.github.onlinemo.meloxwatch.ui.lyrics.entry.LyricsDrawingSource
+
+internal data class WatchLyricsMotionScope(val identity: LyricsDrawingSource, val display: LyricsDisplayState,
+    val appearance: AppearanceOptions, val fontSettings: LyricsFontSettings?, val backendGeneration: Long?, val backupEpoch: Any,
+    val mapping: LyricsClockMapping?, val powerSaveMode: Boolean?) {
+    /** Retirement makes the power observation unknown; a newly observed value still revokes an old frame. */
+    fun matches(other: WatchLyricsMotionScope?): Boolean = other != null &&
+        identity == other.identity && display == other.display && appearance == other.appearance &&
+        fontSettings == other.fontSettings && backendGeneration == other.backendGeneration &&
+        backupEpoch === other.backupEpoch && (other.mapping == null || mapping == other.mapping) &&
+        (other.powerSaveMode == null || powerSaveMode == other.powerSaveMode)
+}
+
+/** One actually drawn native viewport; it owns no document, observer, clock, control or file read. */
+@MainThread
+internal class WatchLyricsMotionDrawing(private var layer: GraphicsLayer?, private val canPresent: () -> Boolean,
+    private val readScope: () -> WatchLyricsMotionScope?) : AutoCloseable {
+    private class Frame(val source: WatchLyricsMotionScope, val page: ProbePageRuntime.PageBinding,
+        val density: Density, val direction: LayoutDirection, val size: IntSize) { var rejected = false }
+    private var frame: Frame? = null
+    private var recording: Frame? = null
+    private var moving = false
+    private var awaiting = false
+    internal val hasRetainedFrame: Boolean get() {
+        val saved = frame ?: return false
+        return !saved.rejected && layer?.isReleased == false && canPresent() && saved.source.matches(readScope())
+    }
+
+    fun beginMotion() {
+        if (!hasRetainedFrame) { clear(); return }
+        moving = true
+    }
+
+    fun settle(page: ProbePage) {
+        if (!moving) return
+        moving = false
+        awaiting = page == ProbePage.LYRICS && frame != null
+    }
+
+    fun draw(scope: ContentDrawScope, page: ProbePageRuntime.PageBinding?, normalReady: Boolean) {
+        val exact = layer
+        val source = readScope()
+        val size = IntSize(scope.size.width.toInt(), scope.size.height.toInt())
+        val hardware = scope.drawContext.canvas.nativeCanvas.isHardwareAccelerated
+        if (!canPresent() || source == null) { clear(); return }
+        if (exact == null || exact.isReleased || !hardware || size.width !in 1..2048 || size.height !in 1..2048 ||
+            size.width.toLong() * size.height > 2L * 1024L * 1024L) {
+            clear()
+            if (page?.visibleNow == true) scope.drawContent()
+            return
+        }
+        val saved = frame
+        if ((moving || awaiting) && saved != null && (!saved.source.matches(source) || saved.size != size ||
+                saved.density.density != scope.density || saved.density.fontScale != scope.fontScale || saved.direction != scope.layoutDirection)) {
+            clear()
+        }
+        if (moving || awaiting && !normalReady) {
+            val held = frame
+            if (held != null && !held.rejected) {
+                with(scope) { drawLayer(exact) }
+                if (held.rejected) clear()
+            }
+            return
+        }
+        if (!normalReady || page?.visibleNow != true) {
+            if (page?.visibleNow == true) { clear(); scope.drawContent() }
+            return
+        }
+        val captured = Frame(source, page, Density(scope.density, scope.fontScale), scope.layoutDirection, size)
+        frame = captured
+        recording = captured
+        var failed = false
+        try {
+            with(scope) {
+                exact.record(size = size) {
+                    if (recording === captured && frame === captured && !moving && page.visibleNow &&
+                        canPresent() && source.matches(readScope())) scope.drawContent()
+                    else captured.rejected = true
+                }
+            }
+        } catch (_: RuntimeException) { failed = true }
+        finally { recording = null }
+        if (failed || captured.rejected || !canPresent() || !captured.source.matches(readScope()) || !page.visibleNow) {
+            clear()
+            if (canPresent() && captured.source.matches(readScope()) && page.visibleNow) scope.drawContent()
+            return
+        }
+        awaiting = false
+        with(scope) { drawLayer(exact) }
+        if (captured.rejected) clear()
+    }
+
+    fun clear() {
+        val captured = frame
+        frame = null; recording = null; moving = false; awaiting = false
+        val exact = layer ?: return
+        if (captured != null && !exact.isReleased) try {
+            // As in edge-return retention, replacing commands releases the retired child graph.
+            exact.record(captured.density, captured.direction, captured.size) { }
+        } catch (_: RuntimeException) { layer = null }
+    }
+
+    override fun close() { clear(); layer = null }
+}
+
+internal val LocalWatchLyricsMotionDrawing = staticCompositionLocalOf<WatchLyricsMotionDrawing?> { null }

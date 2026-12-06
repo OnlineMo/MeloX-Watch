@@ -242,6 +242,9 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchToastScene
 import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchToastVisual
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackVisualMemory
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackVisualMemory
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchLyricsMotionDrawing
+import io.github.onlinemo.meloxwatch.ui.watch.WatchLyricsMotionDrawing
+import io.github.onlinemo.meloxwatch.ui.watch.WatchLyricsMotionScope
 import io.github.onlinemo.meloxwatch.ui.watch.HeroTransport
 import io.github.onlinemo.meloxwatch.ui.watch.WatchScrollingHeader
 import io.github.onlinemo.meloxwatch.ui.watch.supportsWatchReferenceHeader
@@ -1401,6 +1404,22 @@ private fun ProbeApp(
     LifecycleStartEffect(playbackVisualMemory) {
         onStopOrDispose { playbackVisualMemory.hide() }
     }
+    val lyricsMotionLayer = rememberGraphicsLayer()
+    val lyricsMotionDrawing = remember(lyricsMotionLayer, playbackVisualMemory) {
+        WatchLyricsMotionDrawing(lyricsMotionLayer, playbackVisualMemory::canDraw) {
+            val epoch = app.backupMutationBarrier.captureReadyEpoch()
+            val source = lyricsEntryViewModel.drawingSource()
+            if (epoch == null || source == null) null else WatchLyricsMotionScope(source,
+                app.lyricsDisplay.state.value, appearanceViewModel.state.value.appearance.effective,
+                app.lyricsFontEditor.state.value.saved, viewModel.uiState.value.backend?.generation, epoch,
+                lyricsEntryViewModel.uiState.value.takeIf { it.identity != null }?.mapping,
+                watchWindowRuntime.powerState.value.powerSaveMode)
+        }
+    }
+    SideEffect { playbackVisualMemory.attachLyrics(lyricsMotionDrawing) }
+    DisposableEffect(lyricsMotionDrawing, playbackVisualMemory) {
+        onDispose { playbackVisualMemory.detachLyrics(lyricsMotionDrawing); lyricsMotionDrawing.close() }
+    }
     val edgeEpoch = remember(state.page, activityBinding, exactSelection, edgeSource, edgeWindow) { Any() }
     val edgeDrawing = key(edgeEpoch, edgeGeometry) {
         val layer = rememberGraphicsLayer()
@@ -1708,7 +1727,8 @@ private fun ProbeApp(
             CompositionLocalProvider(LocalWatchRowEdgeContext provides rowEdges,
                 LocalWatchPowerSnapshot provides powerSnapshot,
                 LocalWatchHeaderBackdropHost provides headerBackdropHost,
-                LocalWatchPlaybackVisualMemory provides playbackVisualMemory.takeIf { page == ProbePage.PLAYBACK }) {
+                LocalWatchPlaybackVisualMemory provides playbackVisualMemory.takeIf { page == ProbePage.PLAYBACK },
+                LocalWatchLyricsMotionDrawing provides lyricsMotionDrawing.takeIf { page == ProbePage.LYRICS }) {
             WatchToastScene(toast, visiblePage, protectsRoundRows, toastVisual) {
             if (page == ProbePage.BACKUP) {
                 val targetRequest = backupViewModel.pendingRelinkTargetRequest
