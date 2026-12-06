@@ -339,6 +339,16 @@ class CompanionFormInputLifecycleTest {
         val fullName = "A".repeat(TransferLimits.FIELD_CHARACTERS)
         val proposed = "B".repeat(TransferLimits.FIELD_CHARACTERS)
         f.factory.displayName = fullName
+        f.model.navigate(CompanionScreen.LIBRARY)
+        f.model.refresh(TransferCatalogKind.ALBUMS, "", null)
+        awaitUi { !f.model.state.value.busy && f.model.state.value.pageWindow.current?.page?.rows?.isNotEmpty() == true }
+        f.model.browseGroup(checkNotNull(f.model.state.value.pageWindow.current).page.rows.single() as TransferCatalogRow.Group)
+        awaitUi { !f.model.state.value.busy && f.model.state.value.group != null }
+        f.model.back()
+        awaitUi { !f.model.state.value.busy && f.model.state.value.pageWindow.current?.page?.kind == TransferCatalogKind.ALBUMS }
+        assertEquals(CompanionScreen.LIBRARY, f.model.state.value.screen)
+        assertEquals(null, f.model.state.value.group)
+        assertEquals(0, f.factory.edits)
         f.model.navigate(CompanionScreen.DISPLAY)
         f.model.refresh(TransferCatalogKind.ALBUMS, "", null)
         awaitUi { !f.model.state.value.busy && f.model.state.value.pageWindow.current?.page?.rows?.isNotEmpty() == true }
@@ -350,6 +360,7 @@ class CompanionFormInputLifecycleTest {
         assertEquals(fullName, f.model.state.value.formInputs[display]?.value)
         f.model.showGroups(TransferDisplayKind.ALBUM)
         awaitUi { !f.model.state.value.busy && f.model.state.value.pageWindow.current?.page?.kind == TransferCatalogKind.ALBUMS }
+        assertEquals(CompanionScreen.DISPLAY, f.model.state.value.screen)
         f.model.selectGroup(checkNotNull(f.model.state.value.pageWindow.current).page.rows.single() as TransferCatalogRow.Group)
         awaitUi { !f.model.state.value.busy && f.model.state.value.screen == CompanionScreen.DISPLAY && f.model.state.value.group != null }
         val oldUi = f.mount()
