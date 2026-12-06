@@ -258,7 +258,8 @@ class PreviewPublicationTests(unittest.TestCase):
                 requests.append((dict(request.header_items()), timeout))
                 return Response()
 
-        with patch.object(publisher.urllib.request, 'build_opener', return_value=Opener()):
+        with patch.object(publisher.urllib.request, 'build_opener', return_value=Opener()), \
+             patch.dict(publisher.os.environ, {'GH_TOKEN': '', 'GITHUB_ACTIONS': 'false'}):
             self.assertEqual(publisher.public_json(route), {'public': True})
             self.assertFalse(any(key.lower() == 'authorization' for key in requests[0][0]))
             self.assertEqual(requests[0][1], 15)
@@ -269,6 +270,18 @@ class PreviewPublicationTests(unittest.TestCase):
                     publisher.public_json(route)
             with self.assertRaises(ValueError):
                 publisher.public_json('/repos/OnlineMo/MeloX-Watch/immutable-releases')
+
+            token = 'synthetic-short-term-token'
+            with patch.dict(publisher.os.environ, {'GH_TOKEN': token, 'GITHUB_ACTIONS': 'true'}):
+                self.assertEqual(publisher.public_json(route), {'public': True})
+                headers = {key.lower(): value for key, value in requests[-1][0].items()}
+                self.assertEqual(headers['authorization'], 'Bearer ' + token)
+                self.assertEqual(headers['cache-control'], 'no-cache')
+                self.assertEqual(requests[-1][1], 15)
+            for invalid in ('', 'synthetic\ninvalid-token'):
+                with patch.dict(publisher.os.environ, {'GH_TOKEN': invalid, 'GITHUB_ACTIONS': 'true'}), self.assertRaises(ValueError) as caught:
+                    publisher.public_json(route)
+                self.assertNotIn('synthetic', str(caught.exception))
     def owner(self):
         return {'GITHUB_ACTIONS': 'true', 'CI': 'true', 'GITHUB_REPOSITORY': 'OnlineMo/MeloX-Watch',
                 'GITHUB_REPOSITORY_OWNER': 'OnlineMo', 'GITHUB_REPOSITORY_OWNER_ID': '143324986',

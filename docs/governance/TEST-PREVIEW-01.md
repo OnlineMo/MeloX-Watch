@@ -33,7 +33,9 @@ v1设置观察修复后，新运行`47695097071/1`的verify成功，publish在�
 
 REST保留实际存在的签名、linear-history、creation、fork-sync及lock字段，以及管理员强制、PR、stale-dismiss、会话解决、strict、无force/delete及两项真实Actions检查；不补造不存在的PR-bypass数组或restrictions。若数组实存，必须完整且为空。有效GraphQL必须精确匹配分支，三组allowance/conflict的`totalCount`均为真正整数0；PR批准数亦为整数0，不设code-owner/last-push自审死锁。两项检查必须恰为`cloud-gate`和`pr-policy`，App的整数ID/slug必须匹配当前真实云端Actions App（已核15368/github-actions），不能只让声明内部自洽。两个既有tag规则均为Repository来源、active、仅ref_name条件、update/deletion限制，且`bypass_actors`字段实际存在、类型list且为空；清单、detail、来源、条件及全部限制精确固定，额外限制不被忽略。
 
-所有者在公开Issue #110追加带`TEST-PREVIEW-01-PROTECTION-OBSERVATION-V2` marker的结构化声明。云端只匿名读取固定GitHub HTTPS Issue端点；Issue作者/原body hash、完整有界评论清单与GitHub服务端作者身份均核验。最多读取四页、每页100条，每个响应不超过1 MiB、每次15秒、声明不超过32 KiB；超界、缺页、redirect、读失败及歧义都阻断。
+所有者在公开Issue #110追加带`TEST-PREVIEW-01-PROTECTION-OBSERVATION-V2` marker的结构化声明。v2运行`47702620056/1`的verify通过，publish首次复读Issue时取得`HTTP403: rate limit exceeded`，63秒内结束，tag/Release清单仍为空；这是匿名读取限流，不是新的保护查询错误。后继实现让固定GitHub HTTPS Issue端点使用两job已传入的`GH_TOKEN`（短期`GITHUB_TOKEN`），不新增长期凭据或权限；token只放Authorization header、不记录、不跟随redirect，云端缺token即阻断，本地tokenless只读仍可匿名执行。GitHub官方REST Get an issue明确允许公开资源在未授予Issues权限时读取；不因此扩大现有job权限，实际新云端读取仍须另验。
+
+Issue作者/原body hash、完整有界评论清单与GitHub服务端作者身份均核验。no-cache、严格唯一JSON key、最多四页/每页100条、每个响应不超过1 MiB/每次15秒、声明不超过32 KiB均保持；超界、缺页、redirect、读失败及歧义都阻断。不通过token切换、自动重试或旧source重发绕过失败。官方接口依据为[Get an issue](https://docs.github.com/en/rest/issues/issues#get-an-issue)。
 
 声明必须绑定schema_version整数2、kind `watch-preview-complete-protection-observation`、repository、OnlineMo/id143324986、Issue #110、精确当前publication main SHA、预览版本、原稳定source/run/attempt/artifact/Watch SHA256、实际`enabled=false`及`enforced_by_owner=false`两项布尔值，以及完整canonical保护状态。数字字段严格区分int、float和bool。GitHub `created_at`必须在最早实际观察之后0–30秒内，且与`updated_at`相同；expiry固定为观察时间＋600秒。静态policy固定证据来源、边界及已审保护身份，不保存“实际设置已关闭/保护已通过”结论。
 
