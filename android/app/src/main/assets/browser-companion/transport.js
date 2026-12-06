@@ -1,5 +1,5 @@
 import { BrowserClient, localRuntime } from './browser-client.js';
-export { WireError as CompanionError } from './wire.js';
+export { WireError as CompanionError, themeManifest, sameRevision, validateThemeIcon } from './browser-client.js';
 
 export const permissions = Object.freeze([
   { id: 'read_library', name: '读取曲库', detail: '查看歌曲、专辑、艺人和歌单' },

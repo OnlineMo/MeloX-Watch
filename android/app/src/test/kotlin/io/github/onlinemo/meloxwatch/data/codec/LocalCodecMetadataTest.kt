@@ -1,11 +1,18 @@
 package io.github.onlinemo.meloxwatch.data.codec
 
 import android.os.CancellationSignal
+import android.os.OperationCanceledException
 import io.github.onlinemo.meloxwatch.data.library.LibraryCodec
 import io.github.onlinemo.meloxwatch.data.local.LocalMetadataReader
 import io.github.onlinemo.meloxwatch.data.local.LocalProviderIo
 import io.github.onlinemo.meloxwatch.data.local.SourceReadException
 import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
+import io.github.onlinemo.meloxwatch.data.transfer.PlatformAudioTransferValidator
+import io.github.onlinemo.meloxwatch.data.transfer.TransferException
+import io.github.onlinemo.meloxwatch.data.transfer.TransferHash
+import io.github.onlinemo.meloxwatch.data.transfer.TransferIssue
+import io.github.onlinemo.meloxwatch.data.transfer.TransferUploadDeclaration
+import io.github.onlinemo.meloxwatch.data.transfer.TransferUploadKind
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -34,6 +41,17 @@ class LocalCodecMetadataTest {
             assertEquals(if (index < 2) 88_200 else 44_100, parameters.pcmSampleRateHz)
             assertEquals(16, parameters.pcmBitsPerSample)
             assertEquals(metadata, LibraryCodec.metadata(LibraryCodec.metadata(metadata)))
+            val mediaType = checkNotNull(metadata.mimeType)
+            val declaration = TransferUploadDeclaration(TransferUploadKind.AUDIO, "selected.audio", mediaType,
+                raw.size.toLong(), TransferHash.digest(raw), 0L)
+            val validator = PlatformAudioTransferValidator { _, _ -> fail("Custom audio must use its real PCM decoder") }
+            validator.validate(file, declaration, CancellationSignal())
+            val wrong = TransferUploadDeclaration(TransferUploadKind.AUDIO, "selected.audio",
+                if (index == 0) "audio/x-dff" else "audio/x-dsf", raw.size.toLong(), TransferHash.digest(raw), 0L)
+            try { validator.validate(file, wrong, CancellationSignal()); fail("Declared MIME cannot replace the actual container") }
+            catch (error: TransferException) { assertEquals(TransferIssue.NOT_AUDIO, error.issue) }
+            try { validator.validate(file, declaration, CancellationSignal().also { it.cancel() }); fail("Cancelled decode cannot qualify a received file") }
+            catch (_: OperationCanceledException) {}
         }
     }
 
@@ -66,5 +84,9 @@ class LocalCodecMetadataTest {
         val reader = LocalMetadataReader(RuntimeEnvironment.getApplication(), LocalProviderIo())
         try { reader.readPrivateFile(file, CancellationSignal()); fail("Actual decode must fail") }
         catch (error: SourceReadException) { assertEquals(SourceReadIssue.METADATA_UNREADABLE, error.issue) }
+        val declaration = TransferUploadDeclaration(TransferUploadKind.AUDIO, "selected.ape", "audio/x-ape",
+            raw.size.toLong(), TransferHash.digest(raw), 0L)
+        try { PlatformAudioTransferValidator().validate(file, declaration, CancellationSignal()); fail("A complete hash cannot replace actual decode") }
+        catch (error: TransferException) { assertEquals(TransferIssue.NOT_AUDIO, error.issue) }
     }
 }

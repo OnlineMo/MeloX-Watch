@@ -1,9 +1,9 @@
-import { hash, hashFile, hex, unhex } from './sha256.js';
-import { WireError, requireValue, uuid, base64url, unbase64url, capabilityBits, kinds, displayKinds, requestFrame, readResponse, readHttpFailure, signedMessage, operationHash, sameRevision, themeManifest, themePackage, CHUNK_BYTES } from './wire.js';
+import { hash, hashFile, hex, unhex, WireError, requireValue, uuid, base64url, unbase64url, capabilityBits, kinds, displayKinds, requestFrame, readResponse, readHttpFailure, signedMessage, operationHash, sameRevision, themeManifest, themePackage, validateThemeIcon, CHUNK_BYTES } from './wire.js';
+export { WireError, themeManifest, sameRevision, validateThemeIcon };
 
 const ZERO_UUID = '00000000-0000-0000-0000-000000000000';
 const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
-const mimeTypes = { mp3: 'audio/mpeg', wav: 'audio/wav', flac: 'audio/flac', m4a: 'audio/mp4', mp4: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/ogg', aiff: 'audio/x-aiff', aif: 'audio/x-aiff' };
+const mimeTypes = { mp3: 'audio/mpeg', wav: 'audio/wav', flac: 'audio/flac', m4a: 'audio/mp4', mp4: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/ogg', aiff: 'audio/x-aiff', aif: 'audio/x-aiff', ape: 'audio/x-ape', dsf: 'audio/x-dsf', dff: 'audio/x-dff' };
 const qualificationIssues = ['UNAUTHENTICATED', 'EXPIRED', 'WRONG_TARGET', 'CLOSED', 'NOT_APPROVED'];
 function uncertain(code, error) {
   const failure = new WireError(code);
@@ -74,6 +74,7 @@ export class BrowserClient {
     const records = kind === 'playlist' || kind === 'display' ? this.mutations : this.uploads;
     const entry = records.get(operationId);
     if ('file' in entry) entry.file = null;
+    if ('themeIcons' in entry) entry.themeIcons = null;
     records.delete(operationId);
   }
 
@@ -229,14 +230,14 @@ export class BrowserClient {
       const mediaType = kind === 1 ? mimeTypes[file.name.split('.').at(-1).toLowerCase()] : 'application/vnd.melox.theme+zip'; requireValue(mediaType, 'UNSUPPORTED_TYPE');
       const operationId = uuid(options.operationId);
       const values = { kind, name: file.name, size: file.size, mediaType, revision: 0n, sha256: await hashFile(file, signal) };
-      const expected = { operationId, kind, target: scope.target, peer: this.peer, payloadHash: hex(operationHash(kind, operationId, scope, this.peer, values)), actualBytes: BigInt(file.size), manifestHash: options.manifestHash ?? null };
+      const expected = { operationId, kind, target: scope.target, peer: this.peer, payloadHash: hex(operationHash(kind, operationId, scope, this.peer, values)), actualBytes: BigInt(file.size), manifestHash: options.manifestHash ?? null, themeIcons: options.themeIcons ?? null };
       const old = this.uploads.get(operationId);
       requireValue(!old || (old.complete || old.file === file) && old.payloadHash === expected.payloadHash && old.target === expected.target && old.peer === expected.peer, 'CONFLICT');
       for (const [id, item] of this.uploads) if (this.uploads.size >= 32 && item.complete) this.uploads.delete(id);
       requireValue(this.uploads.size < 32 || old, 'QUOTA_EXCEEDED'); this.uploads.set(operationId, expected);
       expected.file = file;
       let ticket = null, beginSent = false, finishSent = false, lastChunk = 0, lastProgress = 0;
-      const completed = receipt => { const verified = this.validateReceipt(receipt, expected); expected.complete = true; expected.uncertain = false; expected.receipt = verified; expected.file = null; return { committed: true, awaitingConfirmation: kind === 2, receipt: verified }; };
+      const completed = receipt => { const verified = this.validateReceipt(receipt, expected); expected.complete = true; expected.uncertain = false; expected.receipt = verified; expected.file = null; expected.themeIcons = null; return { committed: true, awaitingConfirmation: kind === 2, receipt: verified }; };
       try {
         const currentScope = await this.authorized(capability, signal);
         const begin = await this.exchange(requestFrame(7, operationId, currentScope, values), operationId, signal, null, 'POST', '/bridge/v1/request', () => { beginSent = true; });
@@ -292,7 +293,7 @@ export class BrowserClient {
       requireValue(result.type === 77);
       if (!result.receipt) return { committed: false };
       const receipt = this.validateReceipt(result.receipt, expected);
-      expected.complete = true; expected.uncertain = false; expected.receipt = receipt; expected.file = null;
+      expected.complete = true; expected.uncertain = false; expected.receipt = receipt; expected.file = null; expected.themeIcons = null;
       return { committed: true, awaitingConfirmation: expected.kind === 2, receipt };
     }, true);
   }
@@ -428,11 +429,24 @@ export class BrowserClient {
   uploadTheme(draft, options = {}) {
     return this.run(options.signal, async current => {
       const scope = await this.authorized('upload_theme', current); requireValue(options.target === scope.target, 'WRONG_TARGET');
-      const operationId = uuid(options.operationId), manifest = themeManifest(draft, operationId), manifestHash = hex(hash(manifest));
-      const old = this.uploads.get(operationId);
-      requireValue(!old || old.kind === 2 && old.manifestHash === manifestHash && old.target === scope.target && old.peer === this.peer, 'CONFLICT');
-      const file = old?.file ?? new File([themePackage(manifest)], 'melox-theme.zip', { type: 'application/vnd.melox.theme+zip' });
-      return this.uploadSelected(file, { ...options, manifestHash }, current, 2);
+      const operationId = uuid(options.operationId), old = this.uploads.get(operationId);
+      const { icons = {}, ...fields } = draft;
+      const snapshot = { ...structuredClone(fields), icons: Object.fromEntries(Object.entries(icons).map(([role, value]) => {
+        const { file, ...metadata } = value; return [role, { ...structuredClone(metadata), file }];
+      })) };
+      const manifest = themeManifest(snapshot, operationId);
+      const themeIcons = Object.fromEntries(Object.entries(snapshot.icons).map(([role, value]) => [role, value.file]));
+      requireValue(!old || old.kind === 2 && old.target === scope.target && old.peer === this.peer, 'CONFLICT');
+      requireValue(!old || old.complete || Object.keys(old.themeIcons ?? {}).length === Object.keys(themeIcons).length &&
+        Object.entries(themeIcons).every(([role, file]) => old.themeIcons?.[role] === file), 'CONFLICT');
+      for (const value of Object.values(snapshot.icons)) {
+        const checked = await validateThemeIcon(value.file, value.license, current);
+        requireValue(checked.sha256 === value.sha256 && checked.width === value.width && checked.height === value.height, 'INTEGRITY_FAILED');
+      }
+      const manifestHash = hex(hash(manifest));
+      requireValue(!old || old.manifestHash === manifestHash, 'CONFLICT');
+      const file = old?.file ?? new File([themePackage(manifest, snapshot.icons, current)], 'melox-theme.zip', { type: 'application/vnd.melox.theme+zip' });
+      return this.uploadSelected(file, { ...options, manifestHash, themeIcons }, current, 2);
     });
   }
 

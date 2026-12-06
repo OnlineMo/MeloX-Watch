@@ -1,3 +1,6 @@
+import { BrowserClient, localRuntime } from './browser-client.js';
+export { WireError as CompanionError, themeManifest, sameRevision, validateThemeIcon } from './browser-client.js';
+
 export const permissions = Object.freeze([
   { id: 'read_library', name: '读取曲库', detail: '查看歌曲、专辑、艺人和歌单' },
   { id: 'upload_audio', name: '上传音频', detail: '发送明确选择的音频文件' },
@@ -6,24 +9,11 @@ export const permissions = Object.freeze([
   { id: 'upload_theme', name: '上传主题', detail: '发送主题草稿，等待手表确认' },
 ]);
 
-export class CompanionError extends Error {
-  constructor(code) {
-    super(code);
-    this.name = 'CompanionError';
-    this.code = code;
-  }
-}
-
 /** The UI receives a reviewed browser transport; it never invents an authenticated peer. */
 export class DisconnectedTransport {
   get configured() { return false; }
-  async connect() { throw new CompanionError('TRANSPORT_UNAVAILABLE'); }
+  async connect() { throw new Error('TRANSPORT_UNAVAILABLE'); }
   async disconnect() {}
-  async catalog() { throw new CompanionError('NOT_CONNECTED'); }
-  async upload() { throw new CompanionError('NOT_CONNECTED'); }
-  async editPlaylist() { throw new CompanionError('NOT_CONNECTED'); }
-  async editDisplay() { throw new CompanionError('NOT_CONNECTED'); }
-  async uploadTheme() { throw new CompanionError('NOT_CONNECTED'); }
 }
 
-export function createTransport() { return new DisconnectedTransport(); }
+export function createTransport() { return localRuntime() ? new BrowserClient() : new DisconnectedTransport(); }

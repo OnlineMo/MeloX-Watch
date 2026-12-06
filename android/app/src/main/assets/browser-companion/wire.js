@@ -1,4 +1,5 @@
-import { Sha256, hash, hex, unhex } from './sha256.js';
+import { Sha256, hash, hashFile, hex, unhex } from './sha256.js';
+export { hash, hashFile, hex, unhex };
 
 export const FRAME_BYTES = 64 * 1024;
 export const CHUNK_BYTES = 60 * 1024;
@@ -126,6 +127,133 @@ export function operationHash(kind, requestId, scope, peer, values) {
 }
 
 const themeColors = ['background', 'surface', 'surfaceRaised', 'surfacePressed', 'textPrimary', 'textSecondary', 'accent', 'error', 'focus', 'disabledText'];
+export const themeIconRoles = Object.freeze(['play', 'pause', 'previous', 'next', 'menu', 'back', 'lyrics', 'favorite', 'queue']);
+const THEME_PACKAGE_BYTES = 16 * 1024 * 1024;
+const THEME_UNPACKED_BYTES = 32 * 1024 * 1024;
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+const PNG_CHUNKS = new Set(['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND', 'pHYs', 'sRGB', 'gAMA', 'cHRM', 'bKGD', 'sBIT']);
+const iconRecords = new WeakMap();
+const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
+  let crc = value;
+  for (let bit = 0; bit < 8; bit++) crc = crc >>> 1 ^ (crc & 1 ? 0xedb88320 : 0);
+  return crc >>> 0;
+});
+
+class Crc32 {
+  constructor() { this.value = 0xffffffff; }
+  update(bytes) { for (const value of bytes) this.value = crcTable[(this.value ^ value) & 255] ^ this.value >>> 8; return this; }
+  digest() { return (this.value ^ 0xffffffff) >>> 0; }
+}
+
+/** Buffered reads keep thousands of small PNG chunks within one bounded file window. */
+class ThemeFileBytes {
+  constructor(file, signal) {
+    this.file = file; this.signal = signal; this.position = 0; this.loaded = 0;
+    this.buffer = new Uint8Array(); this.at = 0; this.sha = new Sha256(); this.crc = new Crc32();
+  }
+  async read(count) {
+    this.signal?.throwIfAborted();
+    requireValue(Number.isInteger(count) && count >= 0 && count <= CHUNK_BYTES && count <= this.file.size - this.position, 'INVALID_ICON');
+    const result = new Uint8Array(count);
+    let copied = 0;
+    while (copied < count) {
+      if (this.at === this.buffer.length) {
+        const wanted = Math.min(CHUNK_BYTES, this.file.size - this.loaded);
+        this.buffer = new Uint8Array(await this.file.slice(this.loaded, this.loaded + wanted).arrayBuffer());
+        this.signal?.throwIfAborted(); requireValue(this.buffer.length === wanted && wanted > 0, 'INTEGRITY_FAILED');
+        this.sha.update(this.buffer); this.crc.update(this.buffer); this.loaded += wanted; this.at = 0;
+      }
+      const size = Math.min(count - copied, this.buffer.length - this.at);
+      result.set(this.buffer.subarray(this.at, this.at + size), copied);
+      this.at += size; copied += size; this.position += size;
+    }
+    return result;
+  }
+}
+
+async function pngIconInfo(file, signal) {
+  const input = new ThemeFileBytes(file, signal), signature = await input.read(8);
+  requireValue(signature.every((value, index) => value === PNG_SIGNATURE[index]), 'UNSUPPORTED_TYPE');
+  const seen = new Set(); let chunks = 0, width = 0, height = 0, dataBytes = 0, ended = false;
+  while (input.position < file.size) {
+    signal?.throwIfAborted(); requireValue(++chunks <= 4096 && file.size - input.position >= 12, 'INVALID_ICON');
+    const start = input.position, header = await input.read(8), view = new DataView(header.buffer);
+    const length = view.getUint32(0, false), typeBytes = header.subarray(4), type = String.fromCharCode(...typeBytes);
+    requireValue(PNG_CHUNKS.has(type), 'UNSUPPORTED_TYPE');
+    requireValue(length <= file.size - input.position - 4 && (type === 'IDAT' || !seen.has(type)), 'INVALID_ICON');
+    requireValue(type === 'IHDR' ? start === 8 && length === 13 : width > 0 && height > 0, 'INVALID_ICON');
+    if (type === 'IEND') requireValue(length === 0 && dataBytes > 0 && input.position + 4 === file.size, 'INVALID_ICON');
+    seen.add(type);
+    const crc = new Crc32().update(typeBytes); let remaining = length, ihdr = null;
+    while (remaining > 0) {
+      const part = await input.read(Math.min(CHUNK_BYTES, remaining)); crc.update(part); remaining -= part.length;
+      if (type === 'IHDR') ihdr = part;
+    }
+    const actual = new DataView((await input.read(4)).buffer).getUint32(0, false);
+    requireValue(crc.digest() === actual, 'INTEGRITY_FAILED');
+    if (type === 'IHDR') {
+      const fields = new DataView(ihdr.buffer);
+      width = fields.getUint32(0, false); height = fields.getUint32(4, false);
+      requireValue(width >= 1 && height >= 1 && width <= 256 && height <= 256, 'INVALID_ICON');
+      const depths = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
+      requireValue(depths[ihdr[9]]?.includes(ihdr[8]) && ihdr[10] === 0 && ihdr[11] === 0 && ihdr[12] <= 1, 'INVALID_ICON');
+    }
+    if (type === 'IDAT') dataBytes += length;
+    if (type === 'IEND') {
+      requireValue(length === 0 && dataBytes > 0 && input.position === file.size, 'INVALID_ICON'); ended = true;
+    }
+  }
+  requireValue(ended && input.loaded === file.size, 'INVALID_ICON');
+  return { width, height, sha256: hex(input.sha.digest()), crc32: input.crc.digest() };
+}
+
+async function validateIconPixels(file, info, signal) {
+  requireValue(typeof globalThis.createImageBitmap === 'function', 'INCOMPATIBLE_BROWSER');
+  let bitmap = null, canvas = null;
+  try {
+    signal?.throwIfAborted(); bitmap = await globalThis.createImageBitmap(file); signal?.throwIfAborted();
+    requireValue(bitmap.width === info.width && bitmap.height === info.height, 'INVALID_ICON');
+    canvas = typeof globalThis.OffscreenCanvas === 'function' ? new OffscreenCanvas(info.width, info.height) : globalThis.document?.createElement('canvas');
+    requireValue(canvas, 'INCOMPATIBLE_BROWSER'); canvas.width = info.width; canvas.height = info.height;
+    const context = canvas.getContext('2d', { alpha: true, willReadFrequently: true }); requireValue(context, 'INCOMPATIBLE_BROWSER');
+    context.drawImage(bitmap, 0, 0);
+    const pixels = context.getImageData(0, 0, info.width, info.height).data;
+    requireValue(pixels.length === info.width * info.height * 4, 'INVALID_ICON');
+    let opaque = false, transparent = false;
+    for (let index = 3; index < pixels.length; index += 4) {
+      if ((index & 1023) === 3) signal?.throwIfAborted();
+      if (pixels[index] === 255) opaque = true;
+      if (pixels[index] === 0) transparent = true;
+    }
+    requireValue(opaque && transparent, 'INVALID_ICON');
+  } catch (error) {
+    signal?.throwIfAborted(); if (error instanceof WireError) throw error; throw new WireError('INVALID_ICON');
+  } finally { bitmap?.close(); if (canvas) { canvas.width = 0; canvas.height = 0; } }
+}
+
+/** The original File remains the draft identity; only verified metadata is published. */
+export async function validateThemeIcon(file, license, signal) {
+  requireValue(typeof File === 'function' && file instanceof File && file.size >= 33 && file.size <= THEME_PACKAGE_BYTES, 'INVALID_ICON');
+  const notice = themeNotice(license), info = await pngIconInfo(file, signal), previous = iconRecords.get(file);
+  if (!previous || previous.sha256 !== info.sha256 || previous.width !== info.width || previous.height !== info.height) await validateIconPixels(file, info, signal);
+  signal?.throwIfAborted(); iconRecords.set(file, info);
+  return Object.freeze({ file, sha256: info.sha256, width: info.width, height: info.height, license: Object.freeze(notice) });
+}
+
+function themeNotice(license) {
+  requireValue(license && typeof license === 'object', 'INVALID_INPUT');
+  return { name: themeText(license.name, 512), text: themeText(license.text, 16 * 1024, true) };
+}
+
+function themeIconEntries(icons = {}) {
+  requireValue(icons && typeof icons === 'object' && !Array.isArray(icons) && Object.keys(icons).every(role => themeIconRoles.includes(role)), 'INVALID_ICON');
+  return themeIconRoles.filter(role => Object.hasOwn(icons, role)).map(role => {
+    const value = icons[role], record = value && iconRecords.get(value.file);
+    requireValue(record && value.sha256 === record.sha256 && value.width === record.width && value.height === record.height &&
+      value.file.size >= 33 && value.file.size <= THEME_PACKAGE_BYTES, 'INVALID_ICON');
+    return { role, value, record, path: `icons/${role}.png`, id: `icon.${role}`, license: themeNotice(value.license) };
+  });
+}
 function themeText(value, maximum, multiline = false) {
   requireValue(typeof value === 'string' && value.trim().length > 0 && value.length <= maximum, 'INVALID_INPUT');
   requireValue(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value), 'INVALID_INPUT');
@@ -145,7 +273,7 @@ function contrast(first, second) {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
-/** A local color draft becomes one schema-1 theme.json; no implicit images or fonts. */
+/** Colors and selected licensed icon files become one static schema-1 manifest. */
 export function themeManifest(draft, operationId) {
   uuid(operationId);
   requireValue(draft && draft.colors && Object.keys(draft.colors).length === themeColors.length, 'INVALID_INPUT');
@@ -163,32 +291,41 @@ export function themeManifest(draft, operationId) {
     Number.isInteger(darkMaskPercent) && darkMaskPercent >= 0 && darkMaskPercent <= 100, 'INVALID_INPUT');
   const manifest = {
     schemaVersion: 1, id: `web.${operationId}`, displayName: themeText(draft.name, 512), author: themeText(draft.author, 512),
-    license: { name: themeText(draft.license?.name, 512), text: themeText(draft.license?.text, 16 * 1024, true) },
+    license: themeNotice(draft.license),
     colors, background: { mode, blurLevel, darkMaskPercent }, resources: [],
   };
+  const icons = themeIconEntries(draft.icons);
+  if (icons.length) {
+    manifest.icons = Object.fromEntries(icons.map(entry => [entry.role, entry.id]));
+    manifest.resources = icons.map(entry => ({ id: entry.id, path: entry.path, kind: 'image', mediaType: 'image/png',
+      byteCount: entry.value.file.size, sha256: entry.record.sha256, license: entry.license }));
+  }
   const bytes = utf8.encode(JSON.stringify(manifest));
   requireValue(bytes.length > 0 && bytes.length <= 64 * 1024, 'QUOTA_EXCEEDED');
   return bytes;
 }
 
 /** ZIP32 stored profile matches the native validator, including its exact local/central headers. */
-export function themePackage(manifestBytes) {
+export function themePackage(manifestBytes, icons = {}, signal = null) {
   requireValue(manifestBytes instanceof Uint8Array && manifestBytes.length > 0 && manifestBytes.length <= 64 * 1024, 'INVALID_INPUT');
-  const name = utf8.encode('theme.json');
-  let crc = 0xffffffff;
-  for (const value of manifestBytes) {
-    crc ^= value;
-    for (let bit = 0; bit < 8; bit++) crc = crc >>> 1 ^ (crc & 1 ? 0xedb88320 : 0);
+  const entries = [{ path: 'theme.json', data: manifestBytes, size: manifestBytes.length, crc: new Crc32().update(manifestBytes).digest() },
+    ...themeIconEntries(icons).map(entry => ({ path: entry.path, data: entry.value.file, size: entry.value.file.size, crc: entry.record.crc32 }))];
+  const locals = [], centrals = []; let offset = 0, unpacked = 0, centralBytes = 0;
+  for (const entry of entries) {
+    signal?.throwIfAborted();
+    const name = utf8.encode(entry.path), local = new Uint8Array(30 + name.length), central = new Uint8Array(46 + name.length);
+    const a = new DataView(local.buffer), b = new DataView(central.buffer);
+    a.setUint32(0, 0x04034b50, true); a.setUint16(4, 10, true); a.setUint16(6, 0x0800, true); a.setUint16(12, 0x21, true);
+    a.setUint32(14, entry.crc, true); a.setUint32(18, entry.size, true); a.setUint32(22, entry.size, true); a.setUint16(26, name.length, true); local.set(name, 30);
+    b.setUint32(0, 0x02014b50, true); b.setUint16(4, 20, true); b.setUint16(6, 10, true); b.setUint16(8, 0x0800, true); b.setUint16(14, 0x21, true);
+    b.setUint32(16, entry.crc, true); b.setUint32(20, entry.size, true); b.setUint32(24, entry.size, true); b.setUint16(28, name.length, true); b.setUint32(42, offset, true); central.set(name, 46);
+    locals.push(local, entry.data); centrals.push(central); offset += local.length + entry.size; unpacked += entry.size; centralBytes += central.length;
+    requireValue(unpacked <= THEME_UNPACKED_BYTES && offset + centralBytes + 22 <= THEME_PACKAGE_BYTES, 'QUOTA_EXCEEDED');
   }
-  crc = (crc ^ 0xffffffff) >>> 0;
-  const local = new Uint8Array(30 + name.length), central = new Uint8Array(46 + name.length), end = new Uint8Array(22);
-  const a = new DataView(local.buffer), b = new DataView(central.buffer), c = new DataView(end.buffer);
-  a.setUint32(0, 0x04034b50, true); a.setUint16(4, 10, true); a.setUint16(6, 0x0800, true); a.setUint16(12, 0x21, true);
-  a.setUint32(14, crc, true); a.setUint32(18, manifestBytes.length, true); a.setUint32(22, manifestBytes.length, true); a.setUint16(26, name.length, true); local.set(name, 30);
-  b.setUint32(0, 0x02014b50, true); b.setUint16(4, 20, true); b.setUint16(6, 10, true); b.setUint16(8, 0x0800, true); b.setUint16(14, 0x21, true);
-  b.setUint32(16, crc, true); b.setUint32(20, manifestBytes.length, true); b.setUint32(24, manifestBytes.length, true); b.setUint16(28, name.length, true); central.set(name, 46);
-  c.setUint32(0, 0x06054b50, true); c.setUint16(8, 1, true); c.setUint16(10, 1, true); c.setUint32(12, central.length, true); c.setUint32(16, local.length + manifestBytes.length, true);
-  return new Blob([local, manifestBytes, central, end], { type: 'application/vnd.melox.theme+zip' });
+  signal?.throwIfAborted();
+  const end = new Uint8Array(22), c = new DataView(end.buffer);
+  c.setUint32(0, 0x06054b50, true); c.setUint16(8, entries.length, true); c.setUint16(10, entries.length, true); c.setUint32(12, centralBytes, true); c.setUint32(16, offset, true);
+  return new Blob([...locals, ...centrals, end], { type: 'application/vnd.melox.theme+zip' });
 }
 
 class Reader {
