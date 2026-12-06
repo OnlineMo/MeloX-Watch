@@ -1,5 +1,6 @@
 package io.github.onlinemo.meloxwatch.data.backup
 
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -32,7 +33,8 @@ import org.robolectric.annotation.SQLiteMode
 
 /** Coordinator regression with real Room/native stores; platform document provider acceptance is separate. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], manifest = Config.NONE)
+// The injected fixture owns recovery; unrelated application startup must not race the test dispatcher.
+@Config(sdk = [26], manifest = Config.NONE, application = Application::class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @OptIn(ExperimentalCoroutinesApi::class)
 class BackupCoordinatorIntegrationTest {
