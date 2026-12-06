@@ -29,6 +29,8 @@ internal class ServicePlaybackOutputSafety(
     private var lastOutput: PlaybackOutputDevice? = null
     private var preferredDeviceId: Int? = null
     private var routeArmed = false
+    private var routeDraining = false
+    private var routeInactive = false
     private var closed = false
     private var interrupting = false
     private var currentIssue: PlaybackOutputSafetyIssue? = null
@@ -44,6 +46,8 @@ internal class ServicePlaybackOutputSafety(
         lastOutput = null
         preferredDeviceId = null
         routeArmed = false
+        routeDraining = false
+        routeInactive = false
         val old = removal
         removal = null
         try { old?.remove() } catch (_: RuntimeException) { removalUnconfirmed = true }
@@ -109,6 +113,8 @@ internal class ServicePlaybackOutputSafety(
         // 新确认允许重新选择输出；旧耳机身份不能把明确恢复立即当作再次断开。
         lastOutput = null
         routeArmed = false
+        routeDraining = false
+        routeInactive = false
         publish(null)
         return true
     }
@@ -119,6 +125,8 @@ internal class ServicePlaybackOutputSafety(
         permittedEpoch = null
         confirmation = null
         routeArmed = false
+        routeDraining = false
+        routeInactive = false
         if (!expectedOutputValid()) lastOutput = null
         publish(null)
     }
@@ -133,6 +141,8 @@ internal class ServicePlaybackOutputSafety(
         confirmation = null
         lastOutput = null
         routeArmed = false
+        routeDraining = false
+        routeInactive = false
         publish(null)
     }
 
@@ -148,11 +158,24 @@ internal class ServicePlaybackOutputSafety(
         if (!closed && backend != null) interrupt(PlaybackOutputSafetyIssue.HEADPHONES_DISCONNECTED)
     }
 
-    fun actualRouteChanged(deviceId: Int?, playing: Boolean, observationFailed: Boolean = false) {
+    fun actualRouteChanged(deviceId: Int?, playing: Boolean, observationFailed: Boolean = false, endOfStreamDraining: Boolean = false,
+        confirmedInactive: Boolean = false) {
         checkMain()
         if (closed || backend == null || interrupting) return
+        routeDraining = playing && endOfStreamDraining && deviceId == null
+        routeInactive = !playing && confirmedInactive && deviceId == null
         if (observationFailed) {
             interrupt(PlaybackOutputSafetyIssue.OBSERVATION_UNAVAILABLE)
+            return
+        }
+        if (routeDraining) {
+            // 已确认的 EOS/STOPPED 仍排尾；保留警戒，恢复播放必须重新观察真路由。
+            publish()
+            return
+        }
+        if (routeInactive) {
+            // 原生 inactive 不提供输出身份；保留警戒，后续 PLAYING/null 仍须暂停。
+            publish()
             return
         }
         if (!playing) {
@@ -215,6 +238,8 @@ internal class ServicePlaybackOutputSafety(
         permittedEpoch = null
         confirmation = null
         routeArmed = false
+        routeDraining = false
+        routeInactive = false
         lastOutput = null
         interrupting = true
         val result = try {
@@ -248,7 +273,8 @@ internal class ServicePlaybackOutputSafety(
 
     private fun publish(issue: PlaybackOutputSafetyIssue? = currentIssue) {
         currentIssue = issue
-        mutableState.value = PlaybackOutputSafetyState(issue, confirmation?.token, registered && inventory != null, routeArmed,
+        mutableState.value = PlaybackOutputSafetyState(issue, confirmation?.token, registered && inventory != null,
+            routeArmed && !routeDraining && !routeInactive,
             expectedOutputKnown = expectedOutputValid())
     }
 

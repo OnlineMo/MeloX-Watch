@@ -29,6 +29,10 @@ private class AudioTrackRoutingSource(
     private fun playing(): Boolean = track.state == AudioTrack.STATE_INITIALIZED &&
         track.playState == AudioTrack.PLAYSTATE_PLAYING
 
+    override fun initializedAndStopped(): Boolean = track.state == AudioTrack.STATE_INITIALIZED &&
+        track.playState == AudioTrack.PLAYSTATE_STOPPED && track.state == AudioTrack.STATE_INITIALIZED &&
+        track.playState == AudioTrack.PLAYSTATE_STOPPED
+
     override fun addRoutingListener(changed: () -> Unit): RoutingListenerRemoval {
         val listener = AudioRouting.OnRoutingChangedListener { router -> if (router === track) changed() }
         try { track.addOnRoutingChangedListener(listener, handler) }

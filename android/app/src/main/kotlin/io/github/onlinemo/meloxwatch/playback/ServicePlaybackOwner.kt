@@ -661,11 +661,15 @@ internal class ServicePlaybackOwner(
 
     private fun refreshRouteState() {
         checkMain()
-        _routeState.value = currentRouteSessionState()
         val backend = active
         val playing = hasUsableBackend && try { backend?.player?.isPlaying == true } catch (_: RuntimeException) { false }
-        outputSafety.actualRouteChanged(backend?.route?.cachedDeviceId(), playing,
-            observationFailed = hasUsableBackend && backend?.route?.safetyObservationFailed() == true)
+        val observed = if (hasUsableBackend) backend?.route?.readSafetyObservation() else null
+        val current = active === backend && hasUsableBackend
+        _routeState.value = currentRouteSessionState()
+        outputSafety.actualRouteChanged(observed?.deviceId.takeIf { current }, playing && current && observed?.confirmedInactive != true,
+            observationFailed = current && observed?.failed == true,
+            endOfStreamDraining = current && observed?.endOfStreamDraining == true,
+            confirmedInactive = playing && current && observed?.confirmedInactive == true)
     }
 
     private fun unavailableMediaVolume() = MediaVolumeResult(null, ServiceMediaVolumeIssue.UNAVAILABLE)

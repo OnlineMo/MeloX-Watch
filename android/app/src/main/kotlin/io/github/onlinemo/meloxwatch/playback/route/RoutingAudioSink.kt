@@ -33,6 +33,7 @@ internal class RoutingAudioSink(sink: AudioSink, private val route: PlaybackAudi
     }
 
     override fun play() {
+        route.cancelEndOfStream()
         try {
             super.play()
         } catch (failure: RuntimeException) {
@@ -50,6 +51,7 @@ internal class RoutingAudioSink(sink: AudioSink, private val route: PlaybackAudi
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+        route.cancelEndOfStream()
         val handled = try {
             super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         } catch (failure: Exception) {
@@ -63,6 +65,7 @@ internal class RoutingAudioSink(sink: AudioSink, private val route: PlaybackAudi
     }
 
     override fun playToEndOfStream() {
+        route.beginEndOfStream()
         try {
             super.playToEndOfStream()
         } catch (failure: Exception) {
