@@ -9,6 +9,7 @@ import re
 import shutil
 import sys
 import urllib.parse
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
@@ -17,7 +18,7 @@ from apk_verify import build_tools, certificate, inspect_apk
 from artifact_io import GitHub, fetch_artifact, validate_run
 from ci_common import (OWNER, OWNER_EMAIL, OWNER_ID, REPOSITORY, cloud_only, expected_identity,
                        git, no_signing_secrets, properties, require, sha256, write_checksums, write_json)
-from package_contract import artifact_files, native_abis, project_plan, validate_artifacts
+from package_contract import artifact_files, exact_data, native_abis, project_plan, validate_artifacts
 from package_test_evidence import ARCHIVE_FILE, BINDING_KEYS, validate_archive
 from release_evidence import verify_protections
 
@@ -26,6 +27,8 @@ WORKFLOW_PATH = '.github/workflows/test-preview.yml'
 VERSION = re.compile(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)')
 ASSET = re.compile(r'watch-preview-s[0-9a-f]{40}-r[1-9]\d*-a[1-9]\d*-h([0-9a-f]{64})\.(apk|json)')
 LATEST = re.compile(r'<!-- TEST-PREVIEW-01-LATEST source=([0-9a-f]{40}) run=([1-9]\d*) attempt=([1-9]\d*) sha256=([0-9a-f]{64}) -->')
+OBSERVATION_MARKER = '<!-- TEST-PREVIEW-01-IMMUTABILITY-OBSERVATION -->'
+OBSERVATION_KIND = 'watch-preview-repository-immutability-observation'
 
 
 def owner_context(environment=None):
@@ -50,7 +53,140 @@ def policy():
         require(re.fullmatch(r'[0-9a-f]{64}', value.get(key, '')), 'Invalid preview proof hash')
     for key in ('first_run_id', 'first_run_attempt', 'first_artifact_id'):
         require(type(value.get(key)) is int and value[key] > 0, 'Invalid initial artifact binding')
+    observation = value.get('immutability_observation', {})
+    require(type(observation) is dict and set(observation) == {'schema_version', 'issue_number', 'issue_body_sha256',
+            'max_age_seconds', 'max_comment_delay_seconds', 'max_comment_pages'} and
+            all(type(observation[key]) is int for key in ('schema_version', 'issue_number', 'max_age_seconds',
+                'max_comment_delay_seconds', 'max_comment_pages')) and observation['schema_version'] == 1 and
+            observation['issue_number'] > 0 and type(observation['issue_body_sha256']) is str and
+            re.fullmatch(r'[0-9a-f]{64}', observation['issue_body_sha256']) and
+            observation['max_age_seconds'] == 600 and observation['max_comment_delay_seconds'] == 30 and
+            observation['max_comment_pages'] == 4, 'Invalid owner immutability observation policy')
     return value
+
+
+def unique_object(pairs):
+    value = {}
+    for key, item in pairs:
+        require(key not in value, 'Duplicate observation JSON key')
+        value[key] = item
+    return value
+
+
+def public_json(route):
+    """Public Issue metadata needs no token; fail closed on redirects or oversized reads."""
+    require(route.startswith(f'/repos/{REPOSITORY}/issues/'), 'Only the fixed public Issue route is allowed')
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, request, response, code, message, headers, new_url):
+            return None
+
+    url = 'https://api.github.com' + route
+    request = urllib.request.Request(url, headers={'Accept': 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'MeloX-Watch-preview-evidence', 'Cache-Control': 'no-cache'})
+    with urllib.request.build_opener(NoRedirect()).open(request, timeout=15) as response:
+        require(response.geturl() == url, 'Public observation endpoint redirected')
+        raw = response.read(1024 * 1024 + 1)
+    require(len(raw) <= 1024 * 1024, 'Public observation response exceeds its bound')
+    return json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object)
+
+
+def utc_second(value):
+    require(type(value) is str and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z', value),
+            'Observation time must be an exact UTC second')
+    return datetime.datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)
+
+
+def selected_watch(source, run_id, attempt, artifact_id, digest):
+    require(type(source) is str and type(digest) is str and re.fullmatch(r'[0-9a-f]{40}', source) and re.fullmatch(r'[0-9a-f]{64}', digest) and
+            all(type(value) is int and value > 0 for value in (run_id, attempt, artifact_id)),
+            'Invalid observed producing tuple')
+    return {'source_sha': source, 'run_id': run_id, 'run_attempt': attempt,
+            'artifact_id': artifact_id, 'watch_sha256': digest}
+
+
+def owner_observation(config, version, source, selection, *, now=None):
+    """An owner admin observation is time-bound evidence, not a cloud admin re-read."""
+    settings = config['immutability_observation']
+    route = f'/repos/{REPOSITORY}/issues/{settings["issue_number"]}'
+    issue = public_json(route)
+    require(type(issue) is dict and type(issue.get('number')) is int and
+            issue.get('number') == settings['issue_number'] and 'pull_request' not in issue and
+            issue.get('state') == 'open' and issue.get('repository_url') == f'https://api.github.com/repos/{REPOSITORY}' and
+            type(issue.get('user')) is dict and type(issue['user'].get('id')) is int and
+            issue['user'].get('login') == OWNER and issue['user'].get('id') == OWNER_ID and
+            hashlib.sha256((issue.get('body') or '').encode()).hexdigest() == settings['issue_body_sha256'],
+            'Owner observation Issue identity or context changed')
+    count = issue.get('comments')
+    require(type(count) is int and 0 <= count <= 100 * settings['max_comment_pages'],
+            'Owner observation comment history is incomplete or excessive')
+    comments = []
+    for page in range(1, (count + 99) // 100 + 1):
+        part = public_json(route + f'/comments?per_page=100&page={page}')
+        require(type(part) is list and len(part) == min(100, count - (page - 1) * 100) and all(type(entry) is dict and
+                type(entry.get('user')) is dict and type(entry['user'].get('id')) is int and
+                type(entry['user'].get('login')) is str for entry in part), 'Invalid owner observation comment page')
+        comments.extend(part)
+    ids = [entry.get('id') for entry in comments]
+    require(len(comments) == count and all(type(value) is int and value > 0 for value in ids) and
+            ids == sorted(set(ids)), 'Owner observation history must be complete and ordered')
+    after = public_json(route)
+    require(type(after) is dict and type(after.get('comments')) is int and after.get('comments') == count and
+            after.get('updated_at') == issue.get('updated_at') and
+            after.get('body') == issue.get('body') and after.get('state') == 'open',
+            'Owner observation history changed during its read')
+    owners = [entry for entry in comments if entry.get('user', {}).get('login') == OWNER and
+              entry['user'].get('id') == OWNER_ID]
+    require(owners, 'Fresh owner immutability observation is missing')
+    latest = owners[-1]
+    body = latest.get('body')
+    require(latest['user'].get('type') == 'User' and latest.get('author_association') == 'OWNER' and
+            latest.get('issue_url') == 'https://api.github.com' + route and
+            latest.get('created_at') == latest.get('updated_at') and type(body) is str and
+            len(body.encode()) <= 16384 and body.startswith(OBSERVATION_MARKER + '\n'),
+            'Latest owner statement is edited or is not an immutability observation')
+    statement = json.loads(body[len(OBSERVATION_MARKER) + 1:], object_pairs_hook=unique_object)
+    keys = {'schema_version', 'kind', 'repository', 'issue_number', 'owner', 'publication_source_sha',
+            'preview_version', 'selection', 'observed_settings', 'observed_at_utc', 'expires_at_utc',
+            'hold_setting_unchanged', 'hold_evidence_unchanged'}
+    require(type(statement) is dict and set(statement) == keys and type(statement['selection']) is dict and
+            set(statement['selection']) == {'source_sha', 'run_id', 'run_attempt', 'artifact_id', 'watch_sha256'},
+            'Invalid owner observation schema or producing tuple')
+    declared = statement['selection']
+    selected_watch(declared['source_sha'], declared['run_id'], declared['run_attempt'],
+                   declared['artifact_id'], declared['watch_sha256'])
+    require(type(statement) is dict and set(statement) == keys and type(statement['schema_version']) is int and
+            statement['schema_version'] == 1 and statement['kind'] == OBSERVATION_KIND and
+            statement['repository'] == REPOSITORY and type(statement['issue_number']) is int and
+            statement['issue_number'] == settings['issue_number'] and type(statement['owner']) is dict and
+            type(statement['owner'].get('id')) is int and exact_data(statement['owner'], {'login': OWNER, 'id': OWNER_ID}) and
+            statement['publication_source_sha'] == source and statement['preview_version'] == version and
+            exact_data(statement['selection'], selection) and statement['hold_setting_unchanged'] is True and
+            statement['hold_evidence_unchanged'] is True,
+            'Owner observation does not bind this exact publication and producing tuple')
+    observed = statement['observed_settings']
+    require(type(observed) is dict and set(observed) == {'enabled', 'enforced_by_owner'} and
+            observed['enabled'] is False and observed['enforced_by_owner'] is False,
+            'Repository immutability is enabled or its owner observation is unknown')
+    measured, expiry = utc_second(statement['observed_at_utc']), utc_second(statement['expires_at_utc'])
+    created = utc_second(latest['created_at'])
+    now = datetime.datetime.now(datetime.timezone.utc) if now is None else now
+    require(now.tzinfo is not None and 0 <= (created - measured).total_seconds() <= settings['max_comment_delay_seconds'] and
+            expiry == measured + datetime.timedelta(seconds=settings['max_age_seconds']) and measured <= created <= now < expiry,
+            'Owner immutability observation is stale, future-dated or delayed')
+    return {'issue_number': settings['issue_number'], 'comment_id': latest['id'],
+            'body_sha256': hashlib.sha256(body.encode()).hexdigest(), 'created_at': latest['created_at'],
+            'observed_at_utc': statement['observed_at_utc'], 'expires_at_utc': statement['expires_at_utc'],
+            'publication_source_sha': source, 'preview_version': version, 'selection': selection}
+
+
+def require_observation_seal(config, manifest, receipt, source):
+    selection = selected_watch(manifest['source_sha'], manifest['run_id'], manifest['run_attempt'],
+                               manifest['artifact_id'], manifest['watch']['sha256'])
+    actual = owner_observation(config, manifest['preview_version'], source, selection)
+    require(exact_data(receipt.get('immutability_observation'), actual),
+            'Fresh owner observation differs from the exact verification seal')
+    return actual
 
 
 def preview_tag(version):
@@ -175,8 +311,15 @@ def verify(version, run_id, attempt, artifact_id, confirmation):
                  'workflow_dispatch', 'main')
     target = tag_target(client, tag)
     first_tag = preview_tag(config['first_preview_version'])
-    require(client.get('/immutable-releases').get('enabled') is False or tag != first_tag,
-            'Rolling first preview requires Release immutability disabled; owner decision required')
+    observation = None
+    if tag == first_tag:
+        confirmed = re.fullmatch(f'{run_id}/{attempt}/{artifact_id}:([0-9a-f]{{64}})', confirmation)
+        require(confirmed is not None, 'Owner confirmation must bind the exact Watch hash')
+        selected_run = client.get(f'/actions/runs/{run_id}/attempts/{attempt}')
+        selection = selected_watch(selected_run['head_sha'], run_id, attempt, artifact_id, confirmed[1])
+        require(client.get('/git/ref/heads/main')['object']['sha'] == os.environ['GITHUB_SHA'],
+                'Owner observation requires current publication main')
+        observation = owner_observation(config, version, os.environ['GITHUB_SHA'], selection)
     binding, apk = select_watch(client, run_id, attempt, artifact_id, ROOT / 'preview-input')
     exact_confirmation = f'{run_id}/{attempt}/{artifact_id}:{binding["watch"]["sha256"]}'
     require(confirmation == exact_confirmation, 'Owner confirmation must bind the exact Watch bytes')
@@ -210,7 +353,8 @@ def verify(version, run_id, attempt, artifact_id, confirmation):
     (output / manifest_name).write_bytes(content)
     write_json(output / 'verification.json', {'schema_version': 1, 'publication_source_sha': os.environ['GITHUB_SHA'],
         'publication_run_id': int(os.environ['GITHUB_RUN_ID']), 'publication_run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
-        'manifest': manifest_name, 'files': {apk_name: sha256(output / apk_name), manifest_name: sha256(output / manifest_name)}})
+        'manifest': manifest_name, 'files': {apk_name: sha256(output / apk_name), manifest_name: sha256(output / manifest_name)},
+        'immutability_observation': observation})
     write_checksums(output)
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
         stream.write('manifest=' + manifest_name + '\napk=' + apk_name + '\n')
@@ -262,8 +406,7 @@ def publish(artifact_id, manifest_name, apk_name, web_url):
             manifest_name == asset_name(manifest['source_sha'], manifest['run_id'], manifest['run_attempt'],
                                         sha256(directory / manifest_name), 'json'), 'Public manifest and asset identities differ')
     if tag == first_tag:
-        require(client.get('/immutable-releases').get('enabled') is False and
-                manifest['tag_source_sha'] == config['first_source_sha'], 'First preview immutability contract changed')
+        require(manifest['tag_source_sha'] == config['first_source_sha'], 'First preview tag contract changed')
     tools = build_tools(properties(ROOT / '.ci/toolchain.properties'))
     pins = json.loads((ROOT / '.ci/signing-certificates.json').read_text(encoding='utf-8'))
     apk = directory / apk_name
@@ -281,6 +424,8 @@ def publish(artifact_id, manifest_name, apk_name, web_url):
         validate_update(first_tag, tag, release, manifest['source_sha'])
         immutable_asset_inventory(client.pages(f'/releases/{release["id"]}/assets'))
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'main changed during preview verification')
+    if tag == first_tag:
+        require_observation_seal(config, manifest, receipt, source)
     if target is None:
         created = client.request('POST', f'/repos/{REPOSITORY}/git/tags', {'tag': tag,
             'message': 'MeloX Watch experimental test preview ' + manifest['preview_version'],
@@ -305,6 +450,8 @@ def publish(artifact_id, manifest_name, apk_name, web_url):
                 'Uploaded preview bytes differ')
     require(tag_target(client, tag) == manifest['tag_source_sha'], 'Published preview tag changed')
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'main changed before preview body publication')
+    if tag == first_tag:
+        require_observation_seal(config, manifest, receipt, source)
     client.request('PATCH', f'/repos/{REPOSITORY}/releases/{release["id"]}', {
         'draft': False, 'prerelease': True, 'make_latest': 'false',
         'body': release_body(manifest, manifest_name, web_url)})
