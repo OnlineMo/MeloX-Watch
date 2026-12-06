@@ -27,17 +27,47 @@ OLD, NEW, DIGEST = 'a' * 40, 'b' * 40, 'c' * 64
 
 
 class PreviewPublicationTests(unittest.TestCase):
+    def protection_fixture(self, config):
+        rest = {**{key: {'enabled': enabled} for key, enabled in publisher.REST_FLAGS.items()},
+            'required_status_checks': {'strict': True, 'contexts': ['cloud-gate', 'pr-policy'],
+                'checks': [{'context': name, 'app_id': 15368} for name in ('cloud-gate', 'pr-policy')]},
+            'required_pull_request_reviews': {'dismiss_stale_reviews': True, 'require_code_owner_reviews': False,
+                'require_last_push_approval': False, 'required_approving_review_count': 0}}
+        graphql = {'isAdminEnforced': True, 'allowsForcePushes': False, 'allowsDeletions': False,
+            'requiresConversationResolution': True, 'requiresApprovingReviews': True, 'requiredApprovingReviewCount': 0,
+            'requiresCodeOwnerReviews': False, 'requireLastPushApproval': False, 'requiresStatusChecks': True,
+            'requiresStrictStatusChecks': True, 'requiredStatusChecks': [{'context': name,
+                'app': {'databaseId': 15368, 'slug': 'github-actions'}} for name in ('cloud-gate', 'pr-policy')],
+            'bypassPullRequestAllowances': {'totalCount': 0}, 'bypassForcePushAllowances': {'totalCount': 0},
+            'branchProtectionRuleConflicts': {'totalCount': 0}}
+        inventory = [{'id': pin['id'], 'name': pin['name'], 'source_type': 'Repository',
+                      'source': 'OnlineMo/MeloX-Watch', 'target': 'tag', 'enforcement': 'active'}
+                     for pin in config['protection_observation']['rulesets']]
+        rulesets = [row | {'conditions': {'ref_name': {'include': [pin['include']], 'exclude': []}},
+                          'rules': [{'type': 'update'}, {'type': 'deletion'}], 'bypass_actors': []}
+                    for row, pin in zip(inventory, config['protection_observation']['rulesets'])]
+        raw = {'rest': {branch: copy.deepcopy(rest) for branch in ('main', 'contribution')},
+               'graphql': {'repository': {branch: {'branchProtectionRule': copy.deepcopy(graphql) | {'pattern': branch}}
+                                          for branch in ('main', 'contribution')}},
+               'inventory': inventory, 'rulesets': rulesets}
+        snapshot = publisher.canonical_protections(config, raw['rest'], raw['graphql'], inventory, rulesets, 15368)
+        return raw, snapshot
+
     def observation_fixture(self):
         issue_body = 'synthetic owner Issue context'
-        config = {'immutability_observation': {'schema_version': 1, 'issue_number': 110,
+        config = {'first_preview_version': '0.0.1', 'protection_observation': {'schema_version': 2, 'issue_number': 110,
             'issue_body_sha256': hashlib.sha256(issue_body.encode()).hexdigest(),
-            'max_age_seconds': 600, 'max_comment_delay_seconds': 30, 'max_comment_pages': 4}}
+            'max_age_seconds': 600, 'max_comment_delay_seconds': 30, 'max_comment_pages': 4,
+            'github_actions_app_id': 15368, 'rulesets': copy.deepcopy(publisher.RULESET_PINS)}}
+        _, snapshot = self.protection_fixture(config)
         selection = publisher.selected_watch(NEW, 11, 1, 22, DIGEST)
-        statement = {'schema_version': 1, 'kind': publisher.OBSERVATION_KIND, 'repository': 'OnlineMo/MeloX-Watch',
+        statement = {'schema_version': 2, 'kind': publisher.OBSERVATION_KIND, 'repository': 'OnlineMo/MeloX-Watch',
             'issue_number': 110, 'owner': {'login': 'OnlineMo', 'id': 143324986}, 'publication_source_sha': OLD,
             'preview_version': '0.0.1', 'selection': selection, 'observed_settings': {'enabled': False, 'enforced_by_owner': False},
+            'observed_protections': snapshot,
             'observed_at_utc': '2026-12-06T18:00:00Z', 'expires_at_utc': '2026-12-06T18:10:00Z',
-            'hold_setting_unchanged': True, 'hold_evidence_unchanged': True}
+            'hold_setting_unchanged': True, 'hold_evidence_unchanged': True,
+            'hold_protections_unchanged': True, 'hold_publication_source_unchanged': True}
         issue = {'number': 110, 'state': 'open', 'repository_url': 'https://api.github.com/repos/OnlineMo/MeloX-Watch',
             'user': {'login': 'OnlineMo', 'id': 143324986}, 'body': issue_body, 'comments': 1,
             'updated_at': '2026-12-06T18:00:05Z'}
@@ -52,7 +82,7 @@ class PreviewPublicationTests(unittest.TestCase):
         def public(route):
             return copy.deepcopy(comments if '/comments?' in route else issue)
         with patch.object(publisher, 'public_json', side_effect=public):
-            return publisher.owner_observation(config, '0.0.1', OLD, selection, now=now)
+            return publisher.owner_observation(config, '0.0.1', OLD, selection, 15368, now=now)
 
     def test_owner_observation_exact_fresh_context_and_publish_seal(self):
         config, selection, statement, issue, comment, now = self.observation_fixture()
@@ -62,17 +92,18 @@ class PreviewPublicationTests(unittest.TestCase):
         manifest = {'source_sha': NEW, 'run_id': 11, 'run_attempt': 1, 'artifact_id': 22,
                     'preview_version': '0.0.1', 'watch': {'sha256': DIGEST}}
         with patch.object(publisher, 'owner_observation', return_value=seal):
-            publisher.require_observation_seal(config, manifest, {'immutability_observation': seal}, OLD)
+            publisher.require_observation_seal(config, manifest, {'protection_observation': seal}, OLD, 15368)
             for replacement in (None, seal | {'comment_id': 42}, seal | {'comment_id': 41.0},
-                                seal | {'body_sha256': 'd' * 64}):
+                                seal | {'body_sha256': 'd' * 64}, seal | {'observed_protections': {}}):
                 with self.subTest(replacement=replacement), self.assertRaises(ValueError):
-                    publisher.require_observation_seal(config, manifest, {'immutability_observation': replacement}, OLD)
+                    publisher.require_observation_seal(config, manifest, {'protection_observation': replacement}, OLD, 15368)
 
     def test_owner_observation_unknown_edited_stale_or_wrong_tuple_blocks(self):
         changes = [('observed_settings', {'enabled': True, 'enforced_by_owner': False}),
                    ('observed_settings', {'enabled': False}), ('observed_settings', {'enabled': False, 'enforced_by_owner': None}),
                    ('observed_settings', {'enabled': 0, 'enforced_by_owner': False}), ('publication_source_sha', NEW),
                    ('owner', {'login': 'OnlineMo', 'id': 143324986.0}), ('hold_evidence_unchanged', False),
+                   ('hold_protections_unchanged', False), ('hold_publication_source_unchanged', False), ('schema_version', 1),
                    ('schema_version', True), ('expires_at_utc', '2026-12-06T18:10:01Z'),
                    ('observed_at_utc', '2026-12-06T18:00:06Z')]
         for key in ('run_id', 'run_attempt', 'artifact_id'):
@@ -105,20 +136,110 @@ class PreviewPublicationTests(unittest.TestCase):
                 self.read_observation(config, selection, issue | {'comments': count}, history, now)
         with patch.object(publisher, 'public_json', side_effect=ValueError('HTTP403')):
             with self.assertRaises(ValueError):
-                publisher.owner_observation(config, '0.0.1', OLD, selection, now=now)
+                publisher.owner_observation(config, '0.0.1', OLD, selection, 15368, now=now)
         with patch.object(publisher, 'public_json', side_effect=[issue, [comment], issue | {'comments': 2}]):
             with self.assertRaises(ValueError):
-                publisher.owner_observation(config, '0.0.1', OLD, selection, now=now)
+                publisher.owner_observation(config, '0.0.1', OLD, selection, 15368, now=now)
+
+    def test_complete_protection_snapshot_rejects_hidden_bypass_and_loose_types(self):
+        config, selection, statement, issue, comment, now = self.observation_fixture()
+        changes = []
+        for branch in ('main', 'contribution'):
+            for count in ('bypassPullRequestAllowances', 'bypassForcePushAllowances', 'branchProtectionRuleConflicts'):
+                for invalid in (False, 0.0, None, 1):
+                    changes.append((('graphql', branch, count, 'totalCount'), invalid))
+            changes += [(('rest', branch, 'enforce_admins', 'enabled'), False),
+                        (('rest', branch, 'required_pull_request_reviews', 'required_approving_review_count'), False),
+                        (('graphql', branch, 'requiredStatusChecks', 0, 'app', 'databaseId'), 15368.0)]
+        for invalid in (None, False, {}, [{'actor_id': 1}]):
+            changes.append((('rulesets', 0, 'bypass_actors'), invalid))
+        changes += [(('rulesets', 1, 'conditions'), {'ref_name': {'include': ['refs/tags/preview-*'], 'exclude': []}, 'unknown': {}}),
+                    (('rulesets', 0, 'source_type'), 'Organization'),
+                    (('ruleset_inventory',), statement['observed_protections']['ruleset_inventory'][:1])]
+        for path, invalid in changes:
+            changed = copy.deepcopy(statement)
+            target = changed['observed_protections']
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = invalid
+            newer = comment | {'body': publisher.OBSERVATION_MARKER + '\n' + json.dumps(changed)}
+            with self.subTest(path=path, invalid=invalid), self.assertRaises(ValueError):
+                self.read_observation(config, selection, issue, [newer], now)
+        for path in (('rulesets', 0, 'bypass_actors'), ('rest', 'main', 'required_signatures')):
+            changed = copy.deepcopy(statement)
+            target = changed['observed_protections']
+            for key in path[:-1]:
+                target = target[key]
+            del target[path[-1]]
+            newer = comment | {'body': publisher.OBSERVATION_MARKER + '\n' + json.dumps(changed)}
+            with self.subTest(missing=path), self.assertRaises(ValueError):
+                self.read_observation(config, selection, issue, [newer], now)
+        for app_id in (True, 15368.0, 1):
+            with patch.object(publisher, 'public_json', side_effect=[issue, [comment], issue]), self.assertRaises(ValueError):
+                publisher.owner_observation(config, '0.0.1', OLD, selection, app_id, now=now)
+
+    def test_owner_collection_reads_every_detail_twice_and_rejects_changes(self):
+        config, *_ = self.observation_fixture()
+        raw, _ = self.protection_fixture(config)
+        for changed in (False, True):
+            reads = []
+            class Client:
+                def get(self, route):
+                    reads.append(route)
+                    if route == '/git/ref/heads/main': return {'object': {'sha': OLD}}
+                    if route == '/immutable-releases': return {'enabled': False, 'enforced_by_owner': False}
+                    if route.startswith('/branches/'):
+                        branch = route.split('/')[2]
+                        value = copy.deepcopy(raw['rest'][branch])
+                        if changed and reads.count(route) == 2:
+                            value['restrictions'] = None
+                        return value
+                    if route.startswith('/rulesets?'): return copy.deepcopy(raw['inventory'])
+                    if route.startswith('/rulesets/'):
+                        return copy.deepcopy(next(row for row in raw['rulesets'] if row['id'] == int(route.rsplit('/', 1)[1])))
+                    raise AssertionError(route)
+                def graphql(self, query):
+                    reads.append('GraphQL')
+                    self.assert_query = query
+                    return copy.deepcopy(raw['graphql'])
+            before = datetime.datetime.now(datetime.timezone.utc)
+            if changed:
+                with self.assertRaises(ValueError):
+                    publisher.collect_owner_protection_observation(Client(), config, OLD, 15368)
+            else:
+                snapshot = publisher.collect_owner_protection_observation(Client(), config, OLD, 15368)
+                self.assertLessEqual(publisher.utc_second(snapshot['observed_at_utc']), before)
+                self.assertNotIn('bypass_pull_request_allowances', snapshot['observed_protections']['rest']['main']['required_pull_request_reviews'])
+                for route in ('GraphQL', '/rulesets?includes_parents=true&per_page=100',
+                              '/rulesets/27836353', '/rulesets/28878734'):
+                    self.assertEqual(reads.count(route), 2)
+
+    def test_formal_protections_still_require_the_full_privileged_path(self):
+        import release_evidence
+        class Client:
+            def request(self, method, route): return {'private': False}
+            def pages(self, route, key=None):
+                if route.endswith('/pulls'):
+                    return [{'merged_at': 'synthetic', 'merge_commit_sha': OLD, 'base': {'ref': 'main'},
+                        'head': {'ref': 'contribution', 'sha': NEW, 'repo': {'full_name': 'OnlineMo/MeloX-Watch'}},
+                        'user': {'login': 'OnlineMo'}}]
+                return [{'name': 'cloud-gate' if OLD in route else 'pr-policy', 'app': {'id': 15368, 'slug': 'github-actions'},
+                         'id': 1, 'conclusion': 'success'}]
+            def graphql(self, query):
+                raise ValueError('synthetic unavailable privileged protection')
+        with self.assertRaisesRegex(ValueError, 'privileged protection'):
+            release_evidence.verify_protections(Client(), OLD, 'v0.1.0')
 
     def test_observation_policy_and_public_transport_are_strict_and_bounded(self):
         config = publisher.policy()
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / '.ci/preview').mkdir(parents=True)
-            for key in ('schema_version', 'issue_number', 'max_age_seconds', 'max_comment_delay_seconds', 'max_comment_pages', 'schema_bool'):
+            for key in ('schema_version', 'issue_number', 'max_age_seconds', 'max_comment_delay_seconds', 'max_comment_pages',
+                        'github_actions_app_id', 'schema_bool'):
                 changed = copy.deepcopy(config)
                 field = 'schema_version' if key == 'schema_bool' else key
-                changed['immutability_observation'][field] = True if key == 'schema_bool' else float(changed['immutability_observation'][field])
+                changed['protection_observation'][field] = True if key == 'schema_bool' else float(changed['protection_observation'][field])
                 (root / '.ci/preview/policy.json').write_text(json.dumps(changed), encoding='utf-8')
                 with self.subTest(key=key), patch.object(publisher, 'ROOT', root), self.assertRaises(ValueError):
                     publisher.policy()
@@ -222,7 +343,8 @@ class PreviewPublicationTests(unittest.TestCase):
 
     def test_pure_preview_paths_preserve_policy_checks_without_android_build(self):
         changes = {'.ci/preview/publish.py', '.ci/preview/policy.json', '.ci/preview/site.py',
-                   'scripts/ci/test_preview_publication.py', 'web/index.html', 'web/watch/index.html'}
+                   'scripts/ci/test_preview_publication.py', '.ci/preview/guards.py',
+                   'web/index.html', 'web/watch/index.html'}
         self.assertFalse(application_changed(changes))
         self.assertTrue(policy_changed(changes))
         self.assertTrue(application_changed(changes | {'android/app/src/main/Code.kt'}))
@@ -270,7 +392,7 @@ class PreviewPublicationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             site.combined_outputs(static, watch, 50 * 1024 * 1024, 1)
 
-    def exercise_publish(self, *, immutable=False, collision=False):
+    def exercise_publish(self, *, immutable=False, collision=False, version='0.0.1'):
         """Exercise HTTP writes with synthetic bytes and every Android/API dependency replaced."""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -285,8 +407,9 @@ class PreviewPublicationTests(unittest.TestCase):
             apk_name = publisher.asset_name(NEW, 11, 1, digest, 'apk')
             identity = {'package': 'io.github.onlinemo.meloxwatch.dev', 'version_name': '0.0.1',
                         'version_code': '1', 'debuggable': True, 'profileable': False}
-            manifest = {'schema_version': 1, 'kind': 'watch-test-preview', 'preview_version': '0.0.1',
-                'tag': 'preview-0.0.1', 'tag_source_sha': OLD, 'source_sha': NEW, 'run_id': 11, 'run_attempt': 1,
+            tag_source = OLD if version == '0.0.1' else NEW
+            manifest = {'schema_version': 1, 'kind': 'watch-test-preview', 'preview_version': version,
+                'tag': 'preview-' + version, 'tag_source_sha': tag_source, 'source_sha': NEW, 'run_id': 11, 'run_attempt': 1,
                 'artifact_id': 22,
                 'publication_scope': ['watch'], 'signing_kind': 'stable-debug',
                 'watch': {'asset': apk_name, 'sha256': digest, 'identity': identity,
@@ -297,7 +420,7 @@ class PreviewPublicationTests(unittest.TestCase):
             (prepared / manifest_name).write_bytes(manifest_bytes)
             receipt = {'schema_version': 1, 'publication_source_sha': OLD, 'publication_run_id': 900,
                 'publication_run_attempt': 1, 'manifest': manifest_name,
-                'immutability_observation': {'synthetic': 'exact sealed owner observation'},
+                'protection_observation': {'synthetic': 'exact sealed owner observation'},
                 'files': {apk_name: digest, manifest_name: hashlib.sha256(manifest_bytes).hexdigest()}}
             (prepared / 'verification.json').write_text(json.dumps(receipt), encoding='utf-8')
             writes, original = [], b'previous synthetic bytes'
@@ -307,7 +430,7 @@ class PreviewPublicationTests(unittest.TestCase):
             contents = {1: original}
             if collision:
                 assets.append({'name': apk_name, 'state': 'uploaded', 'digest': 'sha256:' + 'f' * 64, 'id': 2})
-            release = self.release() | {'tag_name': 'preview-0.0.1', 'prerelease': True, 'id': 1, 'immutable': immutable}
+            release = self.release(tag_source) | {'tag_name': 'preview-' + version, 'prerelease': True, 'id': 1, 'immutable': immutable}
 
             class Client:
                 def get(self, route):
@@ -319,7 +442,7 @@ class PreviewPublicationTests(unittest.TestCase):
                     if route == '/releases':
                         return [release]
                     if route == '/tags':
-                        return [{'name': 'preview-0.0.1', 'commit': {'sha': OLD}}]
+                        return [{'name': 'preview-' + version, 'commit': {'sha': tag_source}}]
                     if route == '/releases/1/assets':
                         return list(assets)
                     raise AssertionError(route)
@@ -349,7 +472,8 @@ class PreviewPublicationTests(unittest.TestCase):
             with patch.object(publisher, 'ROOT', root), patch.object(publisher, 'owner_context'), \
                  patch.object(publisher, 'policy', return_value={'first_preview_version': '0.0.1', 'first_source_sha': OLD}), \
                  patch.object(publisher, 'GitHub', return_value=Client()), patch.object(publisher, 'fetch_artifact', side_effect=fetch), \
-                 patch.object(publisher, 'git', return_value=OLD), patch.object(publisher, 'verify_protections'), \
+                 patch.object(publisher, 'git', return_value=OLD), patch.object(publisher, 'verify_protections') as full_check, \
+                 patch.object(publisher, 'verify_publication_origin', return_value=15368) as public_check, \
                  patch.object(publisher, 'owner_observation', return_value={'synthetic': 'exact sealed owner observation'}), \
                  patch.object(publisher, 'build_tools'), patch.object(publisher, 'inspect_apk', return_value=identity), \
                  patch.object(publisher, 'certificate', return_value=pin), patch.object(publisher, 'native_abis', return_value=['x86_64']), \
@@ -359,6 +483,8 @@ class PreviewPublicationTests(unittest.TestCase):
                         publisher.publish(55, manifest_name, apk_name, '')
                 else:
                     publisher.publish(55, manifest_name, apk_name, '')
+                    self.assertEqual(full_check.call_count, 0 if version == '0.0.1' else 2)
+                    self.assertEqual(public_check.call_count, 2 if version == '0.0.1' else 0)
             self.assertEqual(contents[1], original)
             return writes, release
 
@@ -369,6 +495,10 @@ class PreviewPublicationTests(unittest.TestCase):
         self.assertFalse(any('/git/' in route or method in ('DELETE', 'PUT') for method, route in writes))
         self.assertIn('source=' + NEW, release['body'])
         self.assertEqual(release['make_latest'], 'false')
+
+    def test_later_preview_does_not_inherit_the_owner_observation_exception(self):
+        writes, _ = self.exercise_publish(version='0.0.2')
+        self.assertEqual([method for method, _ in writes], ['POST', 'POST', 'PATCH'])
 
     def test_immutable_or_conflicting_existing_assets_stop_before_any_write(self):
         for values in ({'immutable': True}, {'collision': True}):

@@ -8,12 +8,17 @@
   "first_artifact_id": 15985832764,
   "first_watch_sha256": "e546f8291e3b51b13a02bd70239ecb7c5764987f4615c3c67c762c42eb4193c3",
   "reference_verification_sha256": "16b2888352a5a755ebaa7dd16e087437ad1b2ff1dec10df1b08b163f15d1977d",
-  "immutability_observation": {
-    "schema_version": 1,
+  "protection_observation": {
+    "schema_version": 2,
     "issue_number": 110,
     "issue_body_sha256": "6013d63cee7db99a30442b0e2f465167cb7e309ad934242f2da61168f433495c",
     "max_age_seconds": 600,
     "max_comment_delay_seconds": 30,
-    "max_comment_pages": 4
+    "max_comment_pages": 4,
+    "github_actions_app_id": 15368,
+    "rulesets": [
+      {"id": 27836353, "name": "Immutable release tags", "include": "refs/tags/v*"},
+      {"id": 28878734, "name": "Immutable test preview tags", "include": "refs/tags/preview-*"}
+    ]
   }
 }
