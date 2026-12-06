@@ -1,6 +1,9 @@
 package io.github.onlinemo.meloxwatch.playback.route
 
 import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -177,6 +180,213 @@ class RoutingAudioSinkTest {
         assertFalse(fixture.owner.route.read().known)
     }
 
+    @Test
+    @Config(shadows = [SyntheticRoutingDeviceShadow::class])
+    fun stoppedEndOfStreamPreservesPendingPlayoutButPlayingUnknownStillInterrupts() {
+        val fixture = EndOfStreamFixture()
+        try {
+            assertTrue(fixture.safety.state.value.actualOutputKnown)
+            fixture.delegate.pendingData = true
+            fixture.delegate.onCall = { if (it == "playToEndOfStream") fixture.track.platformPlayState = AudioTrack.PLAYSTATE_STOPPED }
+            fixture.sink.playToEndOfStream()
+            assertTrue(fixture.sink.hasPendingData())
+            assertFalse(fixture.sink.isEnded)
+            assertTrue(fixture.playing)
+            assertEquals(0, fixture.pauses)
+            assertTrue(fixture.owner.route.readSafetyObservation().endOfStreamDraining)
+            assertFalse(fixture.owner.route.cachedState().known)
+            assertEquals(null, fixture.owner.route.cachedDeviceId())
+            assertFalse(fixture.safety.state.value.actualOutputKnown)
+            assertTrue(fixture.safety.state.value.expectedOutputKnown)
+            assertEquals(null, fixture.safety.state.value.issue)
+            assertEquals(null, fixture.safety.state.value.confirmationId)
+
+            // stop 自身的通知仍需重查原票据；不得用已缓存的旧设备 id 保持 known。
+            fixture.track.listeners.single().first.onRoutingChanged(fixture.track)
+            assertTrue(fixture.owner.route.readSafetyObservation().endOfStreamDraining)
+            assertEquals(0, fixture.pauses)
+            fixture.track.platformPlayState = AudioTrack.PLAYSTATE_PLAYING
+            fixture.track.outputDevice = null
+            fixture.refresh()
+            assertEquals(1, fixture.pauses)
+            assertFalse(fixture.playing)
+            assertEquals(PlaybackOutputSafetyIssue.OBSERVATION_UNAVAILABLE, fixture.safety.state.value.issue)
+            assertFalse(fixture.safety.requestPlay())
+        } finally { fixture.close() }
+    }
+
+    @Test
+    @Config(shadows = [SyntheticRoutingDeviceShadow::class])
+    fun endOfStreamCannotExemptMissingPlayingPausedUninitializedOrFailedNativeObservation() {
+        val cases: List<(EndOfStreamFixture) -> Unit> = listOf(
+            { it.track.platformPlayState = AudioTrack.PLAYSTATE_PLAYING },
+            { it.track.platformPlayState = AudioTrack.PLAYSTATE_PAUSED },
+            {
+                it.track.platformPlayState = AudioTrack.PLAYSTATE_STOPPED
+                it.track.platformState = AudioTrack.STATE_UNINITIALIZED
+            },
+            { it.track.onPlayStateRead = { throw SecurityException("native play state unavailable") } },
+            {
+                it.track.platformPlayState = AudioTrack.PLAYSTATE_STOPPED
+                var reads = 0
+                it.track.onPlayStateRead = { if (++reads > 1) throw SecurityException("native stop state unavailable") }
+            },
+        )
+        for (change in cases) {
+            val fixture = EndOfStreamFixture()
+            try {
+                fixture.track.outputDevice = null
+                fixture.delegate.onCall = { if (it == "playToEndOfStream") change(fixture) }
+                fixture.sink.playToEndOfStream()
+                assertFalse(fixture.owner.route.readSafetyObservation().endOfStreamDraining)
+                assertEquals(1, fixture.pauses)
+                assertFalse(fixture.playing)
+                assertEquals(PlaybackOutputSafetyIssue.OBSERVATION_UNAVAILABLE, fixture.safety.state.value.issue)
+            } finally { fixture.close() }
+        }
+        val noRequest = EndOfStreamFixture()
+        try {
+            noRequest.track.platformPlayState = AudioTrack.PLAYSTATE_STOPPED
+            noRequest.owner.route.read()
+            assertEquals(1, noRequest.pauses)
+            assertFalse(noRequest.owner.route.readSafetyObservation().endOfStreamDraining)
+        } finally { noRequest.close() }
+
+        val concurrentRead = EndOfStreamFixture()
+        try {
+            concurrentRead.delegate.onCall = { if (it == "playToEndOfStream") concurrentRead.track.platformPlayState = AudioTrack.PLAYSTATE_STOPPED }
+            concurrentRead.sink.playToEndOfStream()
+            concurrentRead.track.onPlayStateRead = {
+                concurrentRead.track.onPlayStateRead = null
+                // 相同票据的嵌套 STOPPED 成功读先换 epoch，外层真查询随后失败。
+                concurrentRead.owner.route.read()
+                throw SecurityException("same track query failed after newer stop observation")
+            }
+            concurrentRead.owner.route.read()
+            assertEquals(1, concurrentRead.pauses)
+            assertFalse(concurrentRead.owner.route.readSafetyObservation().endOfStreamDraining)
+            assertTrue(concurrentRead.owner.route.safetyObservationFailed())
+            assertEquals(PlaybackOutputSafetyIssue.OBSERVATION_UNAVAILABLE, concurrentRead.safety.state.value.issue)
+        } finally { concurrentRead.close() }
+
+        val interruptions: List<(EndOfStreamFixture) -> Unit> = listOf(
+            { it.safety.noisy() },
+            { it.outputChanged(listOf(PlaybackOutputDevice(17, PlaybackOutputKind.PERSONAL))) },
+            { it.outputChanged(null) },
+        )
+        for (interrupt in interruptions) {
+            val fixture = EndOfStreamFixture()
+            try {
+                fixture.delegate.onCall = { if (it == "playToEndOfStream") fixture.track.platformPlayState = AudioTrack.PLAYSTATE_STOPPED }
+                fixture.sink.playToEndOfStream()
+                assertEquals(0, fixture.pauses)
+                interrupt(fixture)
+                assertEquals(1, fixture.pauses)
+                assertFalse(fixture.playing)
+                assertFalse(fixture.safety.requestPlay())
+            } finally { fixture.close() }
+        }
+    }
+
+    @Test
+    fun endOfStreamTicketCannotCrossPlaybackBufferOrSourceLifecycle() {
+        val changes: List<(Fixture) -> Unit> = listOf(
+            { it.buffer() },
+            { it.sink.play() },
+            { it.sink.pause() },
+            { it.sink.configure(Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).build(), 4096, null) },
+            { it.sink.flush() },
+            { it.sink.reset() },
+            { it.sink.release() },
+            {
+                it.owner.route.setPlaybackActive(false)
+                it.owner.route.setPlaybackActive(true)
+            },
+            { it.owner.route.sourceChanged(keepSource = true) },
+            {
+                it.owner.attach(FakeRoutingSource().apply {
+                    playing = false
+                    stopped = true
+                })
+            },
+            { it.owner.guard.markReleaseStarted(it.owner.lease) },
+        )
+        for (change in changes) {
+            val fixture = Fixture()
+            fixture.delegate.onCall = { if (it == "playToEndOfStream") {
+                fixture.source.playing = false
+                fixture.source.stopped = true
+            } }
+            fixture.sink.playToEndOfStream()
+            assertTrue(fixture.owner.route.readSafetyObservation().endOfStreamDraining)
+            fixture.delegate.onCall = {}
+            change(fixture)
+            assertFalse(fixture.owner.route.readSafetyObservation().endOfStreamDraining)
+        }
+        val replacement = Fixture()
+        replacement.delegate.onCall = { if (it == "playToEndOfStream") {
+            replacement.owner.attach(FakeRoutingSource().apply {
+                playing = false
+                stopped = true
+            })
+        } }
+        replacement.sink.playToEndOfStream()
+        assertFalse(replacement.owner.route.readSafetyObservation().endOfStreamDraining)
+        replacement.source.callbacks.first().invoke()
+        assertFalse(replacement.owner.route.readSafetyObservation().endOfStreamDraining)
+        val failed = Fixture()
+        failed.delegate.onCall = { if (it == "playToEndOfStream") throw IllegalStateException("native EOS unavailable") }
+        rejects { failed.sink.playToEndOfStream() }
+        failed.source.callbacks.first().invoke()
+        assertFalse(failed.owner.route.readSafetyObservation().endOfStreamDraining)
+    }
+
+    private class EndOfStreamFixture {
+        val track = ControlledRoutingAudioTrack().apply { outputDevice = syntheticRoutingDevice() }
+        val owner: RouteTestFixture
+        val delegate = SinkDelegate()
+        val sink: RoutingAudioSink
+        val safety: ServicePlaybackOutputSafety
+        var playing = true
+        var pauses = 0
+        var outputChanged: (List<PlaybackOutputDevice>?) -> Unit = {}
+
+        init {
+            lateinit var routeOwner: RouteTestFixture
+            safety = ServicePlaybackOutputSafety(object : PlaybackOutputDevices {
+                override fun read() = listOf(PlaybackOutputDevice(17, PlaybackOutputKind.PERSONAL))
+                override fun observe(changed: (List<PlaybackOutputDevice>?) -> Unit): RoutingListenerRemoval {
+                    outputChanged = changed
+                    return RoutingListenerRemoval { }
+                }
+            }, onPause = {
+                pauses++
+                playing = false
+                routeOwner.route.setPlaybackActive(false)
+            })
+            owner = RouteTestFixture(onChanged = { refresh() }).also { routeOwner = it }
+            sink = RoutingAudioSink(delegate.sink, owner.route)
+            safety.bindBackend(Any())
+            assertFalse(safety.requestPlay())
+            assertTrue(safety.confirmOutput(checkNotNull(safety.state.value.confirmationId)))
+            owner.route.observe(checkNotNull(owner.route.beginTrack()), AndroidRoutingSources.audioTrack(track, Handler(Looper.getMainLooper())))
+            owner.route.setPlaybackActive(true)
+            sink.play()
+        }
+
+        fun refresh() {
+            val observed = owner.route.readSafetyObservation()
+            safety.actualRouteChanged(observed.deviceId, playing,
+                observationFailed = observed.failed, endOfStreamDraining = observed.endOfStreamDraining)
+        }
+
+        fun close() {
+            safety.close()
+            owner.route.close()
+            track.closePlatform()
+        }
+    }
+
     private class Fixture {
         val owner = RouteTestFixture()
         val delegate = SinkDelegate()
@@ -194,6 +404,7 @@ class RoutingAudioSinkTest {
     /** 只代理公开的测试接口；不反射平台/Media3 私有状态。 */
     private class SinkDelegate {
         var bufferResult = true
+        var pendingData = false
         var onCall: (String) -> Unit = {}
         var listener: AudioSink.Listener? = null
         val sink: AudioSink = Proxy.newProxyInstance(AudioSink::class.java.classLoader, arrayOf(AudioSink::class.java)) {
@@ -209,7 +420,11 @@ class RoutingAudioSinkTest {
                 else -> {
                     onCall(method.name)
                     when (method.returnType) {
-                        java.lang.Boolean.TYPE -> if (method.name == "handleBuffer") bufferResult else false
+                        java.lang.Boolean.TYPE -> when (method.name) {
+                            "handleBuffer" -> bufferResult
+                            "hasPendingData" -> pendingData
+                            else -> false
+                        }
                         java.lang.Integer.TYPE -> 0
                         java.lang.Long.TYPE -> 0L
                         else -> null

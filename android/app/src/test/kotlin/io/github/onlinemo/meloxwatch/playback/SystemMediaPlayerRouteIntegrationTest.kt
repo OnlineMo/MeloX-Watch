@@ -24,6 +24,13 @@ import androidx.media3.common.util.UnstableApi
 import io.github.onlinemo.meloxwatch.data.local.LocalProviderIo
 import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeSetRequest
 import io.github.onlinemo.meloxwatch.playback.route.PlaybackAudioRoute
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputDevice
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputDevices
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputKind
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyIssue
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackRouteSafetyObservation
+import io.github.onlinemo.meloxwatch.playback.route.RoutingListenerRemoval
+import io.github.onlinemo.meloxwatch.playback.route.ServicePlaybackOutputSafety
 import io.github.onlinemo.meloxwatch.playback.route.ServiceMediaVolume
 import io.github.onlinemo.meloxwatch.playback.route.ServiceMediaVolumeIssue
 import io.github.onlinemo.meloxwatch.playback.route.SyntheticRoutingDeviceShadow
@@ -166,6 +173,81 @@ class SystemMediaPlayerRouteIntegrationTest {
     }
 
     @Test
+    fun nativeInactiveBeforeCompletionPreservesPublicReadyAndNaturalCompletionIntent() = fixture().use { fixture ->
+        fixture.prepare("first")
+        fixture.play()
+        val safety = fixture.outputSafety()
+        try {
+            fixture.refreshSafety(safety)
+            assertTrue(safety.state.value.actualOutputKnown)
+            val completionReasons = mutableListOf<Int>()
+            fixture.adapter.addListener(object : Player.Listener {
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (!playWhenReady) completionReasons += reason
+                }
+            })
+            fixture.native.active = false
+            fixture.native.outputDevice = null
+            val inactive = fixture.refreshSafety(safety)
+            assertTrue(inactive.confirmedInactive)
+            assertFalse(inactive.failed || inactive.endOfStreamDraining || fixture.route.cachedState().known)
+            assertFalse(safety.state.value.actualOutputKnown)
+            assertEquals(Player.STATE_READY, fixture.adapter.playbackState)
+            assertTrue(fixture.adapter.playWhenReady && fixture.adapter.isPlaying)
+            assertEquals(0, fixture.safetyPauses)
+            fixture.native.complete()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            fixture.refreshSafety(safety)
+            assertEquals(Player.STATE_ENDED, fixture.adapter.playbackState)
+            assertFalse(fixture.adapter.playWhenReady || fixture.adapter.isPlaying)
+            assertEquals(listOf(Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM), completionReasons)
+            assertEquals(0, fixture.safetyPauses)
+        } finally { safety.close() }
+    }
+
+    @Test
+    fun playingUnknownQueryFailureReactivationAndSourceLossCannotBorrowNativeInactive() {
+        for (scenario in listOf("playing-null", "query-failure", "reactivation", "reactivation-after-inactive", "source-loss")) {
+            fixture().use { fixture ->
+                fixture.prepare("first")
+                fixture.play()
+                val safety = fixture.outputSafety()
+                try {
+                    fixture.refreshSafety(safety)
+                    assertTrue(safety.state.value.actualOutputKnown)
+                    fixture.native.outputDevice = null
+                    when (scenario) {
+                        "query-failure" -> fixture.native.failPlayingRead = true
+                        "reactivation" -> {
+                            fixture.native.active = false
+                            fixture.native.onPlayingRead = { fixture.native.active = true }
+                        }
+                        "reactivation-after-inactive" -> {
+                            fixture.native.active = false
+                            assertTrue(fixture.refreshSafety(safety).confirmedInactive)
+                            assertEquals(0, fixture.safetyPauses)
+                            fixture.native.active = true
+                        }
+                        "source-loss" -> {
+                            fixture.native.active = false
+                            fixture.native.onPlayingRead = { fixture.adapter.setMediaItem(fixture.item("second")) }
+                        }
+                    }
+                    val observed = fixture.refreshSafety(safety)
+                    assertFalse("$scenario must not exempt unknown output", observed.confirmedInactive)
+                    assertEquals(scenario == "query-failure", observed.failed)
+                    assertEquals(1, fixture.safetyPauses)
+                    assertEquals(PlaybackOutputSafetyIssue.OBSERVATION_UNAVAILABLE, safety.state.value.issue)
+                    assertFalse(fixture.adapter.playWhenReady)
+                } finally {
+                    fixture.native.failPlayingRead = false
+                    safety.close()
+                }
+            }
+        }
+    }
+
+    @Test
     @Config(sdk = [26])
     fun api26NeverCallsMediaPlayerAudioRoutingAndPausedRelativeVolumeStillWorks() = fixture().use { fixture ->
         fixture.prepare("first")
@@ -206,6 +288,8 @@ class SystemMediaPlayerRouteIntegrationTest {
         val port = RecordingMusicVolume()
         val volume = ServiceMediaVolume(port, route::read)
         var nativeAllocations = 0
+            private set
+        var safetyPauses = 0
             private set
         val adapter = SystemMediaPlayerAdapter(
             RuntimeEnvironment.getApplication(),
@@ -254,6 +338,30 @@ class SystemMediaPlayerRouteIntegrationTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
 
+        fun outputSafety(): ServicePlaybackOutputSafety {
+            val outputs = object : PlaybackOutputDevices {
+                override fun read() = listOf(PlaybackOutputDevice(17, PlaybackOutputKind.PERSONAL))
+                override fun observe(changed: (List<PlaybackOutputDevice>?) -> Unit) = RoutingListenerRemoval {}
+            }
+            return ServicePlaybackOutputSafety(outputs, onPause = {
+                safetyPauses++
+                adapter.pause()
+            }).also { safety ->
+                safety.bindBackend(adapter)
+                assertFalse(safety.requestPlay())
+                assertTrue(safety.confirmOutput(checkNotNull(safety.state.value.confirmationId)))
+            }
+        }
+
+        fun refreshSafety(safety: ServicePlaybackOutputSafety): PlaybackRouteSafetyObservation {
+            val playing = adapter.isPlaying
+            val observed = route.readSafetyObservation()
+            safety.actualRouteChanged(observed.deviceId, playing && !observed.confirmedInactive,
+                observationFailed = observed.failed, endOfStreamDraining = observed.endOfStreamDraining,
+                confirmedInactive = playing && observed.confirmedInactive)
+            return observed
+        }
+
         override fun close() {
             native.failRelease = false
             try {
@@ -276,6 +384,7 @@ class SystemMediaPlayerRouteIntegrationTest {
     private class ControlledMediaPlayer : MediaPlayer() {
         private var preparedCallback: MediaPlayer.OnPreparedListener? = null
         private var seekCallback: MediaPlayer.OnSeekCompleteListener? = null
+        private var completionCallback: MediaPlayer.OnCompletionListener? = null
         private var actualParams = PlaybackParams().allowDefaults().setSpeed(1f).setPitch(1f)
         var active = false
         var starts = 0
@@ -283,12 +392,14 @@ class SystemMediaPlayerRouteIntegrationTest {
         var routedReads = 0
         var failStart = false
         var failRelease = false
+        var failPlayingRead = false
         var outputDevice: AudioDeviceInfo? = null
         var beforeStart: (() -> Unit)? = null
         var beforePause: (() -> Unit)? = null
         var beforeReset: (() -> Unit)? = null
         var beforeRelease: (() -> Unit)? = null
         var onRoutedRead: (() -> Unit)? = null
+        var onPlayingRead: (() -> Unit)? = null
         val listeners = mutableListOf<Pair<AudioRouting.OnRoutingChangedListener, Handler?>>()
         val removed = mutableListOf<AudioRouting.OnRoutingChangedListener>()
 
@@ -298,7 +409,7 @@ class SystemMediaPlayerRouteIntegrationTest {
         override fun setDataSource(fd: FileDescriptor, offset: Long, length: Long) { dataSources++ }
         override fun setOnPreparedListener(listener: MediaPlayer.OnPreparedListener?) { preparedCallback = listener }
         override fun setOnSeekCompleteListener(listener: MediaPlayer.OnSeekCompleteListener?) { seekCallback = listener }
-        override fun setOnCompletionListener(listener: MediaPlayer.OnCompletionListener?) = Unit
+        override fun setOnCompletionListener(listener: MediaPlayer.OnCompletionListener?) { completionCallback = listener }
         override fun setOnInfoListener(listener: MediaPlayer.OnInfoListener?) = Unit
         override fun setOnErrorListener(listener: MediaPlayer.OnErrorListener?) = Unit
         override fun prepareAsync() { preparedCallback?.onPrepared(this) }
@@ -321,7 +432,12 @@ class SystemMediaPlayerRouteIntegrationTest {
             beforeReset?.invoke()
             active = false
         }
-        override fun isPlaying(): Boolean = active
+        override fun isPlaying(): Boolean {
+            if (failPlayingRead) throw IllegalStateException("Controlled playback query failure")
+            val playing = active
+            onPlayingRead?.also { onPlayingRead = null }?.invoke()
+            return playing
+        }
         override fun getRoutedDevice(): AudioDeviceInfo? {
             routedReads++
             val callback = onRoutedRead
@@ -342,6 +458,7 @@ class SystemMediaPlayerRouteIntegrationTest {
             active = false
         }
         fun closePlatform() = super.release()
+        fun complete() = checkNotNull(completionCallback).onCompletion(this)
     }
 }
 
