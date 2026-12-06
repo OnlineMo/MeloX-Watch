@@ -262,7 +262,7 @@ class FileStorageRepositoryIntegrationTest {
     }
 
     @Test(timeout = 60_000L)
-    fun failedAcceptanceLeavesRealCachesUntouchedAndFailedSettlementRetainsThePriorObservedReport() = runBlocking {
+    fun failedAcceptanceLeavesRealCachesUntouchedAndFailedSettlementRetainsThePriorObservedReport() = runBlocking<Unit> {
         ready()
         val artwork = LocalArtworkRepository(fixture.context, fixture.io,
             validateRead = { throw AssertionError("Cleanup must not read original audio") }, bitmaps = fixture.bitmaps)
