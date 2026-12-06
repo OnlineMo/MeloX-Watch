@@ -76,7 +76,7 @@ function render() {
 function connectionStrip() {
   const title = connected() ? state.session.label || '已连接的手表' : state.phase === 'connecting' ? '正在连接手表' : '尚未连接手表';
   return e('div', { className: 'connection-strip', 'data-connected': connected() }, e('span', { className: 'status-dot' }),
-    e('div', { className: 'strip-text' }, e('strong', {}, title), e('span', {}, connected() ? '此连接只使用已核对的权限' : '本地草稿和文件选择仍可使用')),
+    e('div', { className: 'strip-text' }, e('strong', {}, title), e('span', {}, connected() ? '此连接只使用已核对的权限' : transport.configured ? '本地草稿和文件选择仍可使用' : '本地主题草稿仍可使用')),
     e('button', { type: 'button', className: 'strip-action', disabled: busy(), onclick: () => connected() ? connectionDetails() : connectDialog() }, connected() ? '详情' : '连接'));
 }
 
