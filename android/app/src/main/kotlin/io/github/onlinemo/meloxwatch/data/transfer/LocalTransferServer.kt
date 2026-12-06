@@ -56,8 +56,11 @@ class LocalTransferServer internal constructor(
     private val store: TransferUploadStore,
     private val backend: TransferBackend,
     private val listenerFactory: () -> ServerSocket,
-    private val browserAssets: BrowserTransferAssets? = null,
+    private val browserAssets: BrowserTransferAssets?,
 ) {
+    // The native factory remains the final argument for existing trailing-lambda calls.
+    internal constructor(store: TransferUploadStore, backend: TransferBackend, listenerFactory: () -> ServerSocket) :
+        this(store, backend, listenerFactory, null)
     constructor(store: TransferUploadStore, backend: TransferBackend) : this(store, backend, ::ServerSocket)
     constructor(context: android.content.Context, store: TransferUploadStore, backend: TransferBackend) :
         this(store, backend, ::ServerSocket, BrowserTransferAssets(context.applicationContext.assets))
