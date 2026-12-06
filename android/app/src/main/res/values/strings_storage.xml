@@ -24,7 +24,12 @@
     <string name="storage_available">Observed available space: %1$s</string>
     <string name="storage_available_change">Observed available space: %1$s → %2$s</string>
     <string name="storage_clear_category">%1$s: %2$s → %3$s</string>
-    <string name="storage_clear_observed">Cache observations after cleanup</string>
+    <string name="storage_clear_observed">Last observed cache cleanup</string>
+    <string name="storage_clear_phase">Cache cleanup phase: %1$s</string>
+    <string name="storage_clear_accepted">Accepted</string>
+    <string name="storage_clear_observing">Observing remaining cache</string>
+    <string name="storage_clear_interrupted">The previous cleanup was interrupted. It will not continue automatically. Confirm a new cleanup to retry.</string>
+    <string name="storage_clear_record_unavailable">The saved cleanup state could not be read or saved. Confirm a new cleanup to retry; records that cannot be safely recovered are preserved and reported.</string>
     <string name="storage_clear">Clear derived caches</string>
     <string name="storage_clear_confirm">Confirm cache cleanup</string>
     <string name="storage_clear_scope">Remove cached artwork and fetched lyric files. Original music, audio copies, saved lyric documents and artwork, fonts, themes, backgrounds, favorites, playlists and recovery files stay intact. Active playback may continue.</string>

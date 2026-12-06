@@ -29,6 +29,10 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     private var artwork: Bitmap? = null
     private var artworkIdentity: Any? = null
     private var artworkPin: AutoCloseable? = null
+    private var lyrics: WatchLyricsMotionDrawing? = null
+
+    fun attachLyrics(drawing: WatchLyricsMotionDrawing) { lyrics = drawing }
+    fun detachLyrics(drawing: WatchLyricsMotionDrawing) { if (lyrics === drawing) lyrics = null }
 
     private fun current(): Boolean {
         if (!closed && canPresent()) return true
@@ -38,12 +42,13 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     fun canDraw(): Boolean = current()
 
     fun beginMotion() {
-        if (current()) moving = true
+        if (current()) { lyrics?.beginMotion(); moving = true }
     }
 
     fun settle(page: ProbePage) {
         if (!current()) { hide(); return }
         if (moving) {
+            lyrics?.settle(page)
             moving = false
             awaitingBackground = background != null
             awaitingArtwork = page == ProbePage.PLAYBACK && artwork != null
@@ -93,6 +98,7 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     }
 
     fun hide() {
+        lyrics?.clear()
         moving = false; awaitingBackground = false; awaitingArtwork = false
         val previous = backgroundPin
         backgroundPin = null; background = null

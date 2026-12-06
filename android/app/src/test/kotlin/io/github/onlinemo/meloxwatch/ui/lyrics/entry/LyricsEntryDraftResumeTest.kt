@@ -96,6 +96,7 @@ class LyricsEntryDraftResumeTest {
             assertTrue(fixture.vm.beginOffset())
             fixture.vm.adjustOffset(3)
             val originalRequest = fixture.requests.single()
+            val drawingSource = checkNotNull(fixture.vm.drawingSource())
             assertNotNull(fixture.vm.mediaClock.value)
             presentation.close()
             runCurrent()
@@ -105,6 +106,7 @@ class LyricsEntryDraftResumeTest {
             assertNull(hidden.documentId)
             assertNull(hidden.preferences)
             assertNull(hidden.offsetDraftMs)
+            assertEquals(drawingSource, fixture.vm.drawingSource())
             assertNull(fixture.vm.mediaClock.value)
             assertFalse(fixture.authority.isCurrent(originalRequest))
             val clockReads = fixture.playback.clockReads
@@ -115,6 +117,9 @@ class LyricsEntryDraftResumeTest {
             assertEquals(loads, fixture.loads)
             assertEquals(0, fixture.tracks.commits)
             assertTrue(fixture.playback.dispatched.isEmpty())
+            fixture.vm.close()
+            runCurrent()
+            assertNull(fixture.vm.drawingSource())
         } finally {
             fixture.vm.close()
             runCurrent()

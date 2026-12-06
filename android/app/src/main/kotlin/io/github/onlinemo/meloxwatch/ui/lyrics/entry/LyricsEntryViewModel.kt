@@ -116,6 +116,9 @@ data class LyricsEntryUiState(
     ))
 }
 
+/** Source identity only; this contains no parsed document or read/play authority. */
+internal data class LyricsDrawingSource(val generationId: String, val revision: Long, val entryId: String, val sourceGeneration: Long)
+
 /**
  * 当前队列实例、授权加载、关联 CAS 和显式行播放共用一个主线程所有者。
  * collectLatest 先等待旧读取的实际清理，再启动新意图；取消不释放仍在运行的 provider。
@@ -165,6 +168,10 @@ class LyricsEntryViewModel(
     private var latestKey: QueueKey? = null
     private var lastSourceKey: SourceKey? = null
     private var sourceGeneration = 0L
+    /** Presentation retirement clears UI data; the existing source counters still revoke retained drawing. */
+    internal fun drawingSource(): LyricsDrawingSource? = if (closed) null else latestKey?.let {
+        LyricsDrawingSource(it.generationId, it.revision, it.entryId, sourceGeneration)
+    }
     private var requestGeneration = 0L
     private var acquisition: LyricsLoadRequest? = null
     private var owner: Owner? = null

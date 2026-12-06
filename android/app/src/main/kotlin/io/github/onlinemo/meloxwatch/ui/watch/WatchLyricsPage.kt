@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -75,7 +76,8 @@ import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsTextBlock
 import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsAnchorScrollOffset
 import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsCompletedPrefixEnd
 import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsDisplayFrame
-import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsLineDistance
+import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsFocusGeometry
+import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsReferenceStride
 import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsPlayPreview
 import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsViewportGeometry
 import io.github.onlinemo.meloxwatch.ui.lyrics.lyricsVisualMediaPosition
@@ -218,6 +220,7 @@ fun WatchLyricsPage(
             val before = geometry?.beforePaddingDp ?: bodyHeight * bounded.anchorFraction
             val after = geometry?.afterPaddingDp ?: bodyHeight - before
             val anchorPx = with(density) { before.dp.toPx() }
+            val stridePx = with(density) { lyricsReferenceStride(bounded).dp.toPx() }
             val lineModifier = Modifier.absoluteOffset(x = lineLeft.dp).width(lineWidth.dp)
             val contextHorizontal = minOf(contextGap, ((lineWidth - minOf(48f, lineWidth)) / 2f).dp)
             val contextModifier = lineModifier.clip(contextShape)
@@ -296,6 +299,13 @@ fun WatchLyricsPage(
                             val line = document.timeline.line(index)
                             val position = frame.position
                             val active = position?.isActive(index) == true
+                            val focusGeometry by remember(pageState, index, position?.anchorIndex, anchorPx, stridePx) {
+                                derivedStateOf {
+                                    pageState.listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index + 1 }?.let {
+                                        lyricsFocusGeometry(it.offset, anchorPx, stridePx, index, position?.anchorIndex)
+                                    }
+                                }
+                            }
                             val word = if (visible && position != null && bounded.emphasizeWords) {
                                 document.timeline.word(index, position)
                             } else null
@@ -326,7 +336,7 @@ fun WatchLyricsPage(
                                 transparent = onMenu != null, showActionLabel = onMenu == null,
                                 romanization = romanization?.text, wordProgress = word?.progress,
                                 wordDurationMs = word?.let { it.timing.endsAtMs?.minus(it.timing.startsAtMs) },
-                                lineDistance = lyricsLineDistance(index, frame.anchorIndex), browsing = browsing,
+                                focusGeometry = focusGeometry, browsing = browsing,
                                 completedPrefixEnd = completedPrefix)
                         } else if (document.kind == LyricsKind.PLAIN_TEXT) items(
                             count = document.sourceLines.size,

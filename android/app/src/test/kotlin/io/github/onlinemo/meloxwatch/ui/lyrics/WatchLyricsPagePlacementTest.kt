@@ -1,6 +1,7 @@
 package io.github.onlinemo.meloxwatch.ui.lyrics
 
 import android.view.ViewGroup
+import android.graphics.RenderNode
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,14 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -40,10 +49,18 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.lyrics.LocalLyricsParser
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsClockMapping
+import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayState
 import io.github.onlinemo.meloxwatch.data.themes.AppearanceOptions
 import io.github.onlinemo.meloxwatch.model.ScreenShape
 import io.github.onlinemo.meloxwatch.model.TrackKey
 import io.github.onlinemo.meloxwatch.ui.watch.WatchLyricsPage
+import io.github.onlinemo.meloxwatch.ui.watch.WatchLyricsMotionDrawing
+import io.github.onlinemo.meloxwatch.ui.watch.WatchLyricsMotionScope
+import io.github.onlinemo.meloxwatch.ui.lyrics.entry.LyricsDrawingSource
+import io.github.onlinemo.meloxwatch.ui.ProbePage
+import io.github.onlinemo.meloxwatch.ui.ProbePageRuntime
+import io.github.onlinemo.meloxwatch.ui.ProbePageRuntimeTestFixture
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchCheckRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
@@ -53,6 +70,7 @@ import kotlin.math.hypot
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -105,6 +123,80 @@ class WatchLyricsPagePlacementTest {
     @Test
     fun rtlRoundPageKeepsTextAndToolbarActionsReachableWithAsymmetricInsets() {
         assertActualPlacement(LayoutDirection.Rtl)
+    }
+
+    @Test(timeout = 60_000L)
+    fun anActuallyRecordedLyricsViewportSurvivesBothDirectionsAfterTheOriginalPageRetires() {
+        var ownedLayer: GraphicsLayer? = null
+        compose.runOnUiThread {
+            hostActivity.setContent {
+                val layer = rememberGraphicsLayer()
+                SideEffect { ownedLayer = layer }
+                Box(Modifier.fillMaxSize())
+            }
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            var moving = false
+            var rootVisible = true
+            var source = WatchLyricsMotionScope(LyricsDrawingSource("queue", 1L, "entry", 7L),
+                LyricsDisplayState.Loading, AppearanceOptions(), null, 3L, Any(), LyricsClockMapping(), false)
+            val fixture = ProbePageRuntimeTestFixture { moving }
+            val drawing = WatchLyricsMotionDrawing(checkNotNull(ownedLayer), { rootVisible }, { source })
+            val node = RenderNode("lyrics-motion-boundary").apply { setPosition(0, 0, 192, 192) }
+            var bodyDraws = 0
+            var retirements = 0
+            fun draw(page: ProbePageRuntime.PageBinding?, ready: Boolean) {
+                val native = node.beginRecording(192, 192)
+                try {
+                    assertTrue(native.isHardwareAccelerated)
+                    val canvas = CanvasDrawScope()
+                    val body = object : ContentDrawScope, DrawScope by canvas {
+                        override fun drawContent() { bodyDraws++; drawRect(Color.Red) }
+                    }
+                    canvas.draw(Density(1f), LayoutDirection.Ltr, Canvas(native), Size(192f, 192f)) {
+                        drawing.draw(body, page, ready)
+                    }
+                } finally { node.endRecording() }
+            }
+            try {
+                val original = fixture.page()
+                checkNotNull(original.installUiWork { retirements++ })
+                assertFalse(drawing.hasRetainedFrame)
+                draw(original, true)
+                assertTrue(drawing.hasRetainedFrame)
+                assertEquals(1, bodyDraws)
+                drawing.beginMotion()
+                moving = true
+                fixture.selection.invalidate()
+                assertFalse(original.visibleNow)
+                assertEquals(1, retirements)
+                draw(original, false)
+                assertTrue(drawing.hasRetainedFrame)
+                assertEquals(1, bodyDraws)
+                drawing.settle(ProbePage.PLAYBACK)
+                assertTrue(drawing.hasRetainedFrame)
+                drawing.beginMotion()
+                draw(null, false)
+                assertTrue(drawing.hasRetainedFrame)
+                assertEquals(1, bodyDraws)
+                drawing.settle(ProbePage.LYRICS)
+                moving = false
+                fixture.selection.refresh()
+                val successor = fixture.page()
+                draw(successor, true)
+                assertEquals(2, bodyDraws)
+                assertTrue(drawing.hasRetainedFrame)
+                source = source.copy(identity = source.identity.copy(sourceGeneration = 8L))
+                drawing.beginMotion()
+                draw(null, false)
+                assertFalse(drawing.hasRetainedFrame)
+                assertEquals(2, bodyDraws)
+                rootVisible = false
+                draw(successor, true)
+                assertEquals(2, bodyDraws)
+            } finally { drawing.close(); node.discardDisplayList(); fixture.close() }
+        }
     }
 
     @Test

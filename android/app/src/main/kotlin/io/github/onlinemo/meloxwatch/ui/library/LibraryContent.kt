@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -77,8 +78,10 @@ import io.github.onlinemo.meloxwatch.data.library.LibraryGroupKind
 import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
 import io.github.onlinemo.meloxwatch.data.library.LibraryTrack
 import io.github.onlinemo.meloxwatch.data.library.LibraryViewToken
+import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
 import io.github.onlinemo.meloxwatch.model.LibraryLayout
+import io.github.onlinemo.meloxwatch.model.LibraryListContext
 import io.github.onlinemo.meloxwatch.model.LibrarySortField
 import io.github.onlinemo.meloxwatch.model.QueueEntry
 import io.github.onlinemo.meloxwatch.model.TrackKey
@@ -356,16 +359,21 @@ internal fun LazyListScope.libraryContent(
         }
         if (state.layout == LibraryLayout.GRID) {
             items(page.tracks.chunked(2), key = { "pair:${it.first().trackKey.trackId}" }) { pair ->
-                TrackPair(pair, state, model, pair.first() == page.tracks.firstOrNull(), commandPending, onPlay)
+                TrackPair(pair, state, model, pair.first() == page.tracks.firstOrNull(), commandPending,
+                    currentTrackKey, isPlaying, onPlay)
             }
         } else {
             itemsIndexed(page.tracks, key = { _, track -> "track:${track.trackKey.providerId}:${track.trackKey.trackId}" }) { index, track ->
                 CompactTrackRow(track, state.canPlay && !commandPending,
                     detailEnabled = state.canPlay,
                     current = track.trackKey == currentTrackKey, playing = isPlaying,
-                    favorite = track.favorite.takeIf { !state.showingPreviousData && state.favoriteProjectionIssue == null &&
-                        page.favoriteSnapshot == state.overview?.favoriteSnapshot },
-                    ordinal = if (state.screen == LibraryScreen.RECENT) null else state.pageStart + index + 1L,
+                    favorite = state.projectedFavorite(track),
+                    ordinal = when {
+                        state.screen == LibraryScreen.RECENT -> null
+                        state.context == LibraryListContext.ALBUM -> track.metadata.trackNumber?.takeIf { it > 0 }?.toLong()
+                            ?: (state.pageStart + index + 1L)
+                        else -> state.pageStart + index + 1L
+                    },
                     onDetail = { model.openDetail(track) }) {
                     model.preparePlay(track.trackKey, onCommit = onPlay)
                 }
@@ -457,8 +465,7 @@ internal fun LazyListScope.librarySearchResults(
         CompactTrackRow(track, state.canPlay && !commandPending,
             detailEnabled = state.canPlay,
             current = track.trackKey == currentTrackKey, playing = isPlaying,
-            favorite = track.favorite.takeIf { !state.showingPreviousData && state.favoriteProjectionIssue == null &&
-                page.favoriteSnapshot == state.overview?.favoriteSnapshot },
+            favorite = state.projectedFavorite(track),
             ordinal = state.pageStart + index + 1L, onDetail = { onDetail(track) }) {
             model.preparePlay(track.trackKey, onCommit = onPlay)
         }
@@ -854,9 +861,16 @@ private fun Sections(state: LibraryUiState, model: LibraryViewModel) {
     }
 }
 
+private fun LibraryUiState.projectedFavorite(track: LibraryTrack): Boolean? {
+    val page = page ?: return null
+    return track.favorite.takeIf { !showingPreviousData && favoriteProjectionIssue == null &&
+        page.favoriteSnapshot == overview?.favoriteSnapshot }
+}
+
 @Composable
 private fun TrackPair(tracks: List<LibraryTrack>, state: LibraryUiState, model: LibraryViewModel, first: Boolean,
-    pending: Boolean, onPlay: (LibraryQueueCommand) -> Unit) {
+    pending: Boolean, currentTrackKey: TrackKey?, isPlaying: Boolean, onPlay: (LibraryQueueCommand) -> Unit) {
+    val listItemKey = "pair:${tracks.first().trackKey.trackId}"
     val measurer = rememberTextMeasurer()
     val label = stringResource(R.string.library_grid_measure)
     val style = MaterialTheme.typography.bodyLarge
@@ -869,12 +883,16 @@ private fun TrackPair(tracks: List<LibraryTrack>, state: LibraryUiState, model: 
             if (allowsGrid) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (track in tracks) Box(Modifier.weight(1f)) {
                     TrackCard(track, state.preferences.artworkReadPath, state.canPlay && !pending, grid = true,
+                        detailEnabled = state.canPlay, current = track.trackKey == currentTrackKey, playing = isPlaying,
+                        favorite = state.projectedFavorite(track), listItemKey = listItemKey,
                         artworkRevision = state.artworkRevision, onDetail = { model.openDetail(track) }) {
                         model.preparePlay(track.trackKey, onCommit = onPlay)
                     }
                 }
                 if (tracks.size == 1) Box(Modifier.weight(1f))
             } else for (track in tracks) TrackCard(track, state.preferences.artworkReadPath, state.canPlay && !pending,
+                detailEnabled = state.canPlay, current = track.trackKey == currentTrackKey, playing = isPlaying,
+                favorite = state.projectedFavorite(track), listItemKey = listItemKey,
                 artworkRevision = state.artworkRevision, onDetail = { model.openDetail(track) }) {
                 model.preparePlay(track.trackKey, onCommit = onPlay)
             }
@@ -985,30 +1003,50 @@ private fun CompactTrackRow(track: LibraryTrack, enabled: Boolean,
 }
 
 @Composable
-private fun TrackCard(track: LibraryTrack, path: ArtworkReadPath, enabled: Boolean, grid: Boolean = false,
+private fun TrackCard(track: LibraryTrack, path: ArtworkReadPath, enabled: Boolean,
+    detailEnabled: Boolean, current: Boolean, playing: Boolean, favorite: Boolean?, listItemKey: String, grid: Boolean = false,
     artworkRevision: Long = 0L, onDetail: () -> Unit, onClick: () -> Unit) {
+    val unavailable = track.availability != LibraryAvailability.AVAILABLE
+    val detailLabel = stringResource(R.string.library_open_detail)
+    val clickLabel = stringResource(if (enabled && !unavailable) R.string.library_play_selected else R.string.library_open_detail)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        WatchContentRow(onClick = onClick, enabled = enabled) {
+        WatchContentRow(enabled = enabled || detailEnabled,
+            onClickLabel = clickLabel, onLongClickLabel = detailLabel,
+            onLongClick = if (detailEnabled) onDetail else null,
+            onClick = { if (enabled && !unavailable) onClick() else if (detailEnabled) onDetail() }) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (grid) {
                     TrackArtwork(track, path, revision = artworkRevision)
-                    TrackLabel(track)
+                    TrackLabel(track, current, playing, favorite, listItemKey)
                 } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     TrackArtwork(track, path, revision = artworkRevision)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) { TrackLabel(track) }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TrackLabel(track, current, playing, favorite, listItemKey)
+                    }
                 }
                 if (track.availability != LibraryAvailability.AVAILABLE) LibraryText(stringResource(availabilityText(track.availability)))
                 if (track.metadataIssue != null) LibraryText(stringResource(R.string.library_metadata_unreadable))
             }
         }
-        LibraryButton(stringResource(R.string.library_open_detail), enabled, onDetail)
         FileSelectionTrackChoice(track)
     }
 }
 
 @Composable
-private fun TrackLabel(track: LibraryTrack) {
-    Text(track.title, style = MaterialTheme.typography.bodyLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
+private fun TrackLabel(track: LibraryTrack, current: Boolean, playing: Boolean, favorite: Boolean?, listItemKey: String) {
+    val colors = LocalWatchThemeColors.current
+    val titleColor = if (current && themeContrast(colors.accent.toArgb(), colors.surface.toArgb()) >= 4.5 &&
+        themeContrast(colors.accent.toArgb(), colors.pressed.toArgb()) >= 4.5) colors.accent else colors.text
+    val favoriteLabel = stringResource(R.string.watch_menu_favorited)
+    if (current || favorite == true) Row(verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(watchSpacing(8.dp))) {
+        if (current) io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackMark(playing, colors.accent, listItemKey,
+            Modifier.width(watchSpacing(16.dp)).height(watchSpacing(15.dp)))
+        if (favorite == true) WatchSymbol(WatchGlyph.HEART_FILLED, colors.accent,
+            Modifier.size(watchSpacing(11.dp)).semantics { contentDescription = favoriteLabel })
+    }
+    Text(track.title, style = MaterialTheme.typography.bodyLarge, color = titleColor,
+        maxLines = 3, overflow = TextOverflow.Ellipsis)
     Text(track.displayArtist ?: stringResource(R.string.library_unknown_artist), style = MaterialTheme.typography.bodyMedium,
         maxLines = 2, overflow = TextOverflow.Ellipsis)
     LibraryText(track.metadata.durationMs?.let(::formatDuration) ?: stringResource(R.string.probe_unknown_duration))
