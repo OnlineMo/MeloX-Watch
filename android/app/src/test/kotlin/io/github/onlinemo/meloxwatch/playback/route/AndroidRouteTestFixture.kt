@@ -37,6 +37,7 @@ internal class ControlledRoutingAudioTrack : AudioTrack(
 ) {
     var platformState = AudioTrack.STATE_INITIALIZED
     var platformPlayState = AudioTrack.PLAYSTATE_PLAYING
+    var onPlayStateRead: (() -> Unit)? = null
     var outputDevice: AudioDeviceInfo? = null
     var routedReads = 0
     var onRoutedRead: (() -> Unit)? = null
@@ -45,7 +46,10 @@ internal class ControlledRoutingAudioTrack : AudioTrack(
     val removed = mutableListOf<AudioRouting.OnRoutingChangedListener>()
 
     override fun getState(): Int = platformState
-    override fun getPlayState(): Int = platformPlayState
+    override fun getPlayState(): Int {
+        onPlayStateRead?.invoke()
+        return platformPlayState
+    }
 
     override fun getRoutedDevice(): AudioDeviceInfo? {
         routedReads++

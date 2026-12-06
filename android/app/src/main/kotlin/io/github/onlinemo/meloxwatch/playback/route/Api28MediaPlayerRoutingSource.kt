@@ -21,12 +21,22 @@ internal class Api28MediaPlayerRoutingSource(
 ) : ActualRoutingSource {
     override val objectIdentity: Any get() = player
 
-    override fun playingDeviceId(): Int? {
-        if (!stillCurrent() || !player.isPlaying) return null
-        val device = player.routedDevice ?: return null
-        // 暂停结果可能是上次设备，查询之后再次核拥有关系与实际播放状态。
-        if (!device.isSink || !stillCurrent() || !player.isPlaying) return null
-        return device.id.takeIf { it > 0 }
+    override fun playingDeviceId(): Int? = readRouting().deviceId
+
+    override fun readRouting(): ActualRoutingRead {
+        if (!stillCurrent()) return ActualRoutingRead()
+        if (!player.isPlaying) return readInactive()
+        val device = player.routedDevice
+        if (!stillCurrent()) return ActualRoutingRead()
+        if (!player.isPlaying) return readInactive()
+        if (!stillCurrent()) return ActualRoutingRead()
+        return ActualRoutingRead(device?.takeIf { it.isSink }?.id?.takeIf { it > 0 })
+    }
+
+    private fun readInactive(): ActualRoutingRead {
+        // 原生完成先于主线程 completion；只确认此刻未发声，不猜 EOS 或改队列意图。
+        val inactive = stillCurrent() && !player.isPlaying && stillCurrent()
+        return ActualRoutingRead(confirmedInactive = inactive)
     }
 
     override fun addRoutingListener(changed: () -> Unit): RoutingListenerRemoval {

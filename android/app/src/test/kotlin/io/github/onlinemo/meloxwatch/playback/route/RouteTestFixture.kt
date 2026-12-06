@@ -19,6 +19,7 @@ internal class FakeRoutingSource(override val objectIdentity: Any = Any()) : Act
     var deviceId: Int? = 7
     var initialized = true
     var playing = true
+    var stopped = false
     var readFailure = false
     var registerFailure = false
     var removalFailure = false
@@ -33,6 +34,8 @@ internal class FakeRoutingSource(override val objectIdentity: Any = Any()) : Act
         if (readFailure) throw SecurityException("route query unavailable")
         return deviceId.takeIf { initialized && playing }
     }
+
+    override fun initializedAndStopped(): Boolean = initialized && stopped && !playing
 
     override fun addRoutingListener(changed: () -> Unit): RoutingListenerRemoval {
         if (registerFailure) throw SecurityException("route listener unavailable")
