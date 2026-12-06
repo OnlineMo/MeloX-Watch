@@ -7,12 +7,34 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
-from ci_common import require
+from ci_common import OWNER, require
 
 OWNER_CONDITION = ("github.repository == 'OnlineMo/MeloX-Watch' && github.repository_owner == 'OnlineMo' && "
     "github.repository_owner_id == '143324986' && github.actor == 'OnlineMo' && "
     "github.actor_id == '143324986' && github.triggering_actor == 'OnlineMo' && "
     "github.ref == 'refs/heads/main'")
+
+
+def verify_publication_origin(client, approval):
+    """Preview keeps the formal path's public origin checks without changing its protected implementation."""
+    repository = client.request('GET', '/repos/OnlineMo/MeloX-Watch')
+    require(repository['private'] is False, 'Public visibility requires separate owner approval before publication')
+    check_runs = client.pages('/commits/' + approval + '/check-runs', 'check_runs')
+    genuine = [entry for entry in check_runs if entry['name'] == 'cloud-gate' and entry['app']['slug'] == 'github-actions']
+    require(bool(genuine), 'Approval commit has no GitHub Actions cloud-gate')
+    latest = max(genuine, key=lambda entry: entry['id'])
+    require(latest['conclusion'] == 'success', 'Latest approval cloud-gate did not pass')
+    actions_app_id = latest['app']['id']
+    promotions = client.pages('/commits/' + approval + '/pulls')
+    accepted = [entry for entry in promotions if entry.get('merged_at') and entry.get('merge_commit_sha') == approval
+                and entry['base']['ref'] == 'main' and entry['head']['ref'] == 'contribution'
+                and entry['user']['login'] == OWNER and entry['head']['repo']['full_name'] == 'OnlineMo/MeloX-Watch']
+    require(bool(accepted), 'Approval SHA must be an owner contribution-to-main promotion')
+    head_checks = client.pages('/commits/' + accepted[0]['head']['sha'] + '/check-runs', 'check_runs')
+    policies = [entry for entry in head_checks if entry['name'] == 'pr-policy' and entry['app']['id'] == actions_app_id]
+    require(bool(policies) and max(policies, key=lambda entry: entry['id'])['conclusion'] == 'success',
+            'Approval promotion lacks a successful trusted PR policy')
+    return actions_app_id
 
 
 def common(workflow, name, group):

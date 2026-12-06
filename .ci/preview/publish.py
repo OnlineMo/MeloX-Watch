@@ -13,6 +13,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from apk_licenses import require_license_evidence
 from apk_verify import build_tools, certificate, inspect_apk
 from artifact_io import GitHub, fetch_artifact, validate_run
@@ -20,15 +21,22 @@ from ci_common import (OWNER, OWNER_EMAIL, OWNER_ID, REPOSITORY, cloud_only, exp
                        git, no_signing_secrets, properties, require, sha256, write_checksums, write_json)
 from package_contract import artifact_files, exact_data, native_abis, project_plan, validate_artifacts
 from package_test_evidence import ARCHIVE_FILE, BINDING_KEYS, validate_archive
-from release_evidence import verify_protections
+from release_evidence import PROTECTION_QUERY, verify_protections
+from guards import verify_publication_origin
 
 WORKFLOW = 'Owner test preview'
 WORKFLOW_PATH = '.github/workflows/test-preview.yml'
 VERSION = re.compile(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)')
 ASSET = re.compile(r'watch-preview-s[0-9a-f]{40}-r[1-9]\d*-a[1-9]\d*-h([0-9a-f]{64})\.(apk|json)')
 LATEST = re.compile(r'<!-- TEST-PREVIEW-01-LATEST source=([0-9a-f]{40}) run=([1-9]\d*) attempt=([1-9]\d*) sha256=([0-9a-f]{64}) -->')
-OBSERVATION_MARKER = '<!-- TEST-PREVIEW-01-IMMUTABILITY-OBSERVATION -->'
-OBSERVATION_KIND = 'watch-preview-repository-immutability-observation'
+OBSERVATION_MARKER = '<!-- TEST-PREVIEW-01-PROTECTION-OBSERVATION-V2 -->'
+OBSERVATION_KIND = 'watch-preview-complete-protection-observation'
+RULESET_PINS = [
+    {'id': 27836353, 'name': 'Immutable release tags', 'include': 'refs/tags/v*'},
+    {'id': 28878734, 'name': 'Immutable test preview tags', 'include': 'refs/tags/preview-*'}]
+REST_FLAGS = {'required_signatures': False, 'enforce_admins': True, 'required_linear_history': False,
+              'allow_force_pushes': False, 'allow_deletions': False, 'block_creations': False,
+              'required_conversation_resolution': True, 'lock_branch': False, 'allow_fork_syncing': False}
 
 
 def owner_context(environment=None):
@@ -53,15 +61,16 @@ def policy():
         require(re.fullmatch(r'[0-9a-f]{64}', value.get(key, '')), 'Invalid preview proof hash')
     for key in ('first_run_id', 'first_run_attempt', 'first_artifact_id'):
         require(type(value.get(key)) is int and value[key] > 0, 'Invalid initial artifact binding')
-    observation = value.get('immutability_observation', {})
+    observation = value.get('protection_observation', {})
     require(type(observation) is dict and set(observation) == {'schema_version', 'issue_number', 'issue_body_sha256',
-            'max_age_seconds', 'max_comment_delay_seconds', 'max_comment_pages'} and
+            'max_age_seconds', 'max_comment_delay_seconds', 'max_comment_pages', 'github_actions_app_id', 'rulesets'} and
             all(type(observation[key]) is int for key in ('schema_version', 'issue_number', 'max_age_seconds',
-                'max_comment_delay_seconds', 'max_comment_pages')) and observation['schema_version'] == 1 and
+                'max_comment_delay_seconds', 'max_comment_pages', 'github_actions_app_id')) and observation['schema_version'] == 2 and
             observation['issue_number'] > 0 and type(observation['issue_body_sha256']) is str and
             re.fullmatch(r'[0-9a-f]{64}', observation['issue_body_sha256']) and
             observation['max_age_seconds'] == 600 and observation['max_comment_delay_seconds'] == 30 and
-            observation['max_comment_pages'] == 4, 'Invalid owner immutability observation policy')
+            observation['max_comment_pages'] == 4 and observation['github_actions_app_id'] == 15368 and
+            exact_data(observation['rulesets'], RULESET_PINS), 'Invalid owner complete protection observation policy')
     return value
 
 
@@ -105,9 +114,140 @@ def selected_watch(source, run_id, attempt, artifact_id, digest):
             'artifact_id': artifact_id, 'watch_sha256': digest}
 
 
-def owner_observation(config, version, source, selection, *, now=None):
+def canonical_rest_protection(value, actions_app_id):
+    """Keep only validated public fields; absent REST allowances stay absent."""
+    required = set(REST_FLAGS) | {'required_status_checks', 'required_pull_request_reviews'}
+    require(type(value) is dict and required <= set(value) and
+            set(value) <= required | {'url', 'restrictions'}, 'Unknown or incomplete REST protection')
+    flags = {}
+    for key, enabled in REST_FLAGS.items():
+        row = value[key]
+        require(type(row) is dict and {'enabled'} <= set(row) <= {'enabled', 'url'} and
+                row['enabled'] is enabled, 'REST protection flag differs: ' + key)
+        flags[key] = {'enabled': row['enabled']}
+    checks = value['required_status_checks']
+    require(type(checks) is dict and {'strict', 'contexts', 'checks'} <= set(checks) <=
+            {'strict', 'contexts', 'checks', 'url', 'contexts_url'} and type(checks['contexts']) is list and
+            all(type(row) is str for row in checks['contexts']) and type(checks['checks']) is list and
+            all(type(row) is dict and set(row) == {'context', 'app_id'} and type(row['context']) is str and
+                type(row['app_id']) is int for row in checks['checks']), 'Unknown or incomplete REST checks')
+    canonical_checks = {'strict': checks['strict'], 'contexts': sorted(checks['contexts']),
+                        'checks': sorted(checks['checks'], key=lambda row: row['context'])}
+    require(exact_data(canonical_checks, {'strict': True, 'contexts': ['cloud-gate', 'pr-policy'],
+            'checks': [{'context': name, 'app_id': actions_app_id} for name in ('cloud-gate', 'pr-policy')]}),
+            'REST checks differ from the live GitHub Actions App')
+    reviews = value['required_pull_request_reviews']
+    expected_reviews = {'dismiss_stale_reviews': True, 'require_code_owner_reviews': False,
+                        'require_last_push_approval': False, 'required_approving_review_count': 0}
+    require(type(reviews) is dict and set(expected_reviews) <= set(reviews) <=
+            set(expected_reviews) | {'url', 'bypass_pull_request_allowances'}, 'Unknown or incomplete REST PR policy')
+    canonical_reviews = {key: reviews[key] for key in expected_reviews}
+    require(exact_data(canonical_reviews, expected_reviews), 'REST PR policy has changed')
+    if 'bypass_pull_request_allowances' in reviews:
+        allowances = reviews['bypass_pull_request_allowances']
+        require(exact_data(allowances, {'users': [], 'teams': [], 'apps': []}), 'REST PR bypass is present or unknown')
+        canonical_reviews['bypass_pull_request_allowances'] = allowances
+    result = {**flags, 'required_status_checks': canonical_checks, 'required_pull_request_reviews': canonical_reviews}
+    if 'restrictions' in value:
+        require(value['restrictions'] is None, 'Unexpected REST push restriction')
+        result['restrictions'] = None
+    return result
+
+
+def canonical_graphql_protection(value, branch, actions_app_id):
+    expected = {'pattern': branch, 'isAdminEnforced': True, 'allowsForcePushes': False, 'allowsDeletions': False,
+                'requiresConversationResolution': True, 'requiresApprovingReviews': True,
+                'requiredApprovingReviewCount': 0, 'requiresCodeOwnerReviews': False, 'requireLastPushApproval': False,
+                'requiresStatusChecks': True, 'requiresStrictStatusChecks': True,
+                'requiredStatusChecks': [{'context': name, 'app': {'databaseId': actions_app_id, 'slug': 'github-actions'}}
+                                         for name in ('cloud-gate', 'pr-policy')],
+                'bypassPullRequestAllowances': {'totalCount': 0}, 'bypassForcePushAllowances': {'totalCount': 0},
+                'branchProtectionRuleConflicts': {'totalCount': 0}}
+    require(type(value) is dict and set(value) == set(expected) and type(value['requiredStatusChecks']) is list and
+            all(type(row) is dict and type(row.get('context')) is str for row in value['requiredStatusChecks']),
+            'Unknown or incomplete effective GraphQL protection')
+    result = dict(value, requiredStatusChecks=sorted(value['requiredStatusChecks'], key=lambda row: row['context']))
+    require(exact_data(result, expected), 'Effective GraphQL protection, integer counts or Actions checks differ')
+    return result
+
+
+def canonical_protections(config, rest, graphql, inventory, rulesets, actions_app_id):
+    """Validate every observed ruleset, including fields hidden from public callers."""
+    settings = config['protection_observation']
+    require(type(actions_app_id) is int and actions_app_id == settings['github_actions_app_id'],
+            'Live GitHub Actions App identity differs from the reviewed policy')
+    require(type(rest) is dict and set(rest) == {'main', 'contribution'} and type(graphql) is dict and
+            set(graphql) == {'repository'} and type(graphql['repository']) is dict and
+            set(graphql['repository']) == {'main', 'contribution'}, 'Incomplete branch protection inventory')
+    canonical_graphql = {}
+    for branch in ('main', 'contribution'):
+        ref = graphql['repository'][branch]
+        require(type(ref) is dict and set(ref) == {'branchProtectionRule'}, 'Effective branch rule is missing or unknown')
+        canonical_graphql[branch] = canonical_graphql_protection(ref['branchProtectionRule'], branch, actions_app_id)
+    fields = {'id', 'name', 'source_type', 'source', 'target', 'enforcement'}
+    metadata = {'node_id', 'created_at', 'updated_at', '_links'}
+    require(type(inventory) is list and type(rulesets) is list and len(inventory) == len(rulesets) == len(settings['rulesets']),
+            'Complete reviewed ruleset inventory is missing')
+    canonical_inventory, canonical_rules = [], []
+    for rows, details in ((inventory, False), (rulesets, True)):
+        required = fields | ({'conditions', 'rules', 'bypass_actors'} if details else set())
+        allowed = required | metadata | ({'current_user_can_bypass'} if details else set())
+        result = []
+        for row in rows:
+            require(type(row) is dict and required <= set(row) <= allowed and type(row['id']) is int,
+                    'Ruleset fields are missing, hidden or unknown')
+            canonical = {key: row[key] for key in required}
+            pin = next((item for item in settings['rulesets'] if item['id'] == row['id']), None)
+            require(pin is not None, 'Unreviewed ruleset identity')
+            expected = {'id': pin['id'], 'name': pin['name'], 'source_type': 'Repository', 'source': REPOSITORY,
+                        'target': 'tag', 'enforcement': 'active'}
+            if details:
+                require(type(row['rules']) is list and all(type(rule) is dict and type(rule.get('type')) is str
+                        for rule in row['rules']), 'Ruleset restrictions are unknown')
+                canonical['rules'] = sorted(row['rules'], key=lambda rule: rule['type'])
+                expected |= {'conditions': {'ref_name': {'include': [pin['include']], 'exclude': []}},
+                             'rules': [{'type': 'deletion'}, {'type': 'update'}], 'bypass_actors': []}
+                require('current_user_can_bypass' not in row or row['current_user_can_bypass'] == 'never',
+                        'Owner reports a tag bypass')
+            require(exact_data(canonical, expected), 'Ruleset restrictions, sources or actual bypass list differ')
+            result.append(canonical)
+        require(len({row['id'] for row in result}) == len(result), 'Duplicate observed ruleset')
+        result.sort(key=lambda row: row['id'])
+        if details:
+            canonical_rules = result
+        else:
+            canonical_inventory = result
+    return {'rest': {branch: canonical_rest_protection(rest[branch], actions_app_id) for branch in ('main', 'contribution')},
+            'graphql': canonical_graphql, 'ruleset_inventory': canonical_inventory, 'rulesets': canonical_rules}
+
+
+def collect_owner_protection_observation(client, config, source, actions_app_id):
+    """For the local owner only: two complete admin reads precede any public statement."""
+    measured = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    snapshots = []
+    for _ in range(2):
+        require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'Publication main changed during owner collection')
+        settings = client.get('/immutable-releases')
+        require(type(settings) is dict and set(settings) == {'enabled', 'enforced_by_owner'} and
+                settings['enabled'] is False and settings['enforced_by_owner'] is False,
+                'Actual owner immutability read is missing, enabled or unknown')
+        rest = {branch: client.get('/branches/' + branch + '/protection') for branch in ('main', 'contribution')}
+        graphql = client.graphql(PROTECTION_QUERY)
+        inventory = client.get('/rulesets?includes_parents=true&per_page=100')
+        require(type(inventory) is list and len(inventory) < 100 and all(type(row) is dict and
+                type(row.get('id')) is int and row['id'] > 0 for row in inventory), 'Owner ruleset inventory is incomplete')
+        rulesets = [client.get('/rulesets/' + str(row['id'])) for row in inventory]
+        snapshots.append({'observed_settings': {'enabled': settings['enabled'], 'enforced_by_owner': settings['enforced_by_owner']},
+            'observed_protections': canonical_protections(config, rest, graphql, inventory, rulesets, actions_app_id)})
+    require(exact_data(snapshots[0], snapshots[1]), 'Owner settings or complete protection details changed between reads')
+    require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'Publication main changed after owner collection')
+    return snapshots[0] | {'observed_at_utc': measured.strftime('%Y-%m-%dT%H:%M:%SZ')}
+
+
+def owner_observation(config, version, source, selection, actions_app_id, *, now=None):
     """An owner admin observation is time-bound evidence, not a cloud admin re-read."""
-    settings = config['immutability_observation']
+    settings = config['protection_observation']
+    require(version == config['first_preview_version'], 'Owner observation is only valid for the first preview')
     route = f'/repos/{REPOSITORY}/issues/{settings["issue_number"]}'
     issue = public_json(route)
     require(type(issue) is dict and type(issue.get('number')) is int and
@@ -137,18 +277,18 @@ def owner_observation(config, version, source, selection, *, now=None):
             'Owner observation history changed during its read')
     owners = [entry for entry in comments if entry.get('user', {}).get('login') == OWNER and
               entry['user'].get('id') == OWNER_ID]
-    require(owners, 'Fresh owner immutability observation is missing')
+    require(owners, 'Fresh owner complete protection observation is missing')
     latest = owners[-1]
     body = latest.get('body')
     require(latest['user'].get('type') == 'User' and latest.get('author_association') == 'OWNER' and
             latest.get('issue_url') == 'https://api.github.com' + route and
             latest.get('created_at') == latest.get('updated_at') and type(body) is str and
-            len(body.encode()) <= 16384 and body.startswith(OBSERVATION_MARKER + '\n'),
-            'Latest owner statement is edited or is not an immutability observation')
+            len(body.encode()) <= 32768 and body.startswith(OBSERVATION_MARKER + '\n'),
+            'Latest owner statement is edited or is not a complete v2 protection observation')
     statement = json.loads(body[len(OBSERVATION_MARKER) + 1:], object_pairs_hook=unique_object)
     keys = {'schema_version', 'kind', 'repository', 'issue_number', 'owner', 'publication_source_sha',
-            'preview_version', 'selection', 'observed_settings', 'observed_at_utc', 'expires_at_utc',
-            'hold_setting_unchanged', 'hold_evidence_unchanged'}
+            'preview_version', 'selection', 'observed_settings', 'observed_protections', 'observed_at_utc', 'expires_at_utc',
+            'hold_setting_unchanged', 'hold_protections_unchanged', 'hold_publication_source_unchanged', 'hold_evidence_unchanged'}
     require(type(statement) is dict and set(statement) == keys and type(statement['selection']) is dict and
             set(statement['selection']) == {'source_sha', 'run_id', 'run_attempt', 'artifact_id', 'watch_sha256'},
             'Invalid owner observation schema or producing tuple')
@@ -156,18 +296,26 @@ def owner_observation(config, version, source, selection, *, now=None):
     selected_watch(declared['source_sha'], declared['run_id'], declared['run_attempt'],
                    declared['artifact_id'], declared['watch_sha256'])
     require(type(statement) is dict and set(statement) == keys and type(statement['schema_version']) is int and
-            statement['schema_version'] == 1 and statement['kind'] == OBSERVATION_KIND and
+            statement['schema_version'] == 2 and statement['kind'] == OBSERVATION_KIND and
             statement['repository'] == REPOSITORY and type(statement['issue_number']) is int and
             statement['issue_number'] == settings['issue_number'] and type(statement['owner']) is dict and
             type(statement['owner'].get('id')) is int and exact_data(statement['owner'], {'login': OWNER, 'id': OWNER_ID}) and
             statement['publication_source_sha'] == source and statement['preview_version'] == version and
             exact_data(statement['selection'], selection) and statement['hold_setting_unchanged'] is True and
-            statement['hold_evidence_unchanged'] is True,
+            statement['hold_evidence_unchanged'] is True and statement['hold_protections_unchanged'] is True and
+            statement['hold_publication_source_unchanged'] is True,
             'Owner observation does not bind this exact publication and producing tuple')
     observed = statement['observed_settings']
     require(type(observed) is dict and set(observed) == {'enabled', 'enforced_by_owner'} and
             observed['enabled'] is False and observed['enforced_by_owner'] is False,
             'Repository immutability is enabled or its owner observation is unknown')
+    protections = statement['observed_protections']
+    require(type(protections) is dict and set(protections) == {'rest', 'graphql', 'ruleset_inventory', 'rulesets'} and
+            type(protections['graphql']) is dict and set(protections['graphql']) == {'main', 'contribution'},
+            'Owner complete protection snapshot is missing')
+    canonical = canonical_protections(config, protections['rest'], {'repository': {branch: {'branchProtectionRule': rule}
+        for branch, rule in protections['graphql'].items()}}, protections['ruleset_inventory'], protections['rulesets'], actions_app_id)
+    require(exact_data(canonical, protections), 'Owner snapshot contains noncanonical or unknown public fields')
     measured, expiry = utc_second(statement['observed_at_utc']), utc_second(statement['expires_at_utc'])
     created = utc_second(latest['created_at'])
     now = datetime.datetime.now(datetime.timezone.utc) if now is None else now
@@ -177,14 +325,15 @@ def owner_observation(config, version, source, selection, *, now=None):
     return {'issue_number': settings['issue_number'], 'comment_id': latest['id'],
             'body_sha256': hashlib.sha256(body.encode()).hexdigest(), 'created_at': latest['created_at'],
             'observed_at_utc': statement['observed_at_utc'], 'expires_at_utc': statement['expires_at_utc'],
-            'publication_source_sha': source, 'preview_version': version, 'selection': selection}
+            'publication_source_sha': source, 'preview_version': version, 'selection': selection,
+            'observed_settings': observed, 'observed_protections': canonical}
 
 
-def require_observation_seal(config, manifest, receipt, source):
+def require_observation_seal(config, manifest, receipt, source, actions_app_id):
     selection = selected_watch(manifest['source_sha'], manifest['run_id'], manifest['run_attempt'],
                                manifest['artifact_id'], manifest['watch']['sha256'])
-    actual = owner_observation(config, manifest['preview_version'], source, selection)
-    require(exact_data(receipt.get('immutability_observation'), actual),
+    actual = owner_observation(config, manifest['preview_version'], source, selection, actions_app_id)
+    require(exact_data(receipt.get('protection_observation'), actual),
             'Fresh owner observation differs from the exact verification seal')
     return actual
 
@@ -319,7 +468,8 @@ def verify(version, run_id, attempt, artifact_id, confirmation):
         selection = selected_watch(selected_run['head_sha'], run_id, attempt, artifact_id, confirmed[1])
         require(client.get('/git/ref/heads/main')['object']['sha'] == os.environ['GITHUB_SHA'],
                 'Owner observation requires current publication main')
-        observation = owner_observation(config, version, os.environ['GITHUB_SHA'], selection)
+        actions_app_id = verify_publication_origin(client, os.environ['GITHUB_SHA'])
+        observation = owner_observation(config, version, os.environ['GITHUB_SHA'], selection, actions_app_id)
     binding, apk = select_watch(client, run_id, attempt, artifact_id, ROOT / 'preview-input')
     exact_confirmation = f'{run_id}/{attempt}/{artifact_id}:{binding["watch"]["sha256"]}'
     require(confirmation == exact_confirmation, 'Owner confirmation must bind the exact Watch bytes')
@@ -354,7 +504,7 @@ def verify(version, run_id, attempt, artifact_id, confirmation):
     write_json(output / 'verification.json', {'schema_version': 1, 'publication_source_sha': os.environ['GITHUB_SHA'],
         'publication_run_id': int(os.environ['GITHUB_RUN_ID']), 'publication_run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
         'manifest': manifest_name, 'files': {apk_name: sha256(output / apk_name), manifest_name: sha256(output / manifest_name)},
-        'immutability_observation': observation})
+        'protection_observation': observation})
     write_checksums(output)
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
         stream.write('manifest=' + manifest_name + '\napk=' + apk_name + '\n')
@@ -416,7 +566,11 @@ def publish(artifact_id, manifest_name, apk_name, web_url):
             sha256(apk) == manifest['watch']['sha256'], 'APK Watch Debug identity or bytes changed')
     require(certificate(apk, tools, pins['debug']) == manifest['watch']['certificate_sha256'] and
             native_abis(apk) == manifest['watch']['abis'], 'Preview certificate or ABIs changed')
-    verify_protections(client, source, tag)
+    actions_app_id = None
+    if tag == first_tag:
+        actions_app_id = verify_publication_origin(client, source)
+    else:
+        verify_protections(client, source, tag)
     releases, target = preview_releases(client), tag_target(client, tag)
     require(target is None or target == manifest['tag_source_sha'], 'Preview tag changed; never move it')
     release = releases.get(tag)
@@ -425,7 +579,7 @@ def publish(artifact_id, manifest_name, apk_name, web_url):
         immutable_asset_inventory(client.pages(f'/releases/{release["id"]}/assets'))
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'main changed during preview verification')
     if tag == first_tag:
-        require_observation_seal(config, manifest, receipt, source)
+        require_observation_seal(config, manifest, receipt, source, actions_app_id)
     if target is None:
         created = client.request('POST', f'/repos/{REPOSITORY}/git/tags', {'tag': tag,
             'message': 'MeloX Watch experimental test preview ' + manifest['preview_version'],
@@ -451,11 +605,15 @@ def publish(artifact_id, manifest_name, apk_name, web_url):
     require(tag_target(client, tag) == manifest['tag_source_sha'], 'Published preview tag changed')
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'main changed before preview body publication')
     if tag == first_tag:
-        require_observation_seal(config, manifest, receipt, source)
+        require_observation_seal(config, manifest, receipt, source, actions_app_id)
     client.request('PATCH', f'/repos/{REPOSITORY}/releases/{release["id"]}', {
         'draft': False, 'prerelease': True, 'make_latest': 'false',
         'body': release_body(manifest, manifest_name, web_url)})
-    verify_protections(client, source, tag)
+    if tag == first_tag:
+        live_actions_app_id = verify_publication_origin(client, source)
+        require_observation_seal(config, manifest, receipt, source, live_actions_app_id)
+    else:
+        verify_protections(client, source, tag)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream:
         stream.write(f'Published Watch-only test preview `{tag}` from `{manifest["source_sha"]}` / '
                      f'`{manifest["run_id"]}/{manifest["run_attempt"]}`. Existing tags/assets were preserved. '
