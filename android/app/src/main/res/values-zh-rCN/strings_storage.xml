@@ -23,7 +23,12 @@
     <string name="storage_available">实际观察的可用空间：%1$s</string>
     <string name="storage_available_change">实际观察的可用空间：%1$s → %2$s</string>
     <string name="storage_clear_category">%1$s：%2$s → %3$s</string>
-    <string name="storage_clear_observed">清理后的缓存观察值</string>
+    <string name="storage_clear_observed">上次实际观察的缓存清理结果</string>
+    <string name="storage_clear_phase">缓存清理阶段：%1$s</string>
+    <string name="storage_clear_accepted">已接受</string>
+    <string name="storage_clear_observing">观察剩余缓存</string>
+    <string name="storage_clear_interrupted">上次清理已中断，不会自动继续。再次明确确认清理后重试。</string>
+    <string name="storage_clear_record_unavailable">清理记录无法读取或保存。再次明确确认清理可重试；无法安全恢复的记录会继续保留并提示失败。</string>
     <string name="storage_clear">清理派生缓存</string>
     <string name="storage_clear_confirm">确认清理缓存</string>
     <string name="storage_clear_scope">清理缓存封面及已获取的歌词文件。保留原音频、副本、已保存歌词文档及封面素材、字体、主题、背景、收藏、歌单及恢复文件。当前播放可继续。</string>

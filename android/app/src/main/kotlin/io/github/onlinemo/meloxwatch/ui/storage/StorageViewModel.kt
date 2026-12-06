@@ -29,7 +29,17 @@ class StorageViewModel(application: Application) : AndroidViewModel(application)
     private val app = application as MeloXApplication
     private val mutableState = MutableStateFlow(StorageUiState())
     val state = mutableState.asStateFlow()
+    val clearRecovery = app.fileStorage.clearRecovery
     private var command: Job? = null
+    private var visible = false
+    private var restorePending = false
+
+    fun onVisible() {
+        if (visible) return
+        visible = true
+        restorePending = true
+        restoreWhenIdle()
+    }
 
     fun refresh() = run {
         val report = app.fileStorage.measure()
@@ -47,8 +57,16 @@ class StorageViewModel(application: Application) : AndroidViewModel(application)
     }
     fun cancel() { if (command?.isCompleted == false) { mutableState.update { it.copy(stopping = true) }
             command?.cancel() } }
-    fun onHidden() { cancel()
+    fun onHidden() { visible = false
+        restorePending = false
+        cancel()
         cancelClear() }
+
+    private fun restoreWhenIdle() {
+        if (!visible || !restorePending || command?.isCompleted == false) return
+        restorePending = false
+        run { app.fileStorage.restoreClearState() }
+    }
 
     private fun run(action: suspend () -> Unit) {
         if (command?.isCompleted == false) { mutableState.update { it.copy(issue = StorageIssue.BUSY) }
@@ -62,8 +80,11 @@ class StorageViewModel(application: Application) : AndroidViewModel(application)
             catch (failure: Exception) { mutableState.update { it.copy(issue = (failure as? StorageException)?.issue ?: StorageIssue.UNAVAILABLE) } }
             finally {
                 val observed = app.fileStorage.clearState.value
-                mutableState.update { it.copy(clear = observed ?: it.clear, report = if (observed != null && observed !== priorClear) null else it.report,
+                mutableState.update { it.copy(clear = observed ?: it.clear,
+                    report = if (observed != null && observed != priorClear) null else it.report,
                     working = false, stopping = false) }
+                command = null
+                restoreWhenIdle()
             }
         }
     }

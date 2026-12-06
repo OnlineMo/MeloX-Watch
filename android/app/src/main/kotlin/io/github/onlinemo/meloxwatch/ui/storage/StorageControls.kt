@@ -14,6 +14,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.storage.StorageCategory
+import io.github.onlinemo.meloxwatch.data.storage.StorageClearPhase
 import io.github.onlinemo.meloxwatch.data.storage.StorageIssue
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
@@ -23,10 +24,16 @@ import java.util.Locale
 @Composable
 fun StorageControls(model: StorageViewModel = rememberWatchViewModel(StorageViewModel::class.java)) {
     val state by model.state.collectAsStateWithLifecycle()
+    val recovery by model.clearRecovery.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(model, lifecycle) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) model.onHidden() }
+        val observer = LifecycleEventObserver { _, event -> when (event) {
+            Lifecycle.Event.ON_START -> model.onVisible()
+            Lifecycle.Event.ON_STOP -> model.onHidden()
+            else -> Unit
+        } }
         lifecycle.addObserver(observer)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) model.onVisible()
         onDispose { lifecycle.removeObserver(observer)
             model.onHidden() }
     }
@@ -39,6 +46,11 @@ fun StorageControls(model: StorageViewModel = rememberWatchViewModel(StorageView
             WatchActionRow(stringResource(R.string.probe_cancel), !state.stopping, onClick = model::cancel)
         }
         state.issue?.let { WatchText(stringResource(storageIssueText(it)), error = true) }
+        recovery.issue?.takeIf { it != state.issue }?.let { WatchText(stringResource(storageIssueText(it)), error = true) }
+        recovery.phase?.takeIf { it != StorageClearPhase.SETTLED }?.let { phase ->
+            WatchText(stringResource(R.string.storage_clear_phase, stringResource(storagePhaseText(phase))))
+        }
+        if (recovery.interrupted) WatchText(stringResource(R.string.storage_clear_interrupted), error = true)
         val report = state.report
         if (report == null) WatchText(stringResource(R.string.storage_unmeasured)) else {
             Category(stringResource(R.string.storage_originals), report.originalReferences)
@@ -102,4 +114,13 @@ private fun storageIssueText(issue: StorageIssue): Int = when (issue) {
     StorageIssue.CANCELLED -> R.string.library_cancelled
     StorageIssue.UNAVAILABLE -> R.string.library_storage_unavailable
     StorageIssue.CLEANUP_REQUIRED -> R.string.storage_cleanup_required
+    StorageIssue.RECOVERY_REQUIRED -> R.string.storage_clear_record_unavailable
+}
+
+private fun storagePhaseText(phase: StorageClearPhase): Int = when (phase) {
+    StorageClearPhase.ACCEPTED -> R.string.storage_clear_accepted
+    StorageClearPhase.ARTWORK -> R.string.storage_artwork
+    StorageClearPhase.LYRICS -> R.string.storage_lyrics
+    StorageClearPhase.OBSERVING -> R.string.storage_clear_observing
+    StorageClearPhase.SETTLED -> R.string.storage_clear_observed
 }
