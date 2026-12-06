@@ -257,6 +257,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.watchRotaryInput
 import java.net.URI
 import java.net.URISyntaxException
 import io.github.onlinemo.meloxwatch.ui.transfer.WatchTransferViewModel
+import io.github.onlinemo.meloxwatch.ui.transfer.rememberBrowserCertificatePicker
 import io.github.onlinemo.meloxwatch.ui.transfer.watchTransferContent
 import io.github.onlinemo.meloxwatch.data.online.OnlineNetworkMonitor
 import io.github.onlinemo.meloxwatch.playback.OnlineQueueAction
@@ -450,7 +451,7 @@ class MainActivity : ComponentActivity() {
             }
         })[AppearanceViewModel::class.java]
         transferViewModel = ViewModelProvider(this, viewModelFactory {
-            initializer { WatchTransferViewModel(app.transferReceiver, app.transferredThemes) }
+            initializer { WatchTransferViewModel(app.transferReceiver, app.transferredThemes, app.localArtifactDocuments) }
         })[WatchTransferViewModel::class.java]
         playbackBackgroundViewModel = ViewModelProvider(this, viewModelFactory {
             initializer {
@@ -545,7 +546,8 @@ class MainActivity : ComponentActivity() {
                 try { systemDeletionLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(pendingIntent.intentSender).build()) }
                 catch (failure: Exception) { systemDeletionResultTicket = null; throw failure }
             })
-        transferPresentationBinding = transferViewModel.bindPresentation {
+        transferPresentationBinding = transferViewModel.bindPresentation(
+            readSelected = { exactActivity.isCurrent && probeViewModel.uiState.value.page == ProbePage.TRANSFER }) {
             transferForeground && exactActivity.isCurrent && exactWindow.visibility.value.visible && !edgeBackInProgress &&
                 probeViewModel.uiState.value.page == ProbePage.TRANSFER
         }
@@ -1027,6 +1029,10 @@ private fun ProbeApp(
     val launchLyricsPicker = rememberProbeLyricsPickerLauncher(lyricsPickerViewModel, lyricsEntryViewModel)
     val launchAppearancePicker = rememberProbeAppearancePickerLauncher(appearancePickerViewModel, appearanceViewModel)
     val launchHelpExportPicker = rememberHelpExportPickerLauncher(aboutViewModel)
+    val launchBrowserCertificatePicker = rememberBrowserCertificatePicker(transferViewModel)
+    LaunchedEffect(transfer.certificateExport.pickerToken, transfer.visible) {
+        if (transfer.visible) transfer.certificateExport.pickerToken?.let(launchBrowserCertificatePicker)
+    }
     val backupInputPicker = rememberLauncherForActivityResult(BackupInputContract(), backupViewModel::inputPicked)
     val backupDestinationPicker = rememberLauncherForActivityResult(BackupDestinationContract(), backupViewModel::destinationPicked)
     val fullWindowCircle = completeRoundClipInWindow(activity)

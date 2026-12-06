@@ -439,8 +439,9 @@ class MeloXApplication : Application() {
             transferredThemes)
     }
     private val transferReceiverOwner = lazy {
-        LocalTransferReceiver(LocalTransferServer(transferUploads, transferBackend), localProviderIo,
-            prepare = ::prepareTransferReception, retireUploads = ::retireTransferUploads)
+        LocalTransferReceiver(LocalTransferServer(this, transferUploads, transferBackend), localProviderIo,
+            prepare = ::prepareTransferReception, retireUploads = ::retireTransferUploads,
+            browserIdentity = { address -> io.github.onlinemo.meloxwatch.data.transfer.BrowserTlsIdentity.loadOrCreate(this, localProviderIo, address) })
     }
     val transferReceiver get() = transferReceiverOwner.value
 

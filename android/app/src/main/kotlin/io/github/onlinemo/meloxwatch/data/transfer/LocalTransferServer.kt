@@ -2,6 +2,7 @@ package io.github.onlinemo.meloxwatch.data.transfer
 
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -37,8 +38,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 enum class TransferServerPhase { OFF, OPENING, LISTENING, CLOSING, RECOVERY_REQUIRED }
+enum class TransferSessionMode { NATIVE, BROWSER }
 
-class LocalTransferHandle(val port: Int, val opening: TransferOpening) {
+class LocalTransferHandle(val port: Int, val opening: TransferOpening,
+    val mode: TransferSessionMode = TransferSessionMode.NATIVE,
+    val browserAuthorityFingerprint: TransferFingerprint? = null) {
     override fun toString(): String = "<local-listening-handle>"
 }
 
@@ -52,8 +56,11 @@ class LocalTransferServer internal constructor(
     private val store: TransferUploadStore,
     private val backend: TransferBackend,
     private val listenerFactory: () -> ServerSocket,
+    private val browserAssets: BrowserTransferAssets? = null,
 ) {
     constructor(store: TransferUploadStore, backend: TransferBackend) : this(store, backend, ::ServerSocket)
+    constructor(context: android.content.Context, store: TransferUploadStore, backend: TransferBackend) :
+        this(store, backend, ::ServerSocket, BrowserTransferAssets(context.applicationContext.assets))
 
     private val lock = Any()
     private val acceptDispatcher = Dispatchers.IO.limitedParallelism(1)
@@ -80,6 +87,9 @@ class LocalTransferServer internal constructor(
         val opening: TransferOpening,
         val scope: CoroutineScope,
         val closer: ScheduledThreadPoolExecutor,
+        val browserIdentity: BrowserTlsIdentity? = null,
+        val browserHttp: BrowserTransferHttp? = null,
+        val browserPeer: BrowserTransferPeer? = null,
     ) {
         val connections = linkedSetOf<Connection>()
         // 串行 accept 除已接纳连接外，最多保留一条待退役的拒绝连接。
@@ -91,6 +101,7 @@ class LocalTransferServer internal constructor(
         var viewRetirement: Deferred<Unit>? = null
         // The retained attempt keeps its exact owner after active view bookkeeping clears.
         var viewRetirementPeer: TransferFingerprint? = null
+        var browserRetired = false
         var acceptRetirement: Deferred<Unit>? = null
         var retirementJob: Job? = null
         val listenerClose = PhysicalClose {
@@ -109,6 +120,7 @@ class LocalTransferServer internal constructor(
         @Volatile var peer: TransferFingerprint? = null
         @Volatile var tls: SSLSocket? = null
         @Volatile var processor: TransferRequestProcessor? = null
+        @Volatile var browserLogoutResponsePeer: TransferFingerprint? = null
         // 此字段在服务器锁内读写；待清理任务保留同一物理所有者。
         var retirement: Deferred<Unit>? = null
         private val rawClose = PhysicalClose {
@@ -146,7 +158,17 @@ class LocalTransferServer internal constructor(
 
     /** admission 只读取内存资格；在服务器锁内核验，关闭不能漏掉迟到启动。 */
     internal suspend fun start(identity: TransferTlsIdentity, address: InetAddress, port: Int,
+        admission: () -> Boolean): LocalTransferHandle = startPrepared(identity.targetFingerprint, address, port,
+            admission, { TransferTls.serverContext(identity) }, null)
+
+    internal suspend fun startBrowser(identity: BrowserTlsIdentity, address: InetAddress, port: Int,
         admission: () -> Boolean): LocalTransferHandle {
+        if (browserAssets == null || address.address.size == 16 && address.isLinkLocalAddress) throw TransferException(TransferIssue.INVALID_INPUT)
+        return startPrepared(identity.targetFingerprint, address, port, admission, identity::serverContext, identity)
+    }
+
+    private suspend fun startPrepared(target: TransferFingerprint, address: InetAddress, port: Int,
+        admission: () -> Boolean, prepareTls: () -> SSLContext, browserIdentity: BrowserTlsIdentity?): LocalTransferHandle {
         coroutineContext.ensureActive()
         if (!isLocalAddress(address) || address.isAnyLocalAddress || address.isMulticastAddress || port != 0 && port !in 1024..65535) throw TransferException(TransferIssue.INVALID_INPUT)
         val epoch = UUID.randomUUID().toString()
@@ -176,13 +198,16 @@ class LocalTransferServer internal constructor(
                 try {
                     listener.reuseAddress = false
                     listener.bind(InetSocketAddress(address, port), TransferLimits.CONNECTIONS)
-                    val tls = TransferTls.serverContext(identity)
+                    val tls = prepareTls()
                     synchronized(lock) {
                         if (openingEpoch != epoch || mutablePhase.value != TransferServerPhase.OPENING || !admission()) throw TransferException(TransferIssue.CLOSED)
-                        val opening = authority.begin(identity.targetFingerprint)
+                        val opening = authority.begin(target)
                         beganAuthority = true
                         val closer = ScheduledThreadPoolExecutor(1) { command -> Thread(command, "melox-local-transfer-close").apply { isDaemon = true } }.apply { removeOnCancelPolicy = true }
-                        val current = Resources(listener, tls, opening, CoroutineScope(SupervisorJob() + Dispatchers.Default), closer)
+                        val browserOrigin = browserIdentity?.let { browserTransferOrigin(address, listener.localPort) }
+                        val current = Resources(listener, tls, opening, CoroutineScope(SupervisorJob() + Dispatchers.Default), closer,
+                            browserIdentity, browserOrigin?.let(::BrowserTransferHttp),
+                            browserOrigin?.let { BrowserTransferPeer(authority, store, backend, it) })
                         prepared = current
                         resources = current
                         openingEpoch = null
@@ -191,7 +216,8 @@ class LocalTransferServer internal constructor(
                         mutablePhase.value = TransferServerPhase.LISTENING
                         current.acceptJob = current.scope.launch(acceptDispatcher) { accept(current) }
                         current.sessionDeadline = closer.schedule({ requestStop(current, TransferIssue.EXPIRED) }, opening.remainingMs, TimeUnit.MILLISECONDS)
-                        LocalTransferHandle(listener.localPort, opening)
+                        LocalTransferHandle(listener.localPort, opening, if (browserIdentity == null) TransferSessionMode.NATIVE else TransferSessionMode.BROWSER,
+                            browserIdentity?.authorityFingerprint)
                     }
                 } finally {
                     if (!installed) {
@@ -225,6 +251,11 @@ class LocalTransferServer internal constructor(
     fun approveForLocalUi(peer: TransferFingerprint, capabilities: Set<TransferCapability>) { authority.approveForLocalUi(peer, capabilities) }
     fun revokeForLocalUi(peer: TransferFingerprint) { authority.revokeForLocalUi(peer) }
     fun remainingMs(): Long = authority.remainingMs()
+    internal fun browserAuthorityForLocalUi(): Pair<ByteArray, TransferFingerprint>? = synchronized(lock) {
+        val current = resources ?: return@synchronized null
+        if (current.stopping.get() || authority.remainingMs() == 0L) return@synchronized null
+        current.browserIdentity?.let { it.publicAuthorityCertificate() to it.authorityFingerprint }
+    }
     fun activeConnectionCount(): Int = synchronized(lock) { resources?.connections?.size ?: 0 }
 
     fun extendForLocalUi() = synchronized(lock) {
@@ -360,9 +391,14 @@ class LocalTransferServer internal constructor(
 
     private suspend fun serve(current: Resources, connection: Connection) {
         try {
-            val connected = TransferTls.serverSocket(current.tls, connection.raw)
+            val connected = current.browserIdentity?.serverSocket(current.tls, connection.raw)
+                ?: TransferTls.serverSocket(current.tls, connection.raw)
             connection.tls = connected
             timed(current, connection, TransferLimits.HANDSHAKE_MS) { connected.startHandshake() }
+            if (current.browserPeer != null) {
+                serveBrowser(current, connection, connected)
+                return
+            }
             val peer = TransferTls.authenticatedPeer(connected)
             connection.peer = peer
             val handler = TransferRequestProcessor(peer, authority, store, backend)
@@ -395,6 +431,108 @@ class LocalTransferServer internal constructor(
             // 完成清理等待此 job，关闭成功前保留 TLS 与处理器所有者。
             connection.requestClose(current.closer)
         }
+    }
+
+    private suspend fun serveBrowser(current: Resources, connection: Connection, connected: SSLSocket) {
+        val http = checkNotNull(current.browserHttp)
+        val peer = checkNotNull(current.browserPeer)
+        val input = BufferedInputStream(connected.inputStream, TransferLimits.FRAME_BYTES)
+        val output = BufferedOutputStream(connected.outputStream, TransferLimits.FRAME_BYTES)
+        while (coroutineContext.isActive && !current.stopping.get()) {
+            var responseStarted = false
+            val request = try { timed(current, connection, TransferLimits.IDLE_MS) { http.read(input) } }
+                catch (failure: TransferException) {
+                    writeBrowserWithIdleDeadline(current, connection, output) { http.writeFailure(it, failure.issue) }
+                    break
+                } ?: break
+            try {
+                timed(current, connection, TransferLimits.OPERATION_MS) {
+                    if (peer.logoutCompleted && request.path != BrowserTransferHttp.PEER) throw TransferException(TransferIssue.CLOSED)
+                    when (request.path) {
+                        BrowserTransferHttp.HELLO -> {
+                            val hello = peer.hello()
+                            responseStarted = true
+                            writeBrowserWithIdleDeadline(current, connection, output) {
+                                http.writeHello(it, hello.opening, hello.challengeId, hello.challengeNonce)
+                            }
+                        }
+                        BrowserTransferHttp.REQUEST -> peer.execute(request) { result ->
+                            connection.peer = peer.peerFingerprint
+                            synchronized(lock) { if (current.viewPeer == null) current.viewPeer = connection.peer }
+                            responseStarted = true
+                            writeBrowserWithIdleDeadline(current, connection, output) { http.writeResponse(it, result) }
+                            if ((result.response as? TransferResponse.Failure)?.issue == TransferIssue.RECOVERY_REQUIRED) {
+                                failBrowserRetirement(current)
+                            }
+                        }
+                        BrowserTransferHttp.PEER -> {
+                            try { peer.logout(request, onRetired = { verifiedPeer ->
+                                synchronized(lock) {
+                                    if (resources !== current || current.stopping.get() || connection !in current.connections) {
+                                        throw TransferException(TransferIssue.CLOSED)
+                                    }
+                                    connection.peer = verifiedPeer
+                                    connection.browserLogoutResponsePeer = verifiedPeer
+                                }
+                            }) {
+                                connection.peer = peer.peerFingerprint
+                                responseStarted = true
+                                writeBrowserWithIdleDeadline(current, connection, output, replyOnly = true) { http.writeClosed(it) }
+                            } } finally { synchronized(lock) { connection.browserLogoutResponsePeer = null } }
+                        }
+                        else -> {
+                            peer.admitAsset()
+                            val asset = checkNotNull(browserAssets).read(request.path)
+                            responseStarted = true
+                            writeBrowserWithIdleDeadline(current, connection, output) { http.writeAsset(it, asset.contentType, asset.bytes) }
+                        }
+                    }
+                }
+            } catch (failure: TransferException) {
+                if (failure.issue == TransferIssue.RECOVERY_REQUIRED) {
+                    failBrowserRetirement(current)
+                    break
+                }
+                if (!responseStarted) writeBrowserWithIdleDeadline(current, connection, output) { http.writeFailure(it, failure.issue) }
+                break
+            }
+            // Each signed exit uses its own final response wire; only the bounded proof remains.
+            if (!request.keepAlive || request.method == "DELETE") break
+        }
+    }
+
+    private fun writeBrowserWithIdleDeadline(current: Resources, connection: Connection, output: BufferedOutputStream,
+        replyOnly: Boolean = false, action: (OutputStream) -> Unit) {
+        var deadline: ScheduledFuture<*>? = null
+        fun progress() {
+            if (current.stopping.get() || !replyOnly && current.browserPeer?.logoutCompleted == true) throw TransferException(TransferIssue.CLOSED)
+            deadline?.cancel(false)
+            deadline = current.closer.schedule({ requestConnectionRetirement(current, connection) }, TransferLimits.IDLE_MS, TimeUnit.MILLISECONDS)
+        }
+        val bounded = object : OutputStream() {
+            override fun write(value: Int) { progress(); output.write(value) }
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                if (length > TransferLimits.FRAME_BYTES) throw TransferException(TransferIssue.INVALID_INPUT)
+                progress(); output.write(bytes, offset, length)
+            }
+            override fun flush() { progress(); output.flush() }
+        }
+        try { action(bounded) }
+        finally { deadline?.cancel(false) }
+    }
+
+    private fun failBrowserRetirement(current: Resources) {
+        synchronized(lock) {
+            if (current.viewRetirement == null) {
+                current.viewRetirementPeer = current.viewPeer ?: current.browserPeer?.peerFingerprint
+                current.viewPeer = current.viewRetirementPeer
+                current.viewRetirement = CompletableDeferred<Unit>().also {
+                    it.completeExceptionally(TransferException(TransferIssue.RECOVERY_REQUIRED))
+                }
+            }
+        }
+        // Retain this exact failure; a subsequent stop must not silently turn it into success.
+        requestStop(current, TransferIssue.RECOVERY_REQUIRED)
     }
 
     private suspend fun <T> timed(current: Resources, connection: Connection, duration: Long, action: suspend () -> T): T {
@@ -460,7 +598,7 @@ class LocalTransferServer internal constructor(
             val lastPeer = synchronized(lock) {
                 connection.peer?.takeIf { peer -> current.connections.none { it !== connection && it.peer == peer } }
             }
-            lastPeer?.let { peer ->
+            lastPeer?.takeIf { current.browserPeer == null }?.let { peer ->
                 if (current.stopping.get() || authority.state.value.approvedPeer != peer || authority.remainingMs() == 0L) {
                     // A closing/revoked session keeps its last connection slot until the logical owner retires.
                     backend.closePeerViews(peer, current.opening.sessionId)
@@ -495,7 +633,11 @@ class LocalTransferServer internal constructor(
     private fun closeConnections(peer: TransferFingerprint?) {
         val snapshot = synchronized(lock) { resources?.let { current ->
             if (peer != null && current.viewPeer == null) current.viewPeer = peer
-            current to current.connections.filter { peer == null || it.peer == peer }
+            val orderlyLogout = peer != null && current.connections.any { it.browserLogoutResponsePeer == peer }
+            if (peer == null || !orderlyLogout && current.browserPeer?.logoutCompleted != true) current.browserPeer?.invalidate()
+            current to current.connections.filter {
+                if (current.browserPeer != null) peer == null || it.browserLogoutResponsePeer != peer else peer == null || it.peer == peer
+            }
         } } ?: return
         // 撤权可在 Main 调用；这里只派发已有连接所有者，取消监听在其后台任务执行。
         snapshot.second.forEach { connection -> requestConnectionRetirement(snapshot.first, connection) }
@@ -504,6 +646,7 @@ class LocalTransferServer internal constructor(
 
     /** An idle wire owns no catalog lease; the authorized session owns its independent close receipt. */
     private fun requestPeerViewRetirement(current: Resources, retry: Boolean = false): Deferred<Unit> {
+        if (current.browserPeer != null) return requestBrowserRetirement(current, retry)
         val worker = synchronized(lock) {
             val previous = current.viewRetirement
             if (previous != null) {
@@ -539,6 +682,40 @@ class LocalTransferServer internal constructor(
                 }
             }.also { current.viewRetirementPeer = peer
                 current.viewRetirement = it }
+        }
+        worker.start()
+        return worker
+    }
+
+    private fun requestBrowserRetirement(current: Resources, retry: Boolean): Deferred<Unit> {
+        val browser = checkNotNull(current.browserPeer)
+        val worker = synchronized(lock) {
+            val previous = current.viewRetirement
+            if (previous != null && (!retry || !previous.isCompleted || !previous.isCancelled)) return@synchronized previous
+            if (current.browserRetired) return@synchronized CompletableDeferred(Unit)
+            val peer = current.viewRetirementPeer ?: current.viewPeer ?: browser.peerFingerprint
+            val state = authority.state.value
+            if (!current.stopping.get() && (browser.logoutCompleted || peer == null ||
+                    authority.remainingMs() > 0L && (state.approvedPeer == peer || state.pending?.fingerprint == peer))) {
+                return@synchronized CompletableDeferred(Unit)
+            }
+            if (current.connections.isNotEmpty() || current.rejectedConnection != null) return@synchronized CompletableDeferred(Unit)
+            current.viewRetirementPeer = peer
+            retirementScope.async(start = CoroutineStart.LAZY) {
+                try {
+                    current.retirementMutex.withLock {
+                        browser.close()
+                        peer?.let { backend.closePeerViews(it, current.opening.sessionId) }
+                        synchronized(lock) { current.viewPeer = null; current.browserRetired = true }
+                    }
+                } catch (cancelled: CancellationException) {
+                    requestStop(current, TransferIssue.RECOVERY_REQUIRED)
+                    throw cancelled
+                } catch (_: Exception) {
+                    requestStop(current, TransferIssue.RECOVERY_REQUIRED)
+                    throw TransferException(TransferIssue.RECOVERY_REQUIRED)
+                }
+            }.also { current.viewRetirement = it }
         }
         worker.start()
         return worker
@@ -607,7 +784,8 @@ class LocalTransferServer internal constructor(
         // The initial view request can defer to a then-live connection; recheck its exact owner.
         requestPeerViewRetirement(current, retry).await()
         val viewsRetired = synchronized(lock) {
-            current.viewPeer == null && current.viewRetirement?.let { it.isCompleted && !it.isCancelled } != false
+            current.viewPeer == null && current.viewRetirement?.let { it.isCompleted && !it.isCancelled } != false &&
+                (current.browserPeer == null || current.browserRetired)
         }
         if (!viewsRetired) throw TransferException(TransferIssue.RECOVERY_REQUIRED)
         store.retireAbandoned()

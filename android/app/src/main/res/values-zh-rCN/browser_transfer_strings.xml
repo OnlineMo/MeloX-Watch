@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transfer_browser_open">开启浏览器伴侣</string>
+    <string name="transfer_browser_address_unavailable">此地址需要浏览器无法使用的接口范围。请为浏览器伴侣选择其它可直达的本地地址。</string>
+    <string name="transfer_browser_endpoint">本地 HTTPS：%1$s</string>
+    <string name="transfer_browser_authority">本地浏览器根证书指纹</string>
+    <string name="transfer_browser_trust">首次连接先选择本地目录导出证书，在手机中核对完整指纹并手动信任，再打开此 HTTPS 页面。选择目录会关闭会话；完成后手动重新开启浏览器会话。</string>
+    <string name="transfer_browser_export">选择本地目录导出证书</string>
+    <string name="transfer_browser_export_preparing">正在准备本地证书导出…</string>
+    <string name="transfer_browser_export_waiting">请选择本地输出目录。</string>
+    <string name="transfer_browser_export_done">证书已导出。核对指纹并手动信任后，重新开启浏览器会话。</string>
+    <string name="transfer_browser_export_cancelled">导出结果尚未确认，请检查选择的目录后再试。</string>
+    <string name="transfer_browser_export_unavailable">暂时无法打开本地目录选择器。</string>
+    <string name="transfer_browser_export_failed">证书未完成导出，请检查本地存储后重试。</string>
+    <string name="transfer_browser_export_cleanup">证书导出尚未清理完成，请先重试清理。</string>
+    <string name="transfer_browser_export_retry">重试证书导出清理</string>
+</resources>

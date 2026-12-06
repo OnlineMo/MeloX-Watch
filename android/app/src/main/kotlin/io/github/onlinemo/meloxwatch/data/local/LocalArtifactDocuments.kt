@@ -57,6 +57,81 @@ internal class LocalArtifactDocuments internal constructor(
     private val context = context.applicationContext
     private val resolver = this.context.contentResolver
     private val occupied = AtomicBoolean(false)
+    private var browserCertificate: BrowserCertificateSnapshot? = null
+    private var browserCertificateRetirementRequired = false
+
+    /** A single frozen public CA survives the directory picker; no server identity is exported. */
+    suspend fun prepareBrowserCertificate(bytes: ByteArray): BrowserCertificateSnapshot = exclusive {
+        if (browserCertificate != null) throw LocalArtifactException(if (browserCertificateRetirementRequired)
+            LocalArtifactIssue.OUTPUT_CLEANUP_REQUIRED else LocalArtifactIssue.BUSY)
+        if (bytes.size !in 1..BrowserCertificateFormat.MAXIMUM_BYTES) throw LocalArtifactException(LocalArtifactIssue.TOO_LARGE)
+        val frozen = bytes.copyOf()
+        val owned = AtomicReference<BrowserCertificateSnapshot?>(null)
+        var delivered = false
+        var failure: Throwable? = null
+        try {
+            val snapshot = physical { signal ->
+                signal.throwIfCanceled()
+                BrowserCertificateFormat.verify(frozen)
+                val directory = ArtifactPrivateDirectory.createBelow(context.cacheDir, "browser-certificate-exports")
+                val file = directory.child("active.cer")
+                // A retired process leaves at most this one public CA. Unknown bytes are never deleted.
+                if (Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                    val old = ArtifactFileIdentity.capture(file)
+                    readBrowserCertificate(file, signal)
+                    old.requireSame(file)
+                    Files.delete(file.toPath())
+                    syncArtifactDirectory(directory.root)
+                }
+                val source = LocalArtifactSource.browserCertificate(file, UUID.randomUUID().toString(), frozen.size.toLong(),
+                    MessageDigest.getInstance("SHA-256").digest(frozen).joinToString("") { "%02x".format(it.toInt() and 0xff) })
+                val created = ArtifactCreatedFile.create(file)
+                val snapshot = BrowserCertificateSnapshot(source) { created.deleteCreated() }
+                owned.set(snapshot)
+                browserCertificate = snapshot
+                created.use {
+                    val buffer = java.nio.ByteBuffer.wrap(frozen)
+                    while (buffer.hasRemaining()) { signal.throwIfCanceled(); created.channel.write(buffer) }
+                    created.channel.force(true)
+                    created.requireSame()
+                    verifySource(source, file, signal)
+                }
+                signal.throwIfCanceled()
+                snapshot
+            }
+            delivered = true
+            snapshot
+        } catch (error: Throwable) { failure = error; throw error
+        } finally {
+            if (!delivered && owned.get() != null) withContext(NonCancellable) {
+                try { physical { discardBrowserCertificateActual(checkNotNull(owned.get())) } }
+                catch (cleanup: Throwable) {
+                    val original = failure
+                    if (original == null) throw cleanup
+                    if (cleanup !== original) original.addSuppressed(cleanup)
+                }
+            }
+        }
+    }
+
+    suspend fun discardBrowserCertificate(snapshot: BrowserCertificateSnapshot) = exclusive {
+        physical { discardBrowserCertificateActual(snapshot) }
+    }
+
+    suspend fun recoverRetiredBrowserCertificate() = exclusive {
+        physical {
+            if (browserCertificateRetirementRequired) browserCertificate?.let(::discardBrowserCertificateActual)
+        }
+    }
+
+    private fun discardBrowserCertificateActual(snapshot: BrowserCertificateSnapshot) {
+        if (browserCertificate !== snapshot) return
+        try { snapshot.delete(); browserCertificate = null; browserCertificateRetirementRequired = false }
+        catch (_: Exception) {
+            browserCertificateRetirementRequired = true
+            throw LocalArtifactException(LocalArtifactIssue.OUTPUT_CLEANUP_REQUIRED)
+        }
+    }
 
     internal suspend fun copyBackupInput(input: LocalArtifactDocumentInput, directory: File): File = exclusive {
         val copied = AtomicReference<CopiedDocument?>(null)
@@ -119,6 +194,7 @@ internal class LocalArtifactDocuments internal constructor(
             var pending = planned
             try {
                 signal.throwIfCanceled()
+                // Keep the random .part name; providers may append a MIME-derived extension.
                 val created = DocumentsContract.createDocument(resolver, parent, "application/octet-stream", planned.partName)
                     ?: throw LocalArtifactException(LocalArtifactIssue.IO)
                 requireUri(created)
@@ -295,6 +371,12 @@ internal class LocalArtifactDocuments internal constructor(
                     throw LocalArtifactException(LocalArtifactIssue.PATH_ESCAPE)
                 }
             }
+            LocalArtifactKind.BROWSER_CERTIFICATE -> {
+                val directory = ArtifactPrivateDirectory.open(File(context.cacheDir.canonicalFile, "browser-certificate-exports"))
+                if (sourceFile.parentFile != directory.root || source.file.name != "active.cer") {
+                    throw LocalArtifactException(LocalArtifactIssue.PATH_ESCAPE)
+                }
+            }
         }
         return sourceFile
     }
@@ -304,6 +386,25 @@ internal class LocalArtifactDocuments internal constructor(
             throw LocalArtifactException(LocalArtifactIssue.INTEGRITY_MISMATCH)
         }
         source.verifyBackupFormat?.invoke(file, signal::throwIfCanceled)
+        if (source.kind == LocalArtifactKind.BROWSER_CERTIFICATE) readBrowserCertificate(file, signal)
+    }
+
+    private fun readBrowserCertificate(file: File, signal: CancellationSignal) {
+        if (file.length() !in 1..BrowserCertificateFormat.MAXIMUM_BYTES.toLong()) throw LocalArtifactException(LocalArtifactIssue.TOO_LARGE)
+        val bytes = FileInputStream(file).use { input ->
+            val bytes = ByteArray(BrowserCertificateFormat.MAXIMUM_BYTES + 1)
+            var count = 0
+            while (count < bytes.size) {
+                signal.throwIfCanceled()
+                val read = input.read(bytes, count, bytes.size - count)
+                if (read < 0) break
+                if (read > 0) count += read
+            }
+            if (count > BrowserCertificateFormat.MAXIMUM_BYTES) throw LocalArtifactException(LocalArtifactIssue.TOO_LARGE)
+            bytes.copyOf(count)
+        }
+        signal.throwIfCanceled()
+        BrowserCertificateFormat.verify(bytes)
     }
 
     private fun verifyDocumentBytes(tree: Uri, uri: Uri, pending: PendingDocument, signal: CancellationSignal, finalName: Boolean) {
@@ -461,6 +562,14 @@ internal class LocalArtifactDocuments internal constructor(
             if (admitted.get()) withContext(NonCancellable) { io.awaitIdle() }
         }
     }
+}
+
+internal class BrowserCertificateSnapshot internal constructor(
+    val source: LocalArtifactSource,
+    private val retire: () -> Unit,
+) {
+    internal fun delete() = retire()
+    override fun toString(): String = "BrowserCertificateSnapshot"
 }
 
 private class DocumentMetadata(val id: String, val displayName: String, val mimeType: String, val flags: Int, val sizeBytes: Long?) {
