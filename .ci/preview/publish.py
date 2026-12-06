@@ -83,7 +83,7 @@ def unique_object(pairs):
 
 
 def public_json(route):
-    """Public Issue metadata needs no token; fail closed on redirects or oversized reads."""
+    """Read public Issue evidence with the existing cloud token; never follow redirects."""
     require(route.startswith(f'/repos/{REPOSITORY}/issues/'), 'Only the fixed public Issue route is allowed')
 
     class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -91,8 +91,14 @@ def public_json(route):
             return None
 
     url = 'https://api.github.com' + route
-    request = urllib.request.Request(url, headers={'Accept': 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'MeloX-Watch-preview-evidence', 'Cache-Control': 'no-cache'})
+    headers = {'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
+               'User-Agent': 'MeloX-Watch-preview-evidence', 'Cache-Control': 'no-cache'}
+    token = os.environ.get('GH_TOKEN', '')
+    require(os.environ.get('GITHUB_ACTIONS') != 'true' or bool(token), 'Cloud Issue read token is missing')
+    if token:
+        require(all(33 <= ord(character) <= 126 for character in token), 'Issue read token has invalid characters')
+        headers['Authorization'] = 'Bearer ' + token
+    request = urllib.request.Request(url, headers=headers)
     with urllib.request.build_opener(NoRedirect()).open(request, timeout=15) as response:
         require(response.geturl() == url, 'Public observation endpoint redirected')
         raw = response.read(1024 * 1024 + 1)
