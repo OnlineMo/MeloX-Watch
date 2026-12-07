@@ -858,6 +858,7 @@ function SetAppearance() {
       <Sec>封面与信息</Sec>
       <ToggleRow title="暂停时缩小封面" on={s.shrinkPaused} onChange={(v) => set("shrinkPaused", v)} />
       <ToggleRow title="显示歌手" on={s.showArtist} onChange={(v) => set("showArtist", v)} />
+      <ToggleRow title="队列放在歌词右侧" on={s.queueAfterLyrics} onChange={(v) => set("queueAfterLyrics", v)} />
       <Foot>外观更改会立即应用到正在播放界面；在线与本机曲目共用。</Foot>
       <LayoutNativeSettings />
     </Page>

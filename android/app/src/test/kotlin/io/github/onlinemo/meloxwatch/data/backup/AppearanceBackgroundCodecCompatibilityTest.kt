@@ -148,7 +148,7 @@ class AppearanceBackgroundCodecCompatibilityTest {
         }
         expectBackupIssue(BackupIssue.UNSUPPORTED_VERSION) {
             BackupPreferencesCodec.validate(BackupRecord(portable.kind, portable.key,
-                portable.values + ("appearanceVersion" to BackupCell.Integer(7L))))
+                portable.values + ("appearanceVersion" to BackupCell.Integer(8L))))
         }
     }
 
@@ -261,6 +261,43 @@ class AppearanceBackgroundCodecCompatibilityTest {
             displayPortable.values + ("theaterMode" to BackupCell.Flag(false)),
         )) expectBackupIssue(BackupIssue.INVALID_INPUT) {
             BackupPreferencesCodec.validate(BackupRecord(displayPortable.kind, displayPortable.key, values))
+        }
+    }
+
+    @Test fun queuePlacementKeepsPriorCanonicalEnvelopesAndRejectsIncompleteVersionSeven(): Unit = runBlocking {
+        val prior = listOf(
+            AppearanceBackgroundLegacyFixtures.appearance.options,
+            AppearanceOptions(shrinkPaused = true), AppearanceOptions(showVolumeButton = false),
+            AppearanceOptions(dynamicBlurEnabled = false), AppearanceOptions(lowPowerMode = true),
+            AppearanceOptions(globalHapticsEnabled = false, alwaysOnDisplay = false, theaterMode = true),
+        )
+        for (options in prior) {
+            val saved = AppearanceSettings(63L, options)
+            val beforeNative = nativeBytes(AppearancePreferencesCodec.encode(saved))
+            val beforePortable = BackupJsonCodec.record(BackupPreferencesCodec.appearance(options))
+            val reordered = saved.copy(options = options.copy(queueAfterLyrics = true))
+            val native = AppearancePreferencesCodec.encode(reordered)
+            assertEquals(7, native[intPreferencesKey("schema")])
+            val restored = AppearancePreferencesCodec.decode(PreferencesSerializer.readFrom(Buffer().write(nativeBytes(native))))
+            assertNull(restored.issue)
+            assertEquals(reordered, restored.settings)
+            val portable = BackupPreferencesCodec.appearance(reordered.options)
+            assertEquals(BackupCell.Integer(7L), portable.values["appearanceVersion"])
+            assertEquals(reordered.options, BackupPreferencesCodec.appearance(BackupJsonCodec.readRecord(BackupJsonCodec.record(portable))))
+            assertArrayEquals(beforeNative, nativeBytes(AppearancePreferencesCodec.encode(reordered.copy(options = reordered.options.copy(queueAfterLyrics = false)))))
+            assertArrayEquals(beforePortable, BackupJsonCodec.record(BackupPreferencesCodec.appearance(reordered.options.copy(queueAfterLyrics = false))))
+        }
+        val reordered = AppearanceOptions(queueAfterLyrics = true, theaterMode = true)
+        val stored = AppearancePreferencesCodec.encode(AppearanceSettings(options = reordered))
+        val missing = stored.toMutablePreferences().apply { remove(booleanPreferencesKey("queue_after_lyrics")) }
+        val originalMissing = nativeBytes(missing)
+        assertEquals(AppearanceIssue.INVALID_SETTINGS, AppearancePreferencesCodec.decode(missing).issue)
+        assertArrayEquals(originalMissing, nativeBytes(missing))
+        val portable = BackupPreferencesCodec.appearance(reordered)
+        for (values in listOf(portable.values - "queueAfterLyrics",
+            portable.values + ("queueAfterLyrics" to BackupCell.Integer(1L)),
+            portable.values + ("queueAfterLyrics" to BackupCell.Flag(false)))) expectBackupIssue(BackupIssue.INVALID_INPUT) {
+            BackupPreferencesCodec.validate(BackupRecord(portable.kind, portable.key, values))
         }
     }
 

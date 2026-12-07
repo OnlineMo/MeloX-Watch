@@ -27,10 +27,15 @@ class ProbeEdgeBackAdmissionTest {
         var backs = 0
         var source: Any = fixture.runtime.sourceEpoch.value
         val activity = Any()
+        var windowVisible = true
+        var destination = ProbeEdgeBackDestination.PAGE_BACK
+        var rootAccepted = false
+        var rootRequests = 0
         try {
             admission = ProbeEdgeBackAdmission(
-                readScope = { ProbeEdgeBackScope(fixture.state.page, activity, source, fixture.runtime.windowEpoch.value) },
-                blocked = { false }, hideUi = { _ -> wideVisible = false }, restoreUi = { wideVisible = true },
+                readScope = { if (windowVisible) ProbeEdgeBackScope(fixture.state.page, activity, source,
+                    fixture.runtime.windowEpoch.value, destination) else null },
+                blocked = { false }, hideUi = { _ -> wideVisible = false }, restoreUi = { wideVisible = windowVisible },
                 dispatchBack = {
                     assertTrue(checkNotNull(admission).isInProgress)
                     assertFalse(wideVisible)
@@ -39,6 +44,11 @@ class ProbeEdgeBackAdmissionTest {
                     checkNotNull(admission).recheck()
                     assertTrue(checkNotNull(admission).isInProgress)
                     assertFalse(wideVisible)
+                }, dispatchRoot = {
+                    assertTrue(checkNotNull(admission).isInProgress)
+                    assertFalse(wideVisible)
+                    rootRequests++
+                    rootAccepted
                 })
             val owner = checkNotNull(admission)
             var drops = 0
@@ -65,6 +75,35 @@ class ProbeEdgeBackAdmissionTest {
             owner.complete(complete)
             assertEquals(1, backs)
             assertNotNull(fixture.page())
+            destination = ProbeEdgeBackDestination.LEAVE_ROOT
+            val rejected = checkNotNull(owner.begin(fixture.selection))
+            owner.complete(rejected)
+            assertEquals(1, rootRequests)
+            assertFalse(owner.isInProgress)
+            assertTrue(wideVisible)
+            rootAccepted = true
+            val departing = checkNotNull(owner.begin(fixture.selection))
+            owner.complete(departing)
+            assertTrue(owner.awaitingDeparture)
+            assertFalse(wideVisible)
+            owner.complete(departing)
+            assertEquals(2, rootRequests)
+            source = Any()
+            owner.recheck()
+            assertTrue(owner.awaitingDeparture)
+            assertFalse(wideVisible)
+            windowVisible = false
+            owner.recheck()
+            assertFalse(owner.isInProgress)
+            assertFalse(wideVisible)
+            windowVisible = true
+            val staleRoot = checkNotNull(owner.begin(fixture.selection))
+            destination = ProbeEdgeBackDestination.PAGE_BACK
+            owner.complete(staleRoot)
+            assertFalse(owner.isInProgress)
+            assertTrue(wideVisible)
+            assertEquals(2, rootRequests)
+            assertEquals(1, backs)
         } finally {
             admission?.close()
             fixture.close()
