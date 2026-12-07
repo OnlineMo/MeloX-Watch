@@ -376,6 +376,9 @@ def execute_stage(root, state, stage, before, legacy):
         main_push = state['binding']['event'] == 'push' and state['binding']['ref'] == 'refs/heads/main'
         if state['mode'] == 'debug' and state['collection'] is None and not main_push:
             command.append('--parallel')
+        if state['mode'] == 'candidate' and stage == 'lint-build':
+            # Release and Diagnostic compilation otherwise overlap in the same bounded Kotlin daemon.
+            command.append('--max-workers=1')
         if stage == 'test-debug':
             # Keep independent application scopes in one invocation; its failure still gates later stages.
             command.append('--continue')
