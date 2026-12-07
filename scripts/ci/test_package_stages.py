@@ -592,11 +592,39 @@ class PackageStageTests(unittest.TestCase):
                             'GITHUB_TOKEN' not in call.kwargs['env'] for call in (tests, optimized)))
         self.assertFalse(any(item.startswith(('-Dorg.gradle.jvmargs', '-Dkotlin.daemon'))
                              for call in (tests, optimized) for item in call.args[0]))
-        self.heap_probe.assert_not_called()
+        self.assertEqual(self.heap_probe.call_count, 2)
         saved = json.loads((self.root / package_build.SESSION_FILE).read_bytes())
         self.assertEqual(saved['completed'], ['test-debug', 'lint-build', 'seal'])
         self.assertEqual(saved['status'], 'completed')
         self.assertEqual(saved['input_hashes'], state['input_hashes'])
+
+    def test_measured_candidate_heap_is_admitted_per_stage_without_changing_kotlin_or_deadline(self):
+        self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
+        self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
+        self.commit('fixture admitted package inputs')
+        environment = self.environment()
+        environment.update(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/main',
+                           GITHUB_REPOSITORY_OWNER='OnlineMo', GITHUB_REPOSITORY_OWNER_ID='143324986',
+                           GITHUB_WORKFLOW='Owner release', CANDIDATE_OPERATION='prepare-candidate')
+        self.heap_probe.return_value = ('3g', 'measured-large-host')
+        with patch.dict(os.environ, environment, clear=True), patch('sys.stdout', new_callable=io.StringIO):
+            state, digest = package_build.start('candidate', self.root, self.legacy)
+            for stage in ('test-debug', 'lint-build'):
+                digest = package_build.run_stage(stage, digest, self.root, self.legacy)
+        tests, optimized = self.legacy.run_gradle.call_args_list
+        self.assertEqual(self.heap_probe.call_args_list, [unittest.mock.call(self.root), unittest.mock.call(self.root)])
+        for call in (tests, optimized):
+            self.assertEqual(call.args[0].count('-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8'), 1)
+            self.assertEqual(call.args[0].count('-Dkotlin.daemon.jvm.options=-Xmx2g'), 1)
+            self.assertNotIn('--parallel', call.args[0])
+            self.assertEqual(call.kwargs['total_deadline'], state['deadline_monotonic_seconds'])
+            self.assertEqual(call.kwargs['overall_limit_seconds'], 1800)
+            self.assertNotIn('GH_TOKEN', call.kwargs['env'])
+            self.assertNotIn('GITHUB_TOKEN', call.kwargs['env'])
+        self.assertEqual(tests.args[0].count('--continue'), 1)
+        self.assertFalse(any(item.startswith('--max-workers') for item in tests.args[0]))
+        self.assertNotIn('--continue', optimized.args[0])
+        self.assertEqual(optimized.args[0].count('--max-workers=1'), 1)
 
     def test_single_graph_output_changes_block_later_receipts_without_a_second_process(self):
         self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')

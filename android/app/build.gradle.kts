@@ -194,12 +194,16 @@ tasks.withType<Test>().configureEach {
         nativeCrashDirectory.get().asFile.mkdirs()
         maxParallelForks = 1
         val workerLimit = gradle.startParameter.maxWorkerCount
-        // PRs and stable branch pushes share the isolated complete Debug test stage.
+        // PRs, stable pushes and owner candidate preparation share the complete Debug test stage.
         val event = System.getenv("GITHUB_EVENT_NAME")
         val stablePush = event == "push" &&
             System.getenv("GITHUB_REF") in setOf("refs/heads/main", "refs/heads/contribution")
+        val candidatePreparation = event == "workflow_dispatch" &&
+            System.getenv("GITHUB_REF") == "refs/heads/main" &&
+            System.getenv("GITHUB_WORKFLOW") == "Owner release" &&
+            System.getenv("CANDIDATE_OPERATION") == "prepare-candidate"
         val eligible = System.getenv("GITHUB_ACTIONS") == "true" &&
-            nativeCrashPhase == "package-test-debug" && (event == "pull_request" || stablePush)
+            nativeCrashPhase == "package-test-debug" && (event == "pull_request" || stablePush || candidatePreparation)
         var probeStatus = if (eligible) "unavailable" else "not-requested"
         var resources: Map<*, *>? = null
         var interrupted: InterruptedException? = null

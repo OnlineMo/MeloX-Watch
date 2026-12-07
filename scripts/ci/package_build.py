@@ -363,12 +363,13 @@ def execute_stage(root, state, stage, before, legacy):
             if state['single_debug_graph']:
                 environment['CI_PACKAGE_SINGLE_DEBUG_GRAPH'] = 'true'
         command = legacy.gradle_command(tasks)
-        if stage == 'test-debug' and state['single_debug_graph']:
+        if (stage == 'test-debug' and state['single_debug_graph']) or (
+                state['mode'] == 'candidate' and stage in ('test-debug', 'lint-build')):
             heap, reason = debug_gradle_heap(root)
             print('MELOX_CI_GRADLE_HEAP ' + json.dumps({'schema_version': 1, 'heap': heap, 'reason': reason},
                                                      sort_keys=True, separators=(',', ':')))
             if heap == '3g':
-                # Keep Kotlin's inherited 2 GiB limit; only the shared Gradle lint/D8 heap is on trial.
+                # Keep Kotlin's inherited 2 GiB limit while admitting the bounded Gradle heap independently per stage.
                 command += ['-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8',
                             '-Dkotlin.daemon.jvm.options=-Xmx2g']
         # Honor main's committed serial-project setting for the contention trial;
