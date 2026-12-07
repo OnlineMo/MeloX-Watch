@@ -21,6 +21,14 @@ OPPO Watch X2 作为首个真机测试基准。兼容性按实际 API/ABI、窗�
 
 **产品优先级：性能第一、界面美观第二，可读性必须达标。首个公开测试版包含在线音乐和完整本地音乐库。** 本地范围覆盖[匿名需求全部128项](docs/21-本地播放器全量需求整合.md)：完整音乐库/队列、双后端、格式/音效、歌词与字体、原文件管理、备份交换、主题设置、Wi-Fi传输和真实手机配套端。独立核心无需账号/网络/手机；联网辅助按明确操作启用。一个媒体会话、一个活动后端，切换先释放旧后端。在线下载管理仍在 P4，不把它当成本地文件库的替代品。
 
+## 友链
+
+MeloX 的其他平台项目：
+
+- [MeloX-Android](https://github.com/MeloX-Third/MeloX-Android)：Android 版。
+- [MeloX-Windows](https://github.com/MeloX-Third/MeloX-Windows)：Windows 版。
+- [MeloX-Linux](https://github.com/MeloX-Third/MeloX-Linux)：Linux 版。
+
 ## 文档导航
 
 | 文档 | 内容 |
