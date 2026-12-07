@@ -97,10 +97,10 @@ internal fun WatchPreferenceRow(label: String, checked: Boolean, enabled: Boolea
         }
         val title: @Composable (Modifier) -> Unit = { modifier ->
             Column(modifier, verticalArrangement = Arrangement.spacedBy(watchSpacing(1.dp))) {
-                BasicText(label, style = TextStyle(color = if (mayUse) colors.text else colors.disabled,
+                BasicText(label, Modifier.fillMaxWidth(), style = TextStyle(color = if (mayUse) colors.text else colors.disabled,
                     fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight,
                     fontSynthesis = FontSynthesis.None, fontSize = 16.sp, lineHeight = 20.sp))
-                if (detail != null) BasicText(detail, style = TextStyle(color = if (mayUse) colors.secondary else colors.disabled,
+                if (detail != null) BasicText(detail, Modifier.fillMaxWidth(), style = TextStyle(color = if (mayUse) colors.secondary else colors.disabled,
                     fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight,
                     fontSynthesis = FontSynthesis.None, fontSize = 14.sp, lineHeight = 17.sp))
             }

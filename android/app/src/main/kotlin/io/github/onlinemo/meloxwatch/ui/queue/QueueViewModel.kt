@@ -94,9 +94,10 @@ data class QueueViewerState(
     val visibleEntryIds: Set<String> = emptySet(),
     val artists: Map<TrackKey, String?> = emptyMap(),
     val artistPhase: QueueArtistPhase = QueueArtistPhase.IDLE,
+    val revalidating: Boolean = false,
 ) {
     val canSelect: Boolean
-        get() = hasLoaded && snapshot != null && !loading && failure == null && !showingPreviousData
+        get() = hasLoaded && snapshot != null && !loading && !revalidating && failure == null && !showingPreviousData
 
     val hasPreviousPage: Boolean
         get() = canSelect && pageStart > 0L
@@ -363,9 +364,10 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
         cancelReads()
         val identity = Any()
         observationIdentity = identity
-        if (!reloadRequired && !mutableUiState.value.hasLoaded) {
+        if (!reloadRequired) {
             mutableUiState.value = mutableUiState.value.let { state ->
-                state.copy(loading = true)
+                // Retain the drawn rows, but their old summary cannot admit an edit after a hidden interval.
+                state.copy(loading = state.loading || !state.hasLoaded, revalidating = true)
             }
         }
         observationJob = viewModelScope.launch {
@@ -378,7 +380,7 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
                             // 菜单只观察摘要；最后校验的有界窗口单独保存，菜单不暴露行或启动图片工作。
                             if (retainedRows?.let { sameRows(it.snapshot, snapshot) } == false) retainedRows = null
                             mutableUiState.value = state.copy(snapshot = snapshot, entries = emptyList(),
-                                loading = false, showingPreviousData = false, hasLoaded = true,
+                                loading = false, revalidating = false, showingPreviousData = false, hasLoaded = true,
                                 rowsIdentity = null, visibleEntryIds = emptySet(), artists = emptyMap(),
                                 artistPhase = QueueArtistPhase.IDLE)
                             return@collect
@@ -388,7 +390,7 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
                             retained != null && retained.entries.isNotEmpty()) {
                             val identity = Any()
                             mutableUiState.value = state.copy(snapshot = snapshot, entries = retained.entries,
-                                pageStart = retained.pageStart, loading = false, showingPreviousData = false,
+                                pageStart = retained.pageStart, loading = false, revalidating = false, showingPreviousData = false,
                                 hasLoaded = true, rowsIdentity = identity, artists = retained.artists)
                             loadArtists(identity, retained.entries)
                             return@collect
@@ -400,7 +402,7 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
                         ) {
                             // 同一窗口重获可见性或检查点更新只校验摘要，不重入整页读取/滚动重置。
                             val rowIdentity = state.rowsIdentity ?: Any()
-                            mutableUiState.value = state.copy(snapshot = snapshot, showingPreviousData = false,
+                            mutableUiState.value = state.copy(snapshot = snapshot, revalidating = false, showingPreviousData = false,
                                 rowsIdentity = rowIdentity)
                             if (state.rowsIdentity == null) loadArtists(rowIdentity, state.entries)
                             return@collect
@@ -480,7 +482,7 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
             else -> QueueViewerFailure.READ_FAILED
         }
         mutableUiState.value = mutableUiState.value.let { state ->
-            state.copy(loading = false, failure = failure, showingPreviousData = state.hasLoaded)
+            state.copy(loading = false, revalidating = false, failure = failure, showingPreviousData = state.hasLoaded)
         }
     }
 

@@ -82,6 +82,7 @@ class QueueViewModelTest {
             }
             assertEquals(original.queueRevision + 1L, changed.queueRevision)
             model.onVisible()
+            assertFalse(model.uiState.value.canSelect)
             model.submitEdit { requests += it }
             withMainPump { model.uiState.first { it.canSelect && it.snapshot?.queueRevision == changed.queueRevision } }
             val retained = checkNotNull(model.uiState.value.editor)
