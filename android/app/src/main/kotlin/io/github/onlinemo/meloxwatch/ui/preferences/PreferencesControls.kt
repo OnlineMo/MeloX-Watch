@@ -39,10 +39,9 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchPreferenceFoot
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSettingSlider
 import io.github.onlinemo.meloxwatch.ui.watch.WatchStaticListItem
-import io.github.onlinemo.meloxwatch.ui.storage.StorageControls
 import kotlin.math.roundToInt
 
-internal enum class PreferencesSection { OVERVIEW, GENERAL, AUDIO, PLAYBACK, CONTROLS, LIBRARY, STORAGE }
+internal enum class PreferencesSection { OVERVIEW, GENERAL, AUDIO, PLAYBACK, CONTROLS, LIBRARY }
 
 /** Each setting is a real scrolling row; persistence and recovery keep the existing editor owner. */
 internal fun LazyListScope.watchPreferencesControls(
@@ -136,10 +135,6 @@ internal fun LazyListScope.watchPreferencesControls(
             item(key = "$prefix:playback-display", contentType = WatchStaticListItem) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) { controlsDisplayEntries() }
             }
-        }
-        PreferencesSection.STORAGE -> {
-            item(key = "$prefix:storage", contentType = WatchStaticListItem) { StorageControls() }
-            watchPreferencesResetControls(state, viewModel)
         }
         PreferencesSection.OVERVIEW -> Unit
     }

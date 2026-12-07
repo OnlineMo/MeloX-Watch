@@ -229,6 +229,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.watch.WatchValueActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchConfirmationPanel
 import io.github.onlinemo.meloxwatch.ui.themes.AppearanceViewModel
+import io.github.onlinemo.meloxwatch.ui.themes.AppearanceEditorState
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchAppearance
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
