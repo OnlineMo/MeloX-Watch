@@ -2,8 +2,6 @@ package io.github.onlinemo.meloxwatch.companion.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -12,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -53,6 +50,10 @@ internal fun CompanionUi(
 ) {
     val themeUi = rememberCompanionThemeUiLease(state, model)
     val formUi = rememberCompanionFormUiLease(state, model)
+    // Connection and transfer share the existing pairing/picker scope; only their visible content differs.
+    var transferPane by rememberSaveable { mutableStateOf(false) }
+    val tab = companionDisplayTab(state.screen, transferPane)
+    val navigationEnabled = companionNavigationAvailable(state)
     DisposableEffect(state.screen, licenses) {
         if (state.screen == CompanionScreen.LICENSES) licenses.show() else licenses.hide()
         onDispose { licenses.hide() }
@@ -66,6 +67,7 @@ internal fun CompanionUi(
     BackHandler(enabled = state.screen != CompanionScreen.CONNECTION, onBack = back)
     // 六入口同时保留独立布局索引/偏移；不恢复被业务围栏清理的库窗口或选择。
     val connectionScroll = rememberLazyListState()
+    val transferScroll = rememberLazyListState()
     val libraryScroll = rememberLazyListState()
     val playlistScroll = rememberLazyListState()
     val displayScroll = rememberLazyListState()
@@ -75,7 +77,7 @@ internal fun CompanionUi(
     // 打包许可的布局 key 保存新选择边界，配置重建不覆盖已恢复的正文位置。
     var lastLicenseLayoutId by rememberSaveable { mutableStateOf<String?>(null) }
     val scroll = when (state.screen) {
-        CompanionScreen.CONNECTION -> connectionScroll
+        CompanionScreen.CONNECTION -> if (transferPane) transferScroll else connectionScroll
         CompanionScreen.LIBRARY -> libraryScroll
         CompanionScreen.PLAYLIST -> playlistScroll
         CompanionScreen.DISPLAY -> displayScroll
@@ -90,39 +92,52 @@ internal fun CompanionUi(
         }
         lastLicenseLayoutId = if (state.screen == CompanionScreen.LICENSES) selectedLicenseId else null
     }
-    val chromeScroll = rememberScrollState()
-    LaunchedEffect(state.screen) { chromeScroll.scrollTo(0) }
     var navigationOpen by remember { mutableStateOf(false) }
     val selectPage: (CompanionScreen) -> Unit = { screen ->
-        if (state.screen == CompanionScreen.LICENSES && screen != CompanionScreen.LICENSES) licenses.hide()
-        model.navigate(screen)
-    }
-    Column(Modifier.fillMaxSize().background(CompanionInk.background).windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(
-            Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MeloXBack(stringResource(R.string.back), back, modifier = Modifier.weight(1f))
-            MeloXNavigationMenuButton(stringResource(R.string.page_navigation), screenName(state.screen), { navigationOpen = true })
+        val current = model.state.value
+        val samePage = current.screen == screen && (screen != CompanionScreen.CONNECTION || !transferPane)
+        if (!samePage && companionNavigationAvailable(current)) {
+            if (current.screen == CompanionScreen.LICENSES) licenses.hide()
+            if (screen == CompanionScreen.CONNECTION || screen == CompanionScreen.LICENSES) transferPane = false
+            if (current.screen != screen) model.navigate(screen)
         }
-        BoxWithConstraints(Modifier.widthIn(max = 720.dp).fillMaxWidth().weight(1f)) {
-            val availableHeight = maxHeight
-            Column(Modifier.fillMaxSize()) {
-                // 剩余高度不足两块 48dp 时由返回栏打开独立导航，正文使用全部余高。
-                if (availableHeight >= 96.dp) {
-                    // 标题/入口与业务独立滚动；头区预算留出剩余空间给长内容。
-                    Column(
-                        Modifier.fillMaxWidth().heightIn(max = availableHeight / 2)
-                            .verticalScroll(chromeScroll).padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        MeloXPageTitle(screenName(state.screen))
-                        MeloXNavigation(state.screen, onSelected = selectPage)
-                    }
-                }
+    }
+    val selectTab: (CompanionTab) -> Unit = { selected ->
+        val current = model.state.value
+        if (selected != companionDisplayTab(current.screen, transferPane) && companionNavigationAvailable(current)) {
+            if (current.screen == CompanionScreen.LICENSES) licenses.hide()
+            transferPane = selected == CompanionTab.TRANSFER
+            val screen = when (selected) {
+                CompanionTab.CONNECTION, CompanionTab.TRANSFER -> CompanionScreen.CONNECTION
+                CompanionTab.LIBRARY -> CompanionScreen.LIBRARY
+                CompanionTab.THEME -> CompanionScreen.THEME
+            }
+            if (current.screen != screen) model.navigate(screen)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(CompanionInk.background)
+        .windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+        val tabBarWidth = (minOf(maxWidth, 430.dp) - 28.dp).coerceAtLeast(0.dp)
+        val tabBarHeight = companionTabBarHeight(tabBarWidth) + 16.dp
+        val headerHeight = companionHeaderHeight(minOf(maxWidth, 430.dp))
+        // Keep a scrollable body viewport; the menu retains every destination in short windows.
+        val showTabBar = maxHeight >= headerHeight + 96.dp + tabBarHeight
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(
+                Modifier.widthIn(max = 430.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MeloXBack(stringResource(R.string.back), back, modifier = Modifier.weight(1f))
+                MeloXNavigationMenuButton(stringResource(R.string.page_navigation), screenName(state.screen),
+                    { navigationOpen = true }, enabled = navigationEnabled)
+            }
+            Column(Modifier.widthIn(max = 430.dp).fillMaxWidth().weight(1f)) {
                 LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp), state = scroll) {
+                    item(key = "page-title") {
+                        MeloXPageTitle(if (state.screen == CompanionScreen.CONNECTION && transferPane)
+                            stringResource(R.string.companion_transfer) else screenName(state.screen))
+                    }
                     if (state.screen != CompanionScreen.LICENSES) {
                         item(key = "session-status") {
                             MeloXCard {
@@ -152,10 +167,13 @@ internal fun CompanionUi(
                     }
                     when (state.screen) {
                         CompanionScreen.CONNECTION -> {
-                            item(key = "bluetooth-lyrics-receiver") {
-                                MeloXAction(stringResource(R.string.bluetooth_lyrics_receiver_title), onBluetoothLyrics)
+                            if (transferPane) uploadItems(state, model, selectAudio)
+                            else {
+                                item(key = "bluetooth-lyrics-receiver") {
+                                    MeloXAction(stringResource(R.string.bluetooth_lyrics_receiver_title), onBluetoothLyrics)
+                                }
+                                connectionItems(state, model)
                             }
-                            connectionItems(state, model, selectAudio)
                         }
                         CompanionScreen.LIBRARY -> { companionFormItems(state, model, formUi); libraryItems(state, model, formUi) }
                         CompanionScreen.PLAYLIST -> { companionFormItems(state, model, formUi); playlistItems(state, model, formUi) }
@@ -165,14 +183,34 @@ internal fun CompanionUi(
                     }
                 }
             }
+            if (showTabBar) {
+                Column(Modifier.widthIn(max = 430.dp).fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    MeloXCompanionTabBar(tab, onSelected = selectTab, enabled = navigationEnabled)
+                }
+            }
         }
     }
     if (navigationOpen) {
         MeloXNavigationDialog(state.screen, onSelected = { screen ->
             navigationOpen = false
             selectPage(screen)
-        }, onDismiss = { navigationOpen = false })
+        }, onDismiss = { navigationOpen = false }, enabled = navigationEnabled,
+            onTransfer = { navigationOpen = false; selectTab(CompanionTab.TRANSFER) })
     }
+}
+
+/** A retained selection or picker cannot be cleared by the existing navigation transition. */
+private fun companionNavigationAvailable(state: CompanionUiState): Boolean =
+    !state.busy && !state.stopping && !state.recovering && !state.pickerPending &&
+        state.trackSelection == CompanionTrackSelection.NONE &&
+        state.documentIssue != TransferIssue.RECOVERY_REQUIRED &&
+        state.connection.phase != CompanionConnectionPhase.RECOVERY_REQUIRED
+
+private fun companionDisplayTab(screen: CompanionScreen, transferPane: Boolean): CompanionTab = when (screen) {
+    CompanionScreen.CONNECTION -> if (transferPane) CompanionTab.TRANSFER else CompanionTab.CONNECTION
+    CompanionScreen.LIBRARY, CompanionScreen.PLAYLIST, CompanionScreen.DISPLAY -> CompanionTab.LIBRARY
+    CompanionScreen.THEME -> CompanionTab.THEME
+    CompanionScreen.LICENSES -> CompanionTab.CONNECTION
 }
 
 /** 列表项回收保留输入；页面销毁使其回调失效并停止活动任务。 */

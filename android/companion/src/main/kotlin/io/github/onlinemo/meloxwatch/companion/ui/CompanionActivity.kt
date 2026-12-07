@@ -40,8 +40,8 @@ class CompanionActivity : ComponentActivity() {
         model = provider[CompanionViewModel::class.java]
         licenses = provider[CompanionLicensesViewModel::class.java]
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(CompanionInk.background.toArgb()),
-            navigationBarStyle = SystemBarStyle.dark(CompanionInk.background.toArgb()),
+            statusBarStyle = SystemBarStyle.light(CompanionInk.background.toArgb(), android.graphics.Color.BLACK),
+            navigationBarStyle = SystemBarStyle.light(CompanionInk.background.toArgb(), android.graphics.Color.BLACK),
         )
         setContent {
             val state by model.state.collectAsStateWithLifecycle()

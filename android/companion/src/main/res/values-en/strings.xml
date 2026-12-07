@@ -40,6 +40,7 @@
     <string name="conflict_keep_draft">Conflict; draft retained</string>
     <string name="conflict_reload_keeps_draft">Reloading keeps this draft. Review the new state before explicitly saving a new edit.</string>
     <string name="connection">Connection</string>
+    <string name="companion_transfer">Transfer</string>
     <string name="connection_authenticating">Authenticating session</string>
     <string name="connection_off">Disconnected</string>
     <string name="connection_pairing">Requesting pairing</string>

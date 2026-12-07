@@ -14,7 +14,7 @@ import io.github.onlinemo.meloxwatch.companion.data.CompanionUploadPhase
 import io.github.onlinemo.meloxwatch.data.transfer.TransferCapability
 import io.github.onlinemo.meloxwatch.data.transfer.TransferUploadKind
 
-internal fun LazyListScope.connectionItems(state: CompanionUiState, model: CompanionViewModel, selectAudio: () -> Unit) {
+internal fun LazyListScope.connectionItems(state: CompanionUiState, model: CompanionViewModel) {
     item(key = "connection-inputs") {
         MeloXCard {
             MeloXText(stringResource(R.string.pairing_steps))
@@ -63,7 +63,6 @@ internal fun LazyListScope.connectionItems(state: CompanionUiState, model: Compa
                 forget = false
             })
     }
-    uploadItems(state, model, selectAudio)
 }
 
 internal fun LazyListScope.uploadItems(state: CompanionUiState, model: CompanionViewModel, selectAudio: (() -> Unit)? = null) {
