@@ -31,7 +31,8 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchSwitchRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 
 /** The issuing track, confirmation and result remain one pane until its physical work is retired. */
-internal fun LazyListScope.fileTrackOperationContent(state: FileOperationsUiState, model: FileOperationsViewModel) {
+internal fun LazyListScope.fileTrackOperationContent(state: FileOperationsUiState, model: FileOperationsViewModel,
+    hostOwnsHeader: Boolean = false) {
     val single = state.single ?: return
     val idle = !state.busy && !single.closeRequired
     state.issue?.let { issue -> item(key = "file-single:issue", contentType = WatchStaticListItem) { WatchText(stringResource(fileIssueText(issue)), error = true) } }
@@ -179,6 +180,8 @@ internal fun LazyListScope.fileTrackOperationContent(state: FileOperationsUiStat
         if (single.kind == FileOperationKind.WRITE_TAGS && editor == null && single.operationId == null) {
             WatchActionRow(stringResource(R.string.watch_track_read_tags), idle, onClick = model::readTags)
         }
-        WatchActionRow(stringResource(if (state.working) R.string.probe_cancel else R.string.probe_back), !state.selectionCleanup, onClick = model::closeTrackOperation)
+        if (!hostOwnsHeader || state.working) {
+            WatchActionRow(stringResource(if (state.working) R.string.probe_cancel else R.string.probe_back), !state.selectionCleanup, onClick = model::closeTrackOperation)
+        }
     }
 }

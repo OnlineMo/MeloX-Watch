@@ -64,6 +64,7 @@ class WatchTransformingListTest {
     private val rows = mutableMapOf<Int, LayoutCoordinates>()
     private val actions = mutableListOf<Int>()
     private var allowTransform by mutableStateOf(true)
+    private var visible by mutableStateOf(true)
 
     @Before
     fun createHost() {
@@ -100,7 +101,7 @@ class WatchTransformingListTest {
                         SideEffect { state = listState }
                         CompositionLocalProvider(LocalWatchRowEdgeContext provides edge) {
                             WatchTransformingList(listState, Modifier.width(160.dp).fillMaxHeight(),
-                                allowTransform = allowTransform, visible = true, ownerKey = "round-gap-test",
+                                allowTransform = allowTransform, visible = visible, ownerKey = "round-gap-test",
                                 contentPadding = PaddingValues(vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 items(12, key = { "row:$it" }) { index ->
@@ -155,6 +156,16 @@ class WatchTransformingListTest {
             assertTrue(state.transforms)
             assertTrue("row:7" in state.visibleKeys)
         }
+
+        compose.runOnIdle { visible = false }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertTrue(state.transforms)
+            assertTrue("row:7" in state.visibleKeys)
+            visible = true
+        }
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue("row:7" in state.visibleKeys) }
 
         compose.runOnUiThread { state.requestScrollToItem(0) }
         compose.waitForIdle()

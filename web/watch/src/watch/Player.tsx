@@ -179,7 +179,7 @@ function Pager({ page, count, onPage, children }: { page: number; count: number;
 // ───────────────────────── 队列（WatchQueueView） ─────────────────────────
 
 const MODE = {
-  seq: { icon: "arrowRight", name: "顺序播放" },
+  seq: { icon: "sequence", name: "顺序播放" },
   shuffle: { icon: "shuffle", name: "随机播放" },
   all: { icon: "repeat", name: "列表循环" },
   one: { icon: "repeat1", name: "单曲循环" },

@@ -57,6 +57,8 @@ internal object BackupPreferencesCodec {
     private val appearanceV2Fields = appearanceFields + setOf("appearanceVersion", "shrinkPaused", "showArtist")
     private val appearanceV3Fields = appearanceV2Fields + "showVolumeButton"
     private val appearanceV4Fields = appearanceV3Fields + "dynamicBlurEnabled"
+    private val appearanceV5Fields = appearanceV4Fields + setOf("lowPowerMode", "autoLowPower", "lowPowerThresholdPercent")
+    private val appearanceV6Fields = appearanceV5Fields + setOf("globalHapticsEnabled", "alwaysOnDisplay", "theaterMode")
     private val displayFields = setOf("textSizeSp", "blockSpacingDp", "alignment", "anchorFraction", "horizontalMarginDp",
         "showTranslation", "emphasizeWords", "legacyKeepScreenOn")
     private const val DISPLAY_VERSION = 2L
@@ -148,6 +150,18 @@ internal object BackupPreferencesCodec {
             "verticalMarginDp" to BackupCell.Integer(value.verticalMarginDp.toLong()), "compactPlaybackTitle" to BackupCell.Flag(value.compactPlaybackTitle),
             "lyricsKeepBright" to BackupCell.Flag(value.lyricsKeepBright), "language" to BackupCell.Text(value.language.name),
         )
+        if (!value.hasLegacyPowerMode || !value.hasLegacyDisplayPolicy) {
+            val extended = legacy + mapOf(
+            "appearanceVersion" to BackupCell.Integer(if (value.hasLegacyDisplayPolicy) 5L else 6L),
+            "shrinkPaused" to BackupCell.Flag(value.shrinkPaused), "showArtist" to BackupCell.Flag(value.showArtist),
+            "showVolumeButton" to BackupCell.Flag(value.showVolumeButton), "dynamicBlurEnabled" to BackupCell.Flag(value.dynamicBlurEnabled),
+            "lowPowerMode" to BackupCell.Flag(value.lowPowerMode), "autoLowPower" to BackupCell.Flag(value.autoLowPower),
+            "lowPowerThresholdPercent" to BackupCell.Integer(value.lowPowerThresholdPercent.toLong()),
+            )
+            return preference("appearance", if (value.hasLegacyDisplayPolicy) extended else extended + mapOf(
+                "globalHapticsEnabled" to BackupCell.Flag(value.globalHapticsEnabled),
+                "alwaysOnDisplay" to BackupCell.Flag(value.alwaysOnDisplay), "theaterMode" to BackupCell.Flag(value.theaterMode)))
+        }
         if (value.dynamicBlurEnabled && value.hasLegacyPlaybackDisplay) return preference("appearance", legacy)
         val extended = legacy + mapOf(
             "appearanceVersion" to BackupCell.Integer(if (!value.dynamicBlurEnabled) 4L else if (value.showVolumeButton) 2L else 3L),
@@ -166,6 +180,8 @@ internal object BackupPreferencesCodec {
             2L -> appearanceV2Fields
             3L -> appearanceV3Fields
             4L -> appearanceV4Fields
+            5L -> appearanceV5Fields
+            6L -> appearanceV6Fields
             else -> throw BackupException(BackupIssue.UNSUPPORTED_VERSION)
         }
     }
@@ -178,12 +194,20 @@ internal object BackupPreferencesCodec {
             record.int("verticalMarginDp"), record.flag("compactPlaybackTitle"), record.flag("lyricsKeepBright"),
             enum<AppLanguage>(record.text("language")), if (extended) record.flag("shrinkPaused") else false,
             if (extended) record.flag("showArtist") else true,
-            if (fields == appearanceV3Fields || fields == appearanceV4Fields) record.flag("showVolumeButton") else true,
-            if (fields == appearanceV4Fields) record.flag("dynamicBlurEnabled") else true)
+            if (fields == appearanceV3Fields || fields == appearanceV4Fields || fields == appearanceV5Fields || fields == appearanceV6Fields) record.flag("showVolumeButton") else true,
+            if (fields == appearanceV4Fields || fields == appearanceV5Fields || fields == appearanceV6Fields) record.flag("dynamicBlurEnabled") else true,
+            if (fields == appearanceV5Fields || fields == appearanceV6Fields) record.flag("lowPowerMode") else false,
+            if (fields == appearanceV5Fields || fields == appearanceV6Fields) record.flag("autoLowPower") else true,
+            if (fields == appearanceV5Fields || fields == appearanceV6Fields) record.int("lowPowerThresholdPercent") else 20,
+            if (fields == appearanceV6Fields) record.flag("globalHapticsEnabled") else true,
+            if (fields == appearanceV6Fields) record.flag("alwaysOnDisplay") else true,
+            if (fields == appearanceV6Fields) record.flag("theaterMode") else false)
         // 中性扩展必须继续使用原 envelope，保证旧 journal/current 的精确内容不变。
         if (fields == appearanceV2Fields && value.hasLegacyPlaybackDisplay) reject()
         if (fields == appearanceV3Fields && value.showVolumeButton) reject()
         if (fields == appearanceV4Fields && value.dynamicBlurEnabled) reject()
+        if (fields == appearanceV5Fields && value.hasLegacyPowerMode) reject()
+        if (fields == appearanceV6Fields && value.hasLegacyDisplayPolicy) reject()
         return value
     }
 

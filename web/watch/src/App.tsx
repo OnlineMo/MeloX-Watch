@@ -210,6 +210,8 @@ export default function App() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <a className="stage-btn no-underline" href="https://github.com/OnlineMo/MeloX-Watch" target="_blank"
+            rel="noopener noreferrer" referrerPolicy="no-referrer" aria-label="GitHub 仓库">GitHub</a>
           <div className="seg" role="group" aria-label="显示的屏幕形状">
             {MODES.map((m) => (
               <button type="button" key={m.id} aria-pressed={mode === m.id} onClick={() => setMode(m.id)}>

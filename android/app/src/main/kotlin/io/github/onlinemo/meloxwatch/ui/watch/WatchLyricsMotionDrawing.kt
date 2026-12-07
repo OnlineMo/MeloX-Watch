@@ -54,16 +54,21 @@ internal class WatchLyricsMotionDrawing(private var layer: GraphicsLayer?, priva
         awaiting = page == ProbePage.LYRICS && frame != null
     }
 
-    fun draw(scope: ContentDrawScope, page: ProbePageRuntime.PageBinding?, normalReady: Boolean) {
+    fun draw(scope: ContentDrawScope, page: ProbePageRuntime.PageBinding?, normalReady: Boolean, staticDrawing: Boolean = false) {
         val exact = layer
         val source = readScope()
         val size = IntSize(scope.size.width.toInt(), scope.size.height.toInt())
         val hardware = scope.drawContext.canvas.nativeCanvas.isHardwareAccelerated
-        if (!canPresent() || source == null) { clear(); return }
+        if (!canPresent()) { clear(); return }
+        if (source == null) {
+            clear()
+            if (staticDrawing || page?.visibleNow == true) scope.drawContent()
+            return
+        }
         if (exact == null || exact.isReleased || !hardware || size.width !in 1..2048 || size.height !in 1..2048 ||
             size.width.toLong() * size.height > 2L * 1024L * 1024L) {
             clear()
-            if (page?.visibleNow == true) scope.drawContent()
+            if (staticDrawing || page?.visibleNow == true) scope.drawContent()
             return
         }
         val saved = frame
@@ -76,11 +81,12 @@ internal class WatchLyricsMotionDrawing(private var layer: GraphicsLayer?, priva
             if (held != null && !held.rejected) {
                 with(scope) { drawLayer(exact) }
                 if (held.rejected) clear()
-            }
+            } else if (staticDrawing) scope.drawContent()
             return
         }
         if (!normalReady || page?.visibleNow != true) {
             if (page?.visibleNow == true) { clear(); scope.drawContent() }
+            else if (staticDrawing) scope.drawContent()
             return
         }
         val captured = Frame(source, page, Density(scope.density, scope.fontScale), scope.layoutDirection, size)

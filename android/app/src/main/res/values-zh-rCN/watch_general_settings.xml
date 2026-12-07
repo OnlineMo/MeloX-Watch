@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_global_haptics">触感反馈</string>
+    <string name="watch_global_haptics_help">点按与翻页按设备设置提供反馈；表冠触感使用独立开关。</string>
+    <string name="watch_always_on_display">始终显示</string>
+    <string name="watch_always_on_display_scope">应用在前台时，无操作两分钟后保持暗屏显示。系统息屏、锁屏和后台状态仍由系统管理；省电与剧院模式下不保持暗屏显示。</string>
+    <string name="watch_theater_mode">剧院模式</string>
+    <string name="watch_theater_mode_help">静音应用播放与提示音，播放进度继续，触感反馈保留；无操作后关闭显示。</string>
+</resources>

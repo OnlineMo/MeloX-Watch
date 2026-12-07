@@ -14,6 +14,7 @@ import io.github.onlinemo.meloxwatch.ui.themes.PlaybackBackgroundDisplay
 import io.github.onlinemo.meloxwatch.ui.themes.PlaybackBackgroundViewModel
 import io.github.onlinemo.meloxwatch.ui.watch.WatchWindowRuntime
 import io.github.onlinemo.meloxwatch.ui.watch.WatchWindowVisibility
+import io.github.onlinemo.meloxwatch.ui.watch.WatchDisplayState
 import io.github.onlinemo.meloxwatch.ui.watch.lyricsKeepBrightRequested
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -53,7 +54,9 @@ internal class ProbePageRuntime internal constructor(
         appearance: AppearanceViewModel,
         fonts: LyricsFontRuntime,
         background: PlaybackBackgroundViewModel,
-    ) : this(uiState, { window.visibility.value }, activityPresentation, object : Resources {
+    ) : this(uiState, {
+        window.visibility.value.let { if (window.displayState.value == WatchDisplayState.ACTIVE) it else it.copy(focused = false) }
+    }, activityPresentation, object : Resources {
         override val savedAppearance: AppearanceSnapshot get() = appearance.state.value.appearance
         override fun setForeground(value: Boolean) = appearance.setForeground(value)
         override fun setEditorVisible(value: Boolean) = appearance.setEditorVisible(value)
@@ -133,8 +136,9 @@ internal class ProbePageRuntime internal constructor(
             currentPage?.close()
             return
         }
-        // Window hide preserves the draft. Only actual navigation out of APPEARANCE exits it.
-        resources.setEditorVisible(uiState().page == ProbePage.APPEARANCE)
+        // 同一外观所有者处理外观和省电偏好；窗口隐藏保留草稿，实际离页退出编辑。
+        resources.setEditorVisible(uiState().page in setOf(ProbePage.APPEARANCE, ProbePage.SETTINGS_BATTERY,
+            ProbePage.SETTINGS_CONTROLS, ProbePage.SETTINGS_WATCH))
         if (ownsActivity()) resources.setForeground(windowVisibility().visible)
         refreshLyricsRequest()
     }

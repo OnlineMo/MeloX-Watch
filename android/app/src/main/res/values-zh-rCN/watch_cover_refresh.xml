@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_cover_refresh_scope">封面刷新范围</string>
+    <string name="watch_cover_refresh_current">当前完整列表</string>
+    <string name="watch_cover_refresh_all">全部已授权曲库</string>
+    <string name="watch_cover_refresh_action">刷新封面</string>
+</resources>

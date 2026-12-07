@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_cover_refresh_scope">Cover refresh range</string>
+    <string name="watch_cover_refresh_current">Current complete list</string>
+    <string name="watch_cover_refresh_all">All authorized local tracks</string>
+    <string name="watch_cover_refresh_action">Refresh covers</string>
+</resources>

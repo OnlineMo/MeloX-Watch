@@ -29,6 +29,9 @@ h1, h2, h3, p { margin: 0; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
 .brand-mark { width: 34px; height: 34px; display: grid; place-items: center; color: white; border-radius: 11px; background: linear-gradient(145deg, #ff6274, #f0243e); box-shadow: 0 6px 16px #f0243e30; }
 .preview-label { color: var(--label-secondary); font-size: 13px; }
+.preview-links { display: flex; align-items: center; gap: 14px; }
+.repository-link { display: inline-flex; min-height: 44px; align-items: center; padding: 0 14px; border-radius: 14px; color: var(--label); background: #ffffff99; text-decoration: none; font-size: 13px; font-weight: 600; }
+.repository-link:hover { background: white; }
 .app-shell { position: relative; width: 384px; height: min(772px, calc(100dvh - 110px)); min-height: 320px; margin: 0 auto 26px; padding: 9px; background: linear-gradient(160deg, #3a3a3c, #131315 45%, #26262a); border-radius: 46px; box-shadow: 0 30px 60px -18px #0000006b, inset 0 0 0 1px #ffffff14; }
 .phone-screen { isolation: isolate; position: relative; height: 100%; overflow: hidden; border-radius: 39px; background: #fff; }
 .phone-notch { position: absolute; z-index: 40; top: 16px; left: 50%; transform: translateX(-50%); width: 88px; height: 25px; border-radius: 999px; background: #000; pointer-events: none; }
@@ -163,8 +166,11 @@ dialog .button-row { margin: 18px 0 0; }
 .peer-id { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; }
 @media (max-width: 540px) {
   body { background: white; }
-  .desktop-header { display: none; }
-  .app-shell { width: 100%; height: 100dvh; min-height: 0; padding: 0; margin: 0; border-radius: 0; box-shadow: none; }
+  .desktop-header { height: 52px; padding: 4px 16px; background: var(--grouped); }
+  .desktop-header .brand { font-size: 13px; }
+  .desktop-header .brand-mark, .preview-label { display: none; }
+  .repository-link { padding-inline: 12px; }
+  .app-shell { width: 100%; height: calc(100dvh - 52px); min-height: 0; padding: 0; margin: 0; border-radius: 0; box-shadow: none; }
   .phone-screen { border-radius: 0; }
   .phone-notch { display: none; }
   .page-header { padding-top: max(40px, calc(env(safe-area-inset-top) + 20px)); }

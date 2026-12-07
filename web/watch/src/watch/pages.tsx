@@ -1,3 +1,5 @@
+import { LayoutNativeSettings, LibraryNativeSettings, PlaybackNativeSettings, NativePickerPage, NativePickerRow, RotaryNativeSettings } from "../settings/nativeSettingsControls";
+import { useNativeSettings } from "../settings/nativeSettings";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { engine } from "../audio/engine";
 import { haptic } from "../audio/haptics";
@@ -718,14 +720,18 @@ const PICKERS: Record<PickerKey, { title: string; options: { v: string; name: st
   },
 };
 
-function PickerRow({ id }: { id: PickerKey }) {
+function PickerRow({ id, disabled = false }: { id: PickerKey; disabled?: boolean }) {
   const { nav } = useWatch();
   const v = useStore((s) => s.settings[id]);
   const p = PICKERS[id];
-  return <Row title={p.title} sub={p.options.find((o) => o.v === v)?.name} chevron onClick={() => nav.push({ name: "picker", id })} />;
+  return <Row title={p.title} sub={p.options.find((o) => o.v === v)?.name} chevron disabled={disabled} dim={disabled} onClick={() => nav.push({ name: "picker", id })} />;
 }
 
 function PickerPage({ id }: { id: string }) {
+  return id.startsWith("native:") ? <NativePickerPage id={id.slice(7)} /> : <ReferencePickerPage id={id} />;
+}
+
+function ReferencePickerPage({ id }: { id: string }) {
   const { nav } = useWatch();
   const key = (id in PICKERS ? id : "wordAnim") as PickerKey;
   const v = useStore((s) => s.settings[key]);
@@ -781,6 +787,7 @@ function SetLibrary() {
   return (
     <Page title="音乐库">
       <LibraryToolsGroup />
+      <LibraryNativeSettings />
     </Page>
   );
 }
@@ -834,6 +841,7 @@ function SetPlayback() {
       <PickerRow id="prevBehavior" />
       <Foot>队列播完后，继续播放资料库中的其他歌曲。</Foot>
       <PlaybackBehaviorGroup />
+      <PlaybackNativeSettings />
     </Page>
   );
 }
@@ -851,6 +859,7 @@ function SetAppearance() {
       <ToggleRow title="暂停时缩小封面" on={s.shrinkPaused} onChange={(v) => set("shrinkPaused", v)} />
       <ToggleRow title="显示歌手" on={s.showArtist} onChange={(v) => set("showArtist", v)} />
       <Foot>外观更改会立即应用到正在播放界面；在线与本机曲目共用。</Foot>
+      <LayoutNativeSettings />
     </Page>
   );
 }
@@ -898,14 +907,17 @@ function SetLyrics() {
 function SetControls() {
   const { shape } = useWatch();
   const s = useStore((st) => st.settings);
+  const native = useNativeSettings();
   const round = shape === "round";
   return (
     <Page title="播放器控件">
       <Sec>进度</Sec>
       <ToggleRow title="显示进度条" on={s.showProgress} onChange={(v) => player.setSetting("showProgress", v)} />
       <Foot>{round ? "圆屏：播放进度沿屏幕边缘的表圈走一圈。" : "方屏：播放进度环绕封面描边一周。"}关闭后，仅在拖动进度时临时显示。</Foot>
+      <NativePickerRow id="progressGesture" />
       <Sec>{round ? "数码表冠与表圈" : "数码表冠"}</Sec>
-      <PickerRow id="crownAction" />
+      <RotaryNativeSettings />
+      <PickerRow id="crownAction" disabled={!native.rotaryEnabled} />
       <Foot>在“正在播放”页转动{round ? "表冠或旋转表圈" : "表冠"}时执行的操作。</Foot>
       <Sec>音量</Sec>
       <ToggleRow title="显示音量按钮" on={s.volButton} onChange={(v) => player.setSetting("volButton", v)} />

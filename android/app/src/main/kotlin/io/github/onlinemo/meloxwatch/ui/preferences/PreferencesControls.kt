@@ -2,17 +2,15 @@ package io.github.onlinemo.meloxwatch.ui.preferences
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.preferences.PreferencesFailure
 import io.github.onlinemo.meloxwatch.data.preferences.PreferencesField
@@ -27,261 +25,188 @@ import io.github.onlinemo.meloxwatch.model.RotaryAction
 import io.github.onlinemo.meloxwatch.model.RotaryOrientation
 import io.github.onlinemo.meloxwatch.model.ScreenShape
 import io.github.onlinemo.meloxwatch.model.SongTapPolicy
-import io.github.onlinemo.meloxwatch.model.UserPreferencesDraft
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.WatchSymbol
+import io.github.onlinemo.meloxwatch.ui.watch.watchIconSize
+import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
+import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSwitchRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPreferenceFoot
+import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
+import io.github.onlinemo.meloxwatch.ui.watch.WatchSettingSlider
+import io.github.onlinemo.meloxwatch.ui.watch.WatchStaticListItem
 import io.github.onlinemo.meloxwatch.ui.storage.StorageControls
+import kotlin.math.roundToInt
 
 internal enum class PreferencesSection { OVERVIEW, GENERAL, AUDIO, PLAYBACK, CONTROLS, LIBRARY, STORAGE }
 
-/** 放入宿主的可滚动 item；宿主负责标题、真实窗口避让与导航 enterEditor/clearDraft。 */
-@Composable
-internal fun PreferencesControls(
+/** Each setting is a real scrolling row; persistence and recovery keep the existing editor owner. */
+internal fun LazyListScope.watchPreferencesControls(
+    state: PreferencesEditorState,
     viewModel: PreferencesViewModel,
     onCancel: () -> Unit,
+    section: PreferencesSection,
     onBluetoothLyrics: () -> Unit = {},
-    initialSection: PreferencesSection = PreferencesSection.OVERVIEW,
-    showSectionNavigation: Boolean = true,
     controlsDisplayEntries: @Composable () -> Unit = {},
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var sectionName by rememberSaveable(initialSection, showSectionNavigation) { mutableStateOf(initialSection.name) }
-    var showSavedValues by rememberSaveable(initialSection, showSectionNavigation) { mutableStateOf(false) }
-    val section = if (showSectionNavigation) {
-        PreferencesSection.entries.firstOrNull { it.name == sectionName } ?: initialSection
-    } else initialSection
-    val requiresSavedValues = state.failure != null || state.hasConflict || state.storage !is PreferencesState.Ready ||
+    val prefix = "preferences:${section.name}"
+    val needsRecovery = state.failure != null || state.hasConflict || state.storage !is PreferencesState.Ready ||
         (state.storage as? PreferencesState.Ready)?.recovery != null
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        StorageStatus(state, onRetryRead = viewModel::retryRead)
-        EditorStatus(state, onReload = viewModel::reloadCurrentValues)
-        if (showSectionNavigation && section != PreferencesSection.OVERVIEW) {
-            PreferenceButton(stringResource(R.string.prefs_back_to_sections)) { sectionName = PreferencesSection.OVERVIEW.name }
+    if (needsRecovery || state.isSaving) item(key = "$prefix:status", contentType = WatchStaticListItem) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            StorageStatus(state, viewModel::retryRead)
+            EditorStatus(state, viewModel::reloadCurrentValues)
         }
-        if (showSectionNavigation && section == PreferencesSection.OVERVIEW) {
-            PreferenceButton(stringResource(R.string.storage_title)) { sectionName = PreferencesSection.STORAGE.name }
+    }
+    val draft = state.draft
+    if (!state.isEditing || draft == null) return
+    val enabled = state.canEdit
+    val picker = state.picker
+    if (picker != null) {
+        preferencesPickerContent(state, viewModel, picker)
+        return
+    }
+    when (section) {
+        PreferencesSection.GENERAL -> Unit
+        PreferencesSection.LIBRARY -> {
+            preferenceSection("$prefix:display-title", R.string.native_settings_display_artwork)
+            item(key = "$prefix:layout") { PreferencePickerRow(PreferencesPicker.LIBRARY_LAYOUT,
+                stringResource(if (draft.libraryLayout == LibraryLayout.LIST) R.string.library_list else R.string.library_grid), enabled, viewModel) }
+            item(key = "$prefix:artwork") { PreferencePickerRow(PreferencesPicker.ARTWORK_PATH,
+                stringResource(if (draft.artworkReadPath == ArtworkReadPath.SYSTEM_THUMBNAIL) R.string.library_artwork_system else R.string.library_artwork_local), enabled, viewModel) }
         }
-        if (section == PreferencesSection.STORAGE) StorageControls()
-        if (!requiresSavedValues) {
-            PreferenceButton(stringResource(if (showSavedValues) R.string.prefs_hide_saved_values else R.string.prefs_show_saved_values)) {
-                showSavedValues = !showSavedValues
+        PreferencesSection.PLAYBACK -> {
+            preferenceSection("$prefix:local", R.string.watch_settings_local_files)
+            item(key = "$prefix:position") { PreferenceToggle(stringResource(R.string.prefs_restore_position), draft.restorePosition, enabled) {
+                viewModel.setRestorePosition(it)
+                viewModel.saveDraft()
+            } }
+            preferenceFoot("$prefix:position-help", R.string.prefs_restore_position_scope)
+            preferenceSection("$prefix:system-title", R.string.native_settings_system_control)
+            item(key = "$prefix:buttons") { PreferenceToggle(stringResource(R.string.native_settings_media_buttons), draft.mediaButtonsEnabled, enabled) {
+                viewModel.setMediaButtonsEnabled(it)
+                viewModel.saveDraft()
+            } }
+            item(key = "$prefix:focus") { PreferenceToggle(stringResource(R.string.native_settings_audio_focus), draft.audioFocusManagement, enabled) {
+                viewModel.setAudioFocusManagement(it)
+                viewModel.saveDraft()
+            } }
+            item(key = "$prefix:tap") { PreferencePickerRow(PreferencesPicker.SONG_TAP, tapPolicyLabel(draft.songTapPolicy), enabled, viewModel) }
+            item(key = "$prefix:sleep") { PreferenceToggle(stringResource(R.string.native_settings_timer_summary), draft.controls.sleepTimerSummary, enabled) {
+                viewModel.setSleepTimerSummary(it)
+                viewModel.saveDraft()
+            } }
+            item(key = "$prefix:bluetooth-lyrics") { PreferenceButton(stringResource(R.string.bluetooth_lyrics_title), onClick = onBluetoothLyrics) }
+        }
+        PreferencesSection.AUDIO -> {
+            item(key = "$prefix:backend") { PreferencePickerRow(PreferencesPicker.BACKEND, backendLabel(draft.playbackBackend), enabled, viewModel) }
+            preferenceFoot("$prefix:backend-help", R.string.prefs_backend_scope)
+            item(key = "$prefix:speed", contentType = WatchStaticListItem) {
+                WatchSettingSlider(stringResource(R.string.prefs_playback_speed), stringResource(R.string.watch_settings_speed_format, draft.playbackSpeedTenths / 10f),
+                    draft.playbackSpeedTenths.toFloat(), PlaybackPreferenceLimits.MIN_SPEED_TENTHS.toFloat()..PlaybackPreferenceLimits.MAX_SPEED_TENTHS.toFloat(),
+                    1f, enabled, onValueChange = { viewModel.setPlaybackSpeedTenths(it.roundToInt()) }, onValueChangeFinished = { viewModel.saveDraft() })
+            }
+            item(key = "$prefix:gapless") { PreferenceToggle(stringResource(R.string.prefs_gapless), draft.gaplessPlayback, enabled) {
+                viewModel.setGaplessPlayback(it)
+                viewModel.saveDraft()
+            } }
+        }
+        PreferencesSection.CONTROLS -> {
+            preferenceSection("$prefix:progress-title", R.string.native_settings_progress)
+            item(key = "$prefix:progress") { PreferenceToggle(stringResource(R.string.native_settings_show_progress), draft.controls.showMainProgress, enabled) {
+                viewModel.setMainProgressVisible(it)
+                viewModel.saveDraft()
+            } }
+            item(key = "$prefix:gesture") { PreferencePickerRow(PreferencesPicker.PROGRESS_GESTURE, progressGestureLabel(draft.controls.progressGesture), enabled, viewModel) }
+            preferenceSection("$prefix:rotary-title", R.string.native_settings_rotary)
+            item(key = "$prefix:rotary") { PreferenceToggle(stringResource(R.string.native_settings_rotary_enabled), draft.controls.rotaryEnabled, enabled) {
+                viewModel.setRotaryEnabled(it)
+                viewModel.saveDraft()
+            } }
+            item(key = "$prefix:rotary-action") { PreferencePickerRow(PreferencesPicker.ROTARY_ACTION, rotaryActionLabel(draft.controls.rotaryAction), enabled && draft.controls.rotaryEnabled, viewModel) }
+            item(key = "$prefix:direction") { PreferencePickerRow(PreferencesPicker.ROTARY_DIRECTION, rotaryOrientationLabel(draft.controls.rotaryOrientation), enabled && draft.controls.rotaryEnabled, viewModel) }
+            item(key = "$prefix:rotary-haptics") { PreferenceToggle(stringResource(R.string.native_settings_rotary_haptics), draft.controls.rotaryHaptics, enabled && draft.controls.rotaryEnabled) {
+                viewModel.setRotaryHaptics(it)
+                viewModel.saveDraft()
+            } }
+            item(key = "$prefix:playback-display", contentType = WatchStaticListItem) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) { controlsDisplayEntries() }
             }
         }
-        if (requiresSavedValues || showSavedValues) CurrentPreferences(state)
-        val draft = state.draft
-        if (section == PreferencesSection.CONTROLS && (!state.isEditing || draft == null)) controlsDisplayEntries()
-        if (state.isEditing && draft != null && section != PreferencesSection.STORAGE) {
-            Heading(stringResource(R.string.prefs_edit_values))
-            when (section) {
-                PreferencesSection.OVERVIEW -> if (showSectionNavigation) {
-                    PreferenceButton(stringResource(R.string.prefs_section_general)) { sectionName = PreferencesSection.GENERAL.name }
-                    PreferenceButton(stringResource(R.string.prefs_playback_backend)) { sectionName = PreferencesSection.AUDIO.name }
-                    PreferenceButton(stringResource(R.string.prefs_section_playback)) { sectionName = PreferencesSection.PLAYBACK.name }
-                    PreferenceButton(stringResource(R.string.prefs_section_controls)) { sectionName = PreferencesSection.CONTROLS.name }
-                    PreferenceButton(stringResource(R.string.library_title)) { sectionName = PreferencesSection.LIBRARY.name }
-                }
-                PreferencesSection.GENERAL -> GeneralSettingsEditor(draft, state.canEdit, viewModel)
-                PreferencesSection.AUDIO -> AudioSettingsEditor(draft, state.canEdit, viewModel)
-                PreferencesSection.PLAYBACK -> {
-                    PlaybackSettingsEditor(draft, state.canEdit, viewModel)
-                    PreferenceButton(stringResource(R.string.bluetooth_lyrics_title), onClick = onBluetoothLyrics)
-                }
-                PreferencesSection.CONTROLS -> {
-                    ControlsSettingsEditor(draft, state.canEdit, viewModel)
-                    controlsDisplayEntries()
-                }
-                PreferencesSection.LIBRARY -> LibrarySettingsEditor(draft, state.canEdit, viewModel)
-                PreferencesSection.STORAGE -> Unit
-            }
-            Explanation(stringResource(R.string.prefs_save_scope))
-            if (state.confirmReset) {
-                WatchText(stringResource(R.string.prefs_reset_question), primary = true)
-                PreferenceButton(
-                    stringResource(R.string.prefs_reset_confirm),
-                    enabled = state.canConfirmReset,
-                    onClick = viewModel::confirmReset,
-                )
-                PreferenceButton(stringResource(R.string.prefs_reset_cancel), onClick = viewModel::cancelReset)
-            } else {
-                val retrySave = state.failure == PreferencesFailure.IO &&
-                    state.failedOperation == PreferencesEditOperation.SAVE
-                PreferenceButton(
-                    stringResource(if (retrySave) R.string.prefs_retry_save else R.string.prefs_save),
-                    enabled = state.canEdit,
-                    primary = true,
-                    onClick = viewModel::saveDraft,
-                )
-                val retryReset = state.failure == PreferencesFailure.IO &&
-                    state.failedOperation == PreferencesEditOperation.RESET
-                PreferenceButton(
-                    stringResource(if (retryReset) R.string.prefs_retry_reset else R.string.prefs_reset),
-                    enabled = state.canEdit,
-                    onClick = viewModel::requestReset,
-                )
-            }
-        } else if (section != PreferencesSection.STORAGE) {
-            Explanation(stringResource(R.string.prefs_wait_for_settings))
+        PreferencesSection.STORAGE -> {
+            item(key = "$prefix:storage", contentType = WatchStaticListItem) { StorageControls() }
+            watchPreferencesResetControls(state, viewModel)
         }
-        PreferenceButton(stringResource(R.string.prefs_cancel_edit), enabled = !state.isSaving) {
-            viewModel.clearDraft()
-            onCancel()
+        PreferencesSection.OVERVIEW -> Unit
+    }
+    if (state.failure == PreferencesFailure.IO && state.failedOperation == PreferencesEditOperation.SAVE) {
+        item(key = "$prefix:retry-save") { PreferenceButton(stringResource(R.string.prefs_retry_save), enabled, primary = true, onClick = viewModel::saveDraft) }
+    }
+}
+private fun LazyListScope.preferenceSection(key: String, title: Int) {
+    item(key = key, contentType = WatchStaticListItem) { WatchSectionTitle(stringResource(title)) }
+}
+
+private fun LazyListScope.preferenceFoot(key: String, text: Int) {
+    item(key = key, contentType = WatchStaticListItem) { WatchPreferenceFoot(stringResource(text)) }
+}
+
+@Composable
+private fun PreferencePickerRow(kind: PreferencesPicker, value: String, enabled: Boolean, model: PreferencesViewModel) {
+    WatchContentRow(enabled = enabled, onClick = { model.openPicker(kind) }) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(watchSpacing(9.dp))) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(watchSpacing(1.dp))) {
+                WatchText(preferencesPickerTitle(kind), primary = true, enabled = enabled)
+                WatchText(value, enabled = enabled)
+            }
+            WatchSymbol(WatchGlyph.CHEVRON, LocalWatchThemeColors.current.secondary, Modifier.size(watchIconSize(12.dp)))
         }
     }
 }
 
-@Composable
-private fun GeneralSettingsEditor(draft: UserPreferencesDraft, enabled: Boolean, viewModel: PreferencesViewModel) {
-    Heading(stringResource(R.string.prefs_screen_shape))
-    Explanation(stringResource(R.string.prefs_screen_shape_scope))
-    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        ScreenShape.entries.forEach { shape ->
-            PreferenceChoice(shapeLabel(shape), draft.screenShape == shape, enabled) { viewModel.setScreenShape(shape) }
-        }
+private fun LazyListScope.preferencesPickerContent(state: PreferencesEditorState, model: PreferencesViewModel, ticket: PreferencesPickerTicket) {
+    val draft = state.draft ?: return
+    fun option(key: String, selected: Boolean, title: @Composable () -> String, change: () -> Unit) {
+        item(key = "picker:${ticket.kind}:$key") { PreferenceChoice(title(), selected, state.canEdit) { model.confirmPicker(ticket, change) } }
     }
-    PreferenceToggle(stringResource(R.string.prefs_rotary_haptics), draft.controls.rotaryHaptics, enabled, viewModel::setRotaryHaptics)
+    when (ticket.kind) {
+        PreferencesPicker.SONG_TAP -> SongTapPolicy.entries.forEach { value -> option(value.name, draft.songTapPolicy == value,
+            { tapPolicyLabel(value) }) { model.setSongTapPolicy(value) } }
+        PreferencesPicker.BACKEND -> PlaybackBackendKind.entries.forEach { value -> option(value.name, draft.playbackBackend == value,
+            { backendLabel(value) }) { model.setPlaybackBackend(value) } }
+        PreferencesPicker.ROTARY_ACTION -> RotaryAction.entries.forEach { value -> option(value.name, draft.controls.rotaryAction == value,
+            { rotaryActionLabel(value) }) { model.setRotaryAction(value) } }
+        PreferencesPicker.ROTARY_DIRECTION -> RotaryOrientation.entries.forEach { value -> option(value.name, draft.controls.rotaryOrientation == value,
+            { rotaryOrientationLabel(value) }) { model.setRotaryOrientation(value) } }
+        PreferencesPicker.PROGRESS_GESTURE -> ProgressGestureMode.entries.forEach { value -> option(value.name, draft.controls.progressGesture == value,
+            { progressGestureLabel(value) }) { model.setProgressGesture(value) } }
+        PreferencesPicker.LIBRARY_LAYOUT -> LibraryLayout.entries.forEach { value -> option(value.name, draft.libraryLayout == value,
+            { stringResource(if (value == LibraryLayout.LIST) R.string.library_list else R.string.library_grid) }) { model.setLibraryLayout(value) } }
+        PreferencesPicker.ARTWORK_PATH -> ArtworkReadPath.entries.forEach { value -> option(value.name, draft.artworkReadPath == value,
+            { stringResource(if (value == ArtworkReadPath.SYSTEM_THUMBNAIL) R.string.library_artwork_system else R.string.library_artwork_local) }) { model.setArtworkReadPath(value) } }
+        PreferencesPicker.SCREEN_SHAPE -> ScreenShape.entries.forEach { value -> option(value.name, draft.screenShape == value,
+            { shapeLabel(value) }) { model.setScreenShape(value) } }
+    }
+    if (state.failure == PreferencesFailure.IO && state.failedOperation == PreferencesEditOperation.SAVE) {
+        item(key = "picker:retry-save") { PreferenceButton(stringResource(R.string.prefs_retry_save), state.canEdit, primary = true, onClick = model::saveDraft) }
+    }
 }
 
-@Composable
-private fun LibrarySettingsEditor(draft: UserPreferencesDraft, enabled: Boolean, viewModel: PreferencesViewModel) {
-    Heading(stringResource(R.string.library_layout))
-    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        LibraryLayout.entries.forEach { layout ->
-            PreferenceChoice(stringResource(if (layout == LibraryLayout.LIST) R.string.library_list else R.string.library_grid),
-                draft.libraryLayout == layout, enabled) { viewModel.setLibraryLayout(layout) }
-        }
+internal fun LazyListScope.watchPreferencesResetControls(state: PreferencesEditorState, model: PreferencesViewModel) {
+    preferenceSection("settings:reset-section", R.string.native_settings_section)
+    item(key = "settings:reset") { PreferenceButton(stringResource(if (state.confirmReset)
+        R.string.native_settings_reset_confirm else R.string.native_settings_reset),
+        if (state.confirmReset) state.canConfirmReset else state.canEdit, primary = state.confirmReset,
+        onClick = if (state.confirmReset) model::confirmReset else model::requestReset) }
+    if (state.confirmReset) {
+        preferenceFoot("settings:reset-question", R.string.prefs_reset_question)
+        item(key = "settings:reset-cancel") { PreferenceButton(stringResource(R.string.lyrics_settings_cancel), onClick = model::cancelReset) }
     }
-    Explanation(stringResource(R.string.library_grid_scope))
-    Heading(stringResource(R.string.library_artwork_path))
-    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        ArtworkReadPath.entries.forEach { path ->
-            PreferenceChoice(stringResource(if (path == ArtworkReadPath.SYSTEM_THUMBNAIL) R.string.library_artwork_system
-                else R.string.library_artwork_local), draft.artworkReadPath == path, enabled) { viewModel.setArtworkReadPath(path) }
-        }
-    }
-    Explanation(stringResource(R.string.library_artwork_scope))
-}
-
-@Composable
-private fun CurrentPreferences(state: PreferencesEditorState) {
-    val heading = when (val storage = state.storage) {
-        is PreferencesState.Ready -> R.string.prefs_current_values
-        is PreferencesState.Unavailable -> if (storage.lastKnown == null) {
-            R.string.prefs_temporary_values
-        } else {
-            R.string.prefs_last_known_values
-        }
-        PreferencesState.Loading -> R.string.prefs_temporary_values
-    }
-    Heading(stringResource(heading))
-    Explanation(
-        stringResource(
-            R.string.prefs_restore_position_value,
-            stringResource(if (state.effective.restorePosition) R.string.prefs_on else R.string.prefs_off),
-        ),
-    )
-    Explanation(stringResource(R.string.prefs_screen_shape_value, shapeLabel(state.effective.screenShape)))
-    Explanation(stringResource(R.string.library_layout_value, stringResource(
-        if (state.effective.libraryLayout == LibraryLayout.LIST) R.string.library_list else R.string.library_grid,
-    )))
-    Explanation(stringResource(R.string.library_artwork_value, stringResource(
-        if (state.effective.artworkReadPath == ArtworkReadPath.SYSTEM_THUMBNAIL) {
-            R.string.library_artwork_system
-        } else R.string.library_artwork_local,
-    )))
-    Explanation(stringResource(R.string.prefs_song_tap_value, tapPolicyLabel(state.effective.songTapPolicy)))
-    Explanation(stringResource(R.string.prefs_playback_backend_value, backendLabel(state.effective.playbackBackend)))
-    Explanation(stringResource(R.string.prefs_playback_speed_value, state.effective.playbackSpeedTenths / 10f))
-    Explanation(stringResource(R.string.prefs_media_buttons_value, onOffLabel(state.effective.mediaButtonsEnabled)))
-    Explanation(stringResource(R.string.prefs_audio_focus_value, onOffLabel(state.effective.audioFocusManagement)))
-    Explanation(stringResource(R.string.prefs_gapless_value, onOffLabel(state.effective.gaplessPlayback)))
-    val controls = state.effective.controls
-    Explanation(stringResource(R.string.prefs_rotary_value, onOffLabel(controls.rotaryEnabled),
-        rotaryActionLabel(controls.rotaryAction), rotaryOrientationLabel(controls.rotaryOrientation)))
-    Explanation(stringResource(R.string.prefs_rotary_haptics_value, onOffLabel(controls.rotaryHaptics)))
-    Explanation(stringResource(R.string.prefs_main_progress_value, onOffLabel(controls.showMainProgress),
-        progressGestureLabel(controls.progressGesture)))
-    Explanation(stringResource(R.string.prefs_sleep_summary_value, onOffLabel(controls.sleepTimerSummary)))
-}
-
-@Composable
-private fun PlaybackSettingsEditor(draft: UserPreferencesDraft, enabled: Boolean, viewModel: PreferencesViewModel) {
-    PreferenceToggle(stringResource(R.string.prefs_restore_position), draft.restorePosition, enabled, viewModel::setRestorePosition)
-    Explanation(stringResource(R.string.prefs_restore_position_scope))
-    Heading(stringResource(R.string.prefs_song_tap))
-    Column(Modifier.fillMaxWidth().selectableGroup()) {
-        SongTapPolicy.entries.forEach { policy ->
-            PreferenceChoice(tapPolicyLabel(policy), draft.songTapPolicy == policy, enabled) {
-                viewModel.setSongTapPolicy(policy)
-            }
-        }
-    }
-    Explanation(stringResource(R.string.prefs_song_tap_scope))
-}
-
-@Composable
-private fun AudioSettingsEditor(draft: UserPreferencesDraft, enabled: Boolean, viewModel: PreferencesViewModel) {
-    Heading(stringResource(R.string.prefs_playback_backend))
-    Column(Modifier.fillMaxWidth().selectableGroup()) {
-        PlaybackBackendKind.entries.forEach { backend ->
-            PreferenceChoice(backendLabel(backend), draft.playbackBackend == backend, enabled) {
-                viewModel.setPlaybackBackend(backend)
-            }
-        }
-    }
-    Explanation(stringResource(R.string.prefs_backend_scope))
-    Heading(stringResource(R.string.prefs_playback_speed_value, draft.playbackSpeedTenths / 10f))
-    PreferenceButton(stringResource(R.string.prefs_speed_slower),
-        enabled = enabled && draft.playbackSpeedTenths > PlaybackPreferenceLimits.MIN_SPEED_TENTHS) {
-        viewModel.setPlaybackSpeedTenths(draft.playbackSpeedTenths - 1)
-    }
-    PreferenceButton(stringResource(R.string.prefs_speed_faster),
-        enabled = enabled && draft.playbackSpeedTenths < PlaybackPreferenceLimits.MAX_SPEED_TENTHS) {
-        viewModel.setPlaybackSpeedTenths(draft.playbackSpeedTenths + 1)
-    }
-    PreferenceButton(stringResource(R.string.prefs_speed_normal),
-        enabled = enabled && draft.playbackSpeedTenths != PlaybackPreferenceLimits.DEFAULT_SPEED_TENTHS) {
-        viewModel.setPlaybackSpeedTenths(PlaybackPreferenceLimits.DEFAULT_SPEED_TENTHS)
-    }
-    Explanation(stringResource(R.string.prefs_speed_scope))
-    PreferenceToggle(stringResource(R.string.prefs_gapless), draft.gaplessPlayback, enabled, viewModel::setGaplessPlayback)
-    Explanation(stringResource(R.string.prefs_gapless_scope))
-    PreferenceToggle(stringResource(R.string.prefs_media_buttons), draft.mediaButtonsEnabled, enabled, viewModel::setMediaButtonsEnabled)
-    Explanation(stringResource(R.string.prefs_media_buttons_scope))
-    PreferenceToggle(stringResource(R.string.prefs_audio_focus), draft.audioFocusManagement, enabled, viewModel::setAudioFocusManagement)
-    Explanation(stringResource(R.string.prefs_audio_focus_scope))
-}
-
-@Composable
-private fun ControlsSettingsEditor(draft: UserPreferencesDraft, enabled: Boolean, viewModel: PreferencesViewModel) {
-    val controls = draft.controls
-    Heading(stringResource(R.string.prefs_main_progress))
-    PreferenceToggle(stringResource(R.string.prefs_main_progress), controls.showMainProgress, enabled, viewModel::setMainProgressVisible)
-    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        ProgressGestureMode.entries.forEach { mode ->
-            PreferenceChoice(progressGestureLabel(mode), controls.progressGesture == mode, enabled) { viewModel.setProgressGesture(mode) }
-        }
-    }
-    Explanation(stringResource(R.string.prefs_progress_scope))
-    Heading(stringResource(R.string.prefs_rotary))
-    PreferenceToggle(stringResource(R.string.prefs_rotary), controls.rotaryEnabled, enabled, viewModel::setRotaryEnabled)
-    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        RotaryAction.entries.forEach { action ->
-            PreferenceChoice(rotaryActionLabel(action), controls.rotaryAction == action, enabled) { viewModel.setRotaryAction(action) }
-        }
-    }
-    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        RotaryOrientation.entries.forEach { orientation ->
-            PreferenceChoice(rotaryOrientationLabel(orientation), controls.rotaryOrientation == orientation, enabled) {
-                viewModel.setRotaryOrientation(orientation)
-            }
-        }
-    }
-    Explanation(stringResource(R.string.prefs_rotary_scope))
-    Heading(stringResource(R.string.prefs_sleep_summary))
-    PreferenceToggle(stringResource(R.string.prefs_sleep_summary), controls.sleepTimerSummary, enabled, viewModel::setSleepTimerSummary)
-    Explanation(stringResource(R.string.prefs_sleep_summary_scope))
 }
 
 @Composable
@@ -303,30 +228,27 @@ private fun tapPolicyLabel(policy: SongTapPolicy): String = stringResource(when 
 
 @Composable
 private fun backendLabel(backend: PlaybackBackendKind): String = stringResource(when (backend) {
-    PlaybackBackendKind.MEDIA3 -> R.string.prefs_backend_media3
-    PlaybackBackendKind.SYSTEM_MEDIA_PLAYER -> R.string.prefs_backend_system
+    PlaybackBackendKind.MEDIA3 -> R.string.native_settings_backend_media3
+    PlaybackBackendKind.SYSTEM_MEDIA_PLAYER -> R.string.native_settings_backend_system
 })
 
 @Composable
-private fun onOffLabel(enabled: Boolean): String = stringResource(if (enabled) R.string.prefs_on else R.string.prefs_off)
-
-@Composable
 private fun rotaryActionLabel(action: RotaryAction): String = stringResource(when (action) {
-    RotaryAction.MEDIA_VOLUME -> R.string.prefs_rotary_volume
-    RotaryAction.SEEK -> R.string.prefs_rotary_seek
-    RotaryAction.TRACK -> R.string.prefs_rotary_track
+    RotaryAction.MEDIA_VOLUME -> R.string.native_settings_rotary_volume
+    RotaryAction.SEEK -> R.string.native_settings_rotary_seek
+    RotaryAction.TRACK -> R.string.native_settings_rotary_track
 })
 
 @Composable
 private fun rotaryOrientationLabel(orientation: RotaryOrientation): String = stringResource(when (orientation) {
-    RotaryOrientation.NORMAL -> R.string.prefs_rotary_normal
+    RotaryOrientation.NORMAL -> R.string.native_settings_rotary_normal
     RotaryOrientation.REVERSED -> R.string.prefs_rotary_reversed
 })
 
 @Composable
 private fun progressGestureLabel(mode: ProgressGestureMode): String = stringResource(when (mode) {
-    ProgressGestureMode.DRAG_TO_COMMIT -> R.string.prefs_progress_drag
-    ProgressGestureMode.TAP_TO_SEEK -> R.string.prefs_progress_tap
+    ProgressGestureMode.DRAG_TO_COMMIT -> R.string.native_settings_progress_drag
+    ProgressGestureMode.TAP_TO_SEEK -> R.string.native_settings_progress_tap
 })
 
 @Composable
@@ -458,8 +380,8 @@ private fun recoveryFields(fields: Set<PreferencesField>): String {
 private fun shapeLabel(shape: ScreenShape): String = stringResource(
     when (shape) {
         ScreenShape.AUTO -> R.string.prefs_shape_auto
-        ScreenShape.ROUND -> R.string.prefs_shape_round
-        ScreenShape.RECTANGULAR -> R.string.prefs_shape_rectangle
+        ScreenShape.ROUND -> R.string.native_settings_shape_round
+        ScreenShape.RECTANGULAR -> R.string.native_settings_shape_rectangular
     },
 )
 
@@ -471,11 +393,6 @@ private fun Explanation(text: String) {
 @Composable
 private fun ErrorText(text: String) {
     WatchText(text, error = true)
-}
-
-@Composable
-private fun Heading(text: String) {
-    WatchText(text, primary = true)
 }
 
 @Composable

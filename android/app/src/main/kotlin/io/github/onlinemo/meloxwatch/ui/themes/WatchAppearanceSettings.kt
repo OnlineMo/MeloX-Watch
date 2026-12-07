@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.onlinemo.meloxwatch.R
@@ -36,6 +37,8 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchSettingStepper
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSettingTitle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSwitchRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPreferenceFoot
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchListRound
 
 enum class AppearanceSection { OVERVIEW, THEMES, BACKGROUND, LAYOUT }
 
@@ -53,8 +56,9 @@ fun WatchAppearanceSettings(
     onSectionChange: (AppearanceSection) -> Unit,
     modifier: Modifier = Modifier,
     hostOwnsHeader: Boolean = false,
+    onOpenLanguagePicker: () -> Unit = {},
 ) {
-    if (!visible) return
+    if (!visible && !io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackDrawing.current) return
     var showSavedValues by rememberSaveable { mutableStateOf(false) }
     var confirmRecovery by remember(state.appearance.recoveryToken) { mutableStateOf(false) }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -96,6 +100,10 @@ fun WatchAppearanceSettings(
             WatchActionRow(stringResource(R.string.appearance_sections)) { onSectionChange(AppearanceSection.OVERVIEW) }
         }
         if (section == AppearanceSection.OVERVIEW) {
+            WatchNavigationRow(stringResource(R.string.watch_appearance_ui_scale_title), WatchGlyph.SETTINGS,
+                detail = state.appearance.settings?.options?.let {
+                    stringResource(R.string.watch_appearance_ui_scale_saved, it.scalePercent)
+                }) { onSectionChange(AppearanceSection.LAYOUT) }
             CurrentThemeValue(state)
             if (state.background.settings != null) WatchText(stringResource(R.string.appearance_saved_background,
                 stringResource(backgroundModeLabel(state.background.effective.mode))))
@@ -117,7 +125,7 @@ fun WatchAppearanceSettings(
             when (section) {
                 AppearanceSection.THEMES -> ThemeSettings(state, model, onLaunchPicker)
                 AppearanceSection.BACKGROUND -> BackgroundSettings(state, model, onLaunchPicker)
-                AppearanceSection.LAYOUT -> LayoutSettings(state, model, onOpenScreenShape)
+                AppearanceSection.LAYOUT -> LayoutSettings(state, model, onOpenScreenShape, onOpenLanguagePicker)
                 AppearanceSection.OVERVIEW -> Unit
             }
         }
@@ -131,7 +139,39 @@ fun WatchAppearanceSettings(
 
 /** 控件页读取同一份已保存外观；编辑仍进入原资源与草稿所有者。 */
 @Composable
-fun WatchPlaybackDisplayEntries(state: AppearanceEditorState, enabled: Boolean, onOpen: () -> Unit) {
+fun WatchPlaybackDisplayEntries(state: AppearanceEditorState, enabled: Boolean, model: AppearanceViewModel? = null, onOpen: () -> Unit) {
+    if (model != null) {
+        val options = state.draftAppearance
+        val editable = enabled && state.editable
+        val round = LocalWatchListRound.current ?: LocalConfiguration.current.isScreenRound
+        WatchSectionTitle(stringResource(R.string.watch_settings_volume))
+        WatchSwitchRow(stringResource(R.string.appearance_show_volume_button), options.showVolumeButton, editable) {
+            if (model.changeAppearance(options.copy(showVolumeButton = it))) model.saveAppearance()
+        }
+        WatchPreferenceFoot(stringResource(if (round) R.string.watch_controls_volume_help_round else R.string.watch_controls_volume_help_square))
+        WatchSectionTitle(stringResource(R.string.watch_settings_local_list))
+        WatchSwitchRow(stringResource(R.string.appearance_compact_title), options.compactPlaybackTitle, editable) {
+            if (model.changeAppearance(options.copy(compactPlaybackTitle = it))) model.saveAppearance()
+        }
+        WatchSwitchRow(stringResource(R.string.appearance_lyrics_bright), options.lyricsKeepBright, editable) {
+            if (model.changeAppearance(options.copy(lyricsKeepBright = it))) model.saveAppearance()
+        }
+        WatchPreferenceFoot(stringResource(R.string.watch_controls_compact_title_help))
+        WatchSwitchRow(stringResource(R.string.appearance_dynamic_blur), options.dynamicBlurEnabled, editable) {
+            if (model.changeAppearance(options.copy(dynamicBlurEnabled = it))) model.saveAppearance()
+        }
+        WatchNavigationRow(stringResource(R.string.watch_appearance_ui_scale_title), WatchGlyph.SETTINGS,
+            enabled = enabled, detail = stringResource(R.string.watch_appearance_ui_scale_saved, options.scalePercent), onClick = onOpen)
+        state.appearanceIssue?.let {
+            WatchPreferenceFoot(stringResource(appearanceIssueMessage(it)), error = true)
+            WatchActionRow(stringResource(R.string.appearance_retry_read), !state.busy && state.foreground, onClick = { model.retryRead() })
+        }
+        if (state.appearance.settings != null && state.appearanceBaseRevision != state.appearance.settings.revision) {
+            WatchPreferenceFoot(stringResource(R.string.appearance_options_conflict_help), error = true)
+            WatchActionRow(stringResource(R.string.appearance_review_changes), state.editable, onClick = { model.reviewAppearanceDraft() })
+        }
+        return
+    }
     val options = state.appearance.settings?.options
     WatchSectionTitle(stringResource(R.string.watch_settings_playback_display))
     WatchNavigationRow(if (options == null) stringResource(R.string.appearance_show_volume_button)
@@ -307,9 +347,9 @@ private fun BackgroundSettings(state: AppearanceEditorState, model: AppearanceVi
     WatchSectionTitle(stringResource(R.string.appearance_cover_information))
     val appearance = state.draftAppearance
     WatchSwitchRow(stringResource(R.string.appearance_shrink_paused), appearance.shrinkPaused, state.editable,
-        onChange = { model.changeAppearance(appearance.copy(shrinkPaused = it)) })
+        onChange = { if (model.changeAppearance(appearance.copy(shrinkPaused = it))) model.saveAppearance() })
     WatchSwitchRow(stringResource(R.string.appearance_show_artist), appearance.showArtist, state.editable,
-        onChange = { model.changeAppearance(appearance.copy(showArtist = it)) })
+        onChange = { if (model.changeAppearance(appearance.copy(showArtist = it))) model.saveAppearance() })
     WatchText(stringResource(R.string.appearance_cover_information_help))
     if (state.appearance.settings != null && state.appearanceBaseRevision != state.appearance.settings.revision) {
         WatchText(stringResource(R.string.appearance_options_conflict_help), error = true)
@@ -344,33 +384,22 @@ private fun BackgroundParameters(state: AppearanceEditorState, model: Appearance
 }
 
 @Composable
-private fun LayoutSettings(state: AppearanceEditorState, model: AppearanceViewModel, onOpenScreenShape: () -> Unit) {
+private fun LayoutSettings(state: AppearanceEditorState, model: AppearanceViewModel, onOpenScreenShape: () -> Unit, onOpenLanguagePicker: () -> Unit) {
     WatchSettingTitle(stringResource(R.string.appearance_layout))
     val options = state.draftAppearance
+    WatchInterfaceScaleControls(state, model)
     PlaybackDisplaySettings(state, model)
-    WatchSettingStepper(stringResource(R.string.appearance_scale), stringResource(R.string.appearance_percent, options.scalePercent), state.editable,
-        options.scalePercent > 85, options.scalePercent < 120,
-        onDecrease = { model.changeAppearance(options.copy(scalePercent = (options.scalePercent - 5).coerceAtLeast(85))) },
-        onIncrease = { model.changeAppearance(options.copy(scalePercent = (options.scalePercent + 5).coerceAtMost(120))) })
-    WatchText(stringResource(R.string.appearance_scale_help))
-    WatchSettingStepper(stringResource(R.string.appearance_margin_horizontal), stringResource(R.string.appearance_dp, options.horizontalMarginDp), state.editable,
-        options.horizontalMarginDp > 0, options.horizontalMarginDp < 24,
-        onDecrease = { model.changeAppearance(options.copy(horizontalMarginDp = (options.horizontalMarginDp - 2).coerceAtLeast(0))) },
-        onIncrease = { model.changeAppearance(options.copy(horizontalMarginDp = (options.horizontalMarginDp + 2).coerceAtMost(24))) })
-    WatchSettingStepper(stringResource(R.string.appearance_margin_vertical), stringResource(R.string.appearance_dp, options.verticalMarginDp), state.editable,
-        options.verticalMarginDp > 0, options.verticalMarginDp < 24,
-        onDecrease = { model.changeAppearance(options.copy(verticalMarginDp = (options.verticalMarginDp - 2).coerceAtLeast(0))) },
-        onIncrease = { model.changeAppearance(options.copy(verticalMarginDp = (options.verticalMarginDp + 2).coerceAtMost(24))) })
+    WatchSettingSlider(stringResource(R.string.appearance_margin_horizontal), stringResource(R.string.appearance_dp, options.horizontalMarginDp),
+        options.horizontalMarginDp.toFloat(), 0f..24f, 2f, state.editable,
+        onValueChange = { model.changeAppearance(model.state.value.draftAppearance.copy(horizontalMarginDp = it.roundToInt())) },
+        onValueChangeFinished = { model.saveAppearance() })
+    WatchSettingSlider(stringResource(R.string.appearance_margin_vertical), stringResource(R.string.appearance_dp, options.verticalMarginDp),
+        options.verticalMarginDp.toFloat(), 0f..24f, 2f, state.editable,
+        onValueChange = { model.changeAppearance(model.state.value.draftAppearance.copy(verticalMarginDp = it.roundToInt())) },
+        onValueChangeFinished = { model.saveAppearance() })
     WatchText(stringResource(R.string.appearance_margin_help))
-    WatchText(stringResource(R.string.appearance_language), primary = true)
-    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        AppLanguage.entries.forEach { language ->
-            WatchChoiceRow(stringResource(languageLabel(language)), options.language == language, state.editable) {
-                model.changeAppearance(options.copy(language = language))
-            }
-        }
-    }
-    WatchText(stringResource(R.string.appearance_language_help))
+    WatchNavigationRow(stringResource(R.string.appearance_language), WatchGlyph.INFO,
+        enabled = state.editable, detail = stringResource(languageLabel(options.language)), onClick = onOpenLanguagePicker)
     if (state.appearance.settings != null && state.appearanceBaseRevision != state.appearance.settings.revision) {
         WatchText(stringResource(R.string.appearance_options_conflict_help), error = true)
         WatchActionRow(stringResource(R.string.appearance_review_changes), state.editable) { model.reviewAppearanceDraft() }
@@ -385,15 +414,15 @@ private fun LayoutSettings(state: AppearanceEditorState, model: AppearanceViewMo
 private fun PlaybackDisplaySettings(state: AppearanceEditorState, model: AppearanceViewModel) {
     val options = state.draftAppearance
     WatchSwitchRow(stringResource(R.string.appearance_dynamic_blur), options.dynamicBlurEnabled, state.editable,
-        onChange = { model.changeAppearance(options.copy(dynamicBlurEnabled = it)) })
+        onChange = { if (model.changeAppearance(options.copy(dynamicBlurEnabled = it))) model.saveAppearance() })
     WatchSwitchRow(stringResource(R.string.appearance_show_volume_button), options.showVolumeButton, state.editable,
-        onChange = { model.changeAppearance(options.copy(showVolumeButton = it)) })
+        onChange = { if (model.changeAppearance(options.copy(showVolumeButton = it))) model.saveAppearance() })
     WatchText(stringResource(R.string.appearance_volume_button_help))
     WatchSwitchRow(stringResource(R.string.appearance_compact_title), options.compactPlaybackTitle, state.editable,
-        onChange = { model.changeAppearance(options.copy(compactPlaybackTitle = it)) })
+        onChange = { if (model.changeAppearance(options.copy(compactPlaybackTitle = it))) model.saveAppearance() })
     WatchText(stringResource(R.string.appearance_compact_title_help))
     WatchSwitchRow(stringResource(R.string.appearance_lyrics_bright), options.lyricsKeepBright, state.editable,
-        onChange = { model.changeAppearance(options.copy(lyricsKeepBright = it)) })
+        onChange = { if (model.changeAppearance(options.copy(lyricsKeepBright = it))) model.saveAppearance() })
     WatchText(stringResource(R.string.appearance_lyrics_bright_help))
 }
 
@@ -411,7 +440,7 @@ private fun languageLabel(language: AppLanguage): Int = when (language) {
     AppLanguage.ENGLISH -> R.string.appearance_language_english
 }
 
-private fun appearanceIssueMessage(issue: AppearanceIssue): Int = when (issue) {
+internal fun appearanceIssueMessage(issue: AppearanceIssue): Int = when (issue) {
     AppearanceIssue.BUSY -> R.string.backup_storage_busy
     AppearanceIssue.INVALID_SETTINGS -> R.string.appearance_invalid_settings
     AppearanceIssue.NEWER_SCHEMA -> R.string.appearance_newer_schema

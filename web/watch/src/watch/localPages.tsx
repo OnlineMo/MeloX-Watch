@@ -1,3 +1,4 @@
+import { NativePickerRow, ResetNativeSettings } from "../settings/nativeSettingsControls";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { engine } from "../audio/engine";
 import { haptic } from "../audio/haptics";
@@ -1454,22 +1455,23 @@ export function AudioFxGroup() {
   return (
     <>
       <Sec>本地文件播放</Sec>
-      <Row title="音频后端" sub={s.backend === "chain" ? "受控处理链（EQ / 平衡 / 限幅）" : "系统直通（跳过全部处理）"} value={s.backend === "chain" ? "处理链" : "直通"} onClick={() => player.setLocal("backend", s.backend === "chain" ? "direct" : "chain")} />
+      <NativePickerRow id="nativeBackend" />
+      <NativePickerRow id="processingPath" />
       <ToggleRow title="无缝播放下首" on={s.gapless} onChange={(v) => player.setLocal("gapless", v)} />
       <Foot>网页版用有界预载衔接，不是样本级 gapless；跨采样率会普通切换。</Foot>
       <Sec>速度</Sec>
-      <SliderRow label="播放速度" text={`${s.speed.toFixed(2)}×`} value={s.speed} min={0.5} max={2} step={0.05} onChange={(v) => player.setLocal("speed", v)} />
+      <SliderRow label="播放速度" text={`${s.speed.toFixed(2)}×`} value={s.speed} min={0.5} max={2} step={0.1} onChange={(v) => player.setLocal("speed", v)} />
       <ToggleRow title="保持音高" on={s.preservePitch} onChange={(v) => player.setLocal("preservePitch", v)} />
       <Sec>增益</Sec>
-      <Row title="ReplayGain" sub={s.gainMode === "off" ? "关闭" : s.gainMode === "track" ? "按曲目" : "按专辑"} value={`${s.gainMode}`} onClick={() => player.setLocal("gainMode", s.gainMode === "off" ? "track" : s.gainMode === "track" ? "album" : "off")} />
-      <SliderRow label="前置增益" text={`${s.preamp.toFixed(0)} dB`} value={s.preamp} min={-12} max={12} step={1} onChange={(v) => player.setLocal("preamp", v)} />
+      <Row disabled={s.backend === "direct"} dim={s.backend === "direct"} title="ReplayGain" sub={s.gainMode === "off" ? "关闭" : s.gainMode === "track" ? "按曲目" : "按专辑"} value={`${s.gainMode}`} onClick={() => player.setLocal("gainMode", s.gainMode === "off" ? "track" : s.gainMode === "track" ? "album" : "off")} />
+      <SliderRow disabled={s.backend === "direct"} label="前置增益" text={`${s.preamp.toFixed(0)} dB`} value={s.preamp} min={-12} max={12} step={1} onChange={(v) => player.setLocal("preamp", v)} />
       <Foot>没有 ReplayGain 标签时按 0 dB 处理并提示，不猜测、不偷换模式。</Foot>
       <Sec>均衡器</Sec>
-      <ToggleRow title="启用均衡器" on={s.eq.on} onChange={() => player.toggleEq()} />
-      <Row title="预设" value={s.eq.preset} chevron onClick={() => nav.push({ name: "localEq" })} />
+      <ToggleRow disabled={s.backend === "direct"} title="启用均衡器" on={s.eq.on} onChange={() => player.toggleEq()} />
+      <Row disabled={s.backend === "direct"} dim={s.backend === "direct"} title="预设" value={s.eq.preset} chevron onClick={() => nav.push({ name: "localEq" })} />
       <Sec>声道与保护</Sec>
-      <SliderRow label="左右平衡" text={s.balance === 0 ? "居中" : s.balance < 0 ? `偏左 ${Math.round(-s.balance * 100)}%` : `偏右 ${Math.round(s.balance * 100)}%`} value={s.balance} min={-1} max={1} step={0.05} onChange={(v) => player.setLocal("balance", v)} />
-      <ToggleRow title="峰值限幅" on={s.limiter} onChange={(v) => player.setLocal("limiter", v)} />
+      <SliderRow disabled={s.backend === "direct"} label="左右平衡" text={s.balance === 0 ? "居中" : s.balance < 0 ? `偏左 ${Math.round(-s.balance * 100)}%` : `偏右 ${Math.round(s.balance * 100)}%`} value={s.balance} min={-1} max={1} step={0.05} onChange={(v) => player.setLocal("balance", v)} />
+      <ToggleRow disabled={s.backend === "direct"} title="峰值限幅" on={s.limiter} onChange={(v) => player.setLocal("limiter", v)} />
       <Foot>限幅为末级保护，避免 EQ 与增益叠加后削波。单声道文件左右平衡不可用。</Foot>
       <Sec>音量</Sec>
       <ToggleRow title="音量上限" on={s.volLimitOn} onChange={(v) => player.setLocal("volLimitOn", v)} />
@@ -1483,6 +1485,7 @@ export function AudioFxGroup() {
 }
 
 // ───────────────────────── 均衡器（F-057） ─────────────────────────
+
 
 const BANDS_HZ = ["60", "230", "910", "3.6k", "14k"];
 
@@ -1751,6 +1754,7 @@ export function LocalSettingsPage() {
         }}
       />
       <Foot>清空只影响本应用的记录；磁盘上的音频与浏览器沙盒里的演示文件不会被删除。</Foot>
+      <ResetNativeSettings />
     </Page>
   );
 }

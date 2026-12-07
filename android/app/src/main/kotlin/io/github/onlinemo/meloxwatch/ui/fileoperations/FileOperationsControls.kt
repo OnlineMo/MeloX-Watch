@@ -27,6 +27,8 @@ import io.github.onlinemo.meloxwatch.data.library.LibrarySourceState
 import io.github.onlinemo.meloxwatch.data.library.LibraryTrack
 import io.github.onlinemo.meloxwatch.data.local.LocalSourceKind
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSwitchRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
@@ -43,7 +45,8 @@ fun FileOperationsControls(viewId: String?, model: FileOperationsViewModel = rem
     val attention = state.busy || state.issue != null || state.runtime is FileOperationsState.Unavailable ||
         (state.runtime as? FileOperationsState.Ready)?.recoveryRequired == true
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (showToggle) WatchActionRow(stringResource(R.string.file_manage), idle, onClick = { internalExpanded = !internalExpanded })
+        if (showToggle) WatchNavigationRow(stringResource(R.string.file_manage), WatchGlyph.SETTINGS,
+            enabled = idle, disclosure = false, onClick = { internalExpanded = !internalExpanded })
         if (!controlsExpanded && !attention && state.preview == null && state.progress == null && state.editor == null && state.draft == null) return@Column
         when (val runtime = state.runtime) {
             FileOperationsState.Loading -> WatchText(stringResource(R.string.library_loading))
@@ -60,7 +63,8 @@ fun FileOperationsControls(viewId: String?, model: FileOperationsViewModel = rem
         }
         val draft = state.draft
         if (draft == null) {
-            if (viewId != null) WatchActionRow(stringResource(R.string.file_select), idle, onClick = { model.beginSelection(viewId) })
+            if (viewId != null) WatchNavigationRow(stringResource(R.string.file_select), WatchGlyph.CHECK,
+                enabled = idle, onClick = { model.beginSelection(viewId) })
         } else {
             WatchText(stringResource(R.string.file_selection_count, draft.selectedCount, draft.view.totalCount), primary = true)
             WatchActionRow(stringResource(R.string.file_select_all), idle, onClick = { model.selectAll(true) })

@@ -318,17 +318,33 @@ internal fun WatchTransformingList(
     val after = with(density) { contentPadding.calculateBottomPadding().roundToPx().toFloat() }
     val minimumRowHeight = with(density) { watchRowMinimum().roundToPx() }
     var origin by remember { mutableStateOf<Offset?>(null) }
+    val window = LocalWindowInfo.current.containerSize
+    var savedOrigin by rememberSaveable { mutableStateOf<FloatArray?>(null) }
     val owner = remember(state, ownerKey) { Any() }
     DisposableEffect(state, owner, visible) {
         onDispose { state.detach(owner) }
     }
     BoxWithConstraints(modifier.onGloballyPositioned { coordinates ->
         val next = coordinates.positionInWindow()
-        if (coordinates.isAttached && next.x.isFinite() && next.y.isFinite() && origin != next) origin = next
+        if (coordinates.isAttached && next.x.isFinite() && next.y.isFinite()) {
+            if ((visible || origin == null) && origin != next) origin = next
+            if (visible && isPresentedNow() && next.x >= 0f && next.y >= 0f &&
+                next.x + coordinates.size.width <= window.width + 1f &&
+                next.y + coordinates.size.height <= window.height + 1f) {
+                val recorded = floatArrayOf(next.x, next.y, coordinates.size.width.toFloat(), coordinates.size.height.toFloat(),
+                    window.width.toFloat(), window.height.toFloat(), density.density, density.fontScale, direction.ordinal.toFloat())
+                if (savedOrigin?.contentEquals(recorded) != true) savedOrigin = recorded
+            }
+        }
     }) {
         val width = constraints.maxWidth.toFloat()
         val height = constraints.maxHeight.toFloat()
-        val actualOrigin = origin
+        // A returning page uses its measured geometry immediately, with the same saved list anchor.
+        val restoredOrigin = savedOrigin?.takeIf { record -> record.size == 9 && record.all { it.isFinite() } &&
+            record[2] == width && record[3] == height && record[4] == window.width.toFloat() && record[5] == window.height.toFloat() &&
+            record[6] == density.density && record[7] == density.fontScale && record[8] == direction.ordinal.toFloat()
+        }?.let { Offset(it[0], it[1]) }
+        val actualOrigin = origin ?: restoredOrigin
         val leftPadding = with(density) { contentPadding.calculateLeftPadding(direction).roundToPx().toFloat() }
         val rightPadding = with(density) { contentPadding.calculateRightPadding(direction).roundToPx().toFloat() }
         val itemWidth = (width - leftPadding - rightPadding).coerceAtLeast(0f)
@@ -340,7 +356,7 @@ internal fun WatchTransformingList(
         }
         val viewport = remember(actualOrigin, constraints, contentPadding, density, direction) { Any() }
         val needsGeometry = allowTransform && !reduceMotion && density.fontScale <= 1f
-        val transform = visible && needsGeometry && geometry != null
+        val transform = needsGeometry && geometry != null
         val sourceContent = watchHeaderBackdropListContent(state, visible,
             if (transform) Alignment.Start else horizontalAlignment,
             watchToastBackdropListContent(state, visible, content))

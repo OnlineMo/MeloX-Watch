@@ -2,10 +2,10 @@ package io.github.onlinemo.meloxwatch.ui.about
 
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.about.DiagnosticCode
@@ -16,9 +16,11 @@ import io.github.onlinemo.meloxwatch.model.PrivacyNoticeChoice
 import io.github.onlinemo.meloxwatch.model.HelpPreferenceLimits
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
-import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSwitchRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.WatchInformationRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -31,8 +33,9 @@ internal fun LazyListScope.watchHelpContent(
     onLibrary: () -> Unit,
     onExternal: (String) -> Unit,
     onSettings: () -> Unit,
+    hostOwnsHeader: Boolean = false,
 ) {
-    item("help:back") {
+    if (!hostOwnsHeader) item("help:back") {
         WatchActionRow(stringResource(R.string.help_back), onClick = {
             when (state.page) {
                 HelpPage.OVERVIEW -> onBack()
@@ -41,7 +44,7 @@ internal fun LazyListScope.watchHelpContent(
             }
         })
     }
-    item("help:version") { WatchText(stringResource(R.string.help_version, state.version.name, state.version.code)) }
+    item("help:version") { WatchInformationRow(stringResource(R.string.watch_ui_version), "${state.version.name} (${state.version.code})") }
     if (state.working || state.reading) item("help:working") { WatchText(stringResource(R.string.help_working)) }
     val ready = state.storage as? io.github.onlinemo.meloxwatch.data.preferences.PreferencesState.Ready
     if (ready != null && (ready.recovery != null || !ready.canWrite)) {
@@ -56,13 +59,13 @@ internal fun LazyListScope.watchHelpContent(
     }
     when (state.page) {
         HelpPage.OVERVIEW -> {
-            item("help:core") { WatchActionRow(stringResource(R.string.help_core), onClick = { model.show(HelpPage.CORE_HELP) }) }
-            item("help:guide") { WatchActionRow(stringResource(R.string.help_guide), onClick = { model.beginGuide(restart = true) }) }
-            item("help:privacy") { WatchActionRow(stringResource(R.string.help_privacy), onClick = { model.show(HelpPage.PRIVACY) }) }
-            item("help:licenses") { WatchActionRow(stringResource(R.string.help_licenses), onClick = { model.show(HelpPage.LICENSES) }) }
-            item("help:update") { WatchActionRow(stringResource(R.string.help_updates), onClick = { model.show(HelpPage.UPDATE) }) }
-            item("help:diagnostics") { WatchActionRow(stringResource(R.string.help_diagnostics), onClick = { model.show(HelpPage.DIAGNOSTICS) }) }
-            item("help:support") { WatchActionRow(stringResource(R.string.help_support), onClick = { model.show(HelpPage.SUPPORT) }) }
+            item("help:core") { WatchNavigationRow(stringResource(R.string.help_core), WatchGlyph.HELP, onClick = { model.show(HelpPage.CORE_HELP) }) }
+            item("help:guide") { WatchNavigationRow(stringResource(R.string.help_guide), WatchGlyph.HELP, onClick = { model.beginGuide(restart = true) }) }
+            item("help:privacy") { WatchNavigationRow(stringResource(R.string.help_privacy), WatchGlyph.INFO, onClick = { model.show(HelpPage.PRIVACY) }) }
+            item("help:licenses") { WatchNavigationRow(stringResource(R.string.help_licenses), WatchGlyph.INFO, onClick = { model.show(HelpPage.LICENSES) }) }
+            item("help:update") { WatchNavigationRow(stringResource(R.string.help_updates), WatchGlyph.DOWNLOAD, onClick = { model.show(HelpPage.UPDATE) }) }
+            item("help:diagnostics") { WatchNavigationRow(stringResource(R.string.help_diagnostics), WatchGlyph.INFO, onClick = { model.show(HelpPage.DIAGNOSTICS) }) }
+            item("help:support") { WatchNavigationRow(stringResource(R.string.help_support), WatchGlyph.HEART, onClick = { model.show(HelpPage.SUPPORT) }) }
             item("help:tips") {
                 WatchSwitchRow(stringResource(R.string.help_tips), state.help?.showTips ?: true,
                     state.canWriteSettings, model::setTips)
@@ -102,13 +105,8 @@ internal fun LazyListScope.watchHelpContent(
             item("help:license-info") { WatchText(stringResource(R.string.help_license_info)) }
             state.licenses.forEach { entry ->
                 item("help:license:${entry.id}") {
-                    WatchContentRow(onClick = { model.showLicense(entry.id) }) {
-                        BasicText(entry.name, style = TextStyle(color = LocalWatchThemeColors.current.text, fontSize = 16.sp),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        BasicText("${entry.version} · ${entry.license}",
-                            style = TextStyle(color = LocalWatchThemeColors.current.secondary, fontSize = 14.sp),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    WatchNavigationRow(entry.name, WatchGlyph.INFO, detail = "${entry.version} · ${entry.license}",
+                        onClick = { model.showLicense(entry.id) })
                 }
             }
             if (state.feedback == HelpFeedback.LICENSE_UNAVAILABLE) item("help:license-retry") {
@@ -117,7 +115,7 @@ internal fun LazyListScope.watchHelpContent(
         }
         HelpPage.LICENSE_TEXT -> {
             state.licenses.firstOrNull { it.id == state.licenseId }?.let { entry ->
-                item("help:license-name") { WatchText(entry.name, primary = true) }
+                if (!hostOwnsHeader) item("help:license-name") { WatchText(entry.name, primary = true) }
                 item("help:license-version") { WatchText("${entry.version} · ${entry.license}") }
             }
             state.licenseLines.forEachIndexed { index, line ->
@@ -177,10 +175,21 @@ internal fun LazyListScope.watchHelpContent(
             WatchActionRow(stringResource(R.string.help_retry), !state.working, onClick = model::retrySettings)
         }
     }
-    if (state.page != HelpPage.OVERVIEW) item("help:footer-back") {
-        WatchActionRow(stringResource(R.string.help_back), onClick = { model.show(HelpPage.OVERVIEW) })
-    }
 }
+
+@Composable
+internal fun watchHelpPageTitle(state: AboutUiState): String = if (state.page == HelpPage.LICENSE_TEXT) {
+    state.licenses.firstOrNull { it.id == state.licenseId }?.name ?: stringResource(R.string.help_licenses)
+} else stringResource(when (state.page) {
+    HelpPage.OVERVIEW -> R.string.help_title
+    HelpPage.CORE_HELP -> R.string.help_core
+    HelpPage.PRIVACY -> R.string.help_privacy
+    HelpPage.LICENSES, HelpPage.LICENSE_TEXT -> R.string.help_licenses
+    HelpPage.UPDATE -> R.string.help_updates
+    HelpPage.GUIDE -> R.string.help_guide
+    HelpPage.DIAGNOSTICS -> R.string.help_diagnostics
+    HelpPage.SUPPORT -> R.string.help_support
+})
 
 private fun LazyListScope.text(key: String, title: Int, body: Int) {
     item("$key:title") { WatchText(stringResource(title), primary = true) }

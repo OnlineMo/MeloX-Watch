@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_appearance_ui_scale_title">整个应用界面缩放</string>
+    <string name="watch_appearance_ui_scale_saved">已保存：%1$d%%</string>
+    <string name="watch_appearance_ui_scale_decrease">缩小应用界面</string>
+    <string name="watch_appearance_ui_scale_increase">放大应用界面</string>
+    <string name="watch_appearance_ui_scale_defaults">恢复缩放为 100%</string>
+</resources>

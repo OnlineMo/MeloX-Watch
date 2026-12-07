@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsContext
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -239,7 +240,9 @@ internal fun watchToastBackdropListContent(list: WatchListState, visible: Boolea
 private class BitmapToastStrip(private val lease: ThemeBitmapLease, private val roi: Rect) : HeaderStrip() {
     private val image = lease.bitmap.asImageBitmap()
     override fun draw(scope: DrawScope) { with(scope) {
-        translate(roi.left, roi.top) { drawImage(image, dstSize = IntSize(roi.width.roundToInt(), roi.height.roundToInt())) }
+        translate(roi.left, roi.top) {
+            drawImage(image, dstSize = IntSize(roi.width.roundToInt(), roi.height.roundToInt()), filterQuality = FilterQuality.Low)
+        }
     } }
     override fun dispose() { lease.close(); lease.owner.discardUnused(lease.key) }
 }
@@ -282,6 +285,7 @@ internal class WatchToastBackdrop(
     private var claimed = false
     private var dirty = true
     private var insideSource = false
+    private var insidePicture = false
     private var geometry: ToastGeometry? = null
     private var generation = Any()
     private var current: HeaderStrip? = null
@@ -311,7 +315,10 @@ internal class WatchToastBackdrop(
         if (active()) { dirty = true; sourceInvalidate?.invoke() }
     }
     fun noteChildDraw() {
-        if (!native && !insideSource && active()) { dirty = true; sourceInvalidate?.invoke() }
+        if (!native && !insidePicture && active()) {
+            dirty = true
+            if (!insideSource) sourceInvalidate?.invoke()
+        }
     }
 
     fun drawSource(draw: ContentDrawScope) {
@@ -331,9 +338,8 @@ internal class WatchToastBackdrop(
         try {
             if (native) drawNativeSource(draw, next) else {
                 draw.drawContent()
-                dirty = true
                 // 新 CPU 结果必须真正替换显示条带，才允许下一次分配，避免第三张输出。
-                if (actualJob == null && idleWake == null && (current == null || isPresented(current))) capturePicture(draw, next)
+                if (dirty && actualJob == null && idleWake == null && (current == null || isPresented(current))) capturePicture(draw, next)
             }
         } finally { insideSource = false }
     }
@@ -402,7 +408,7 @@ internal class WatchToastBackdrop(
             ceil((rect.right + support).toDouble()).toFloat().coerceAtMost(width.toFloat()),
             ceil((rect.bottom + support + movementPx).toDouble()).toFloat().coerceAtMost(height.toFloat()))
         if (roi.isEmpty) return null
-        val scale = min(1f, 512f / max(roi.width, roi.height))
+        val scale = watchBackdropSampleScale(roi.width, roi.height, sigmaPx)
         val sw = max(1, (roi.width * scale).toInt())
         val sh = max(1, (roi.height * scale).toInt())
         if (sw.toLong() * sh > 262144L) return null
@@ -432,8 +438,11 @@ internal class WatchToastBackdrop(
                 canvas.drawColor(background.toArgb())
                 canvas.scale(exact.scale, exact.scale)
                 canvas.translate(-exact.roi.left, -exact.roi.top)
-                draw.draw(exact.density, exact.direction, Canvas(canvas),
-                    Size(exact.size.width.toFloat(), exact.size.height.toFloat()), graphicsLayer = null) { draw.drawContent() }
+                insidePicture = true
+                try {
+                    draw.draw(exact.density, exact.direction, Canvas(canvas),
+                        Size(exact.size.width.toFloat(), exact.size.height.toFloat()), graphicsLayer = null) { draw.drawContent() }
+                } finally { insidePicture = false }
             } finally { picture.endRecording() }
             recorded = true
             if (picture.requiresHardwareAcceleration() || !active()) return

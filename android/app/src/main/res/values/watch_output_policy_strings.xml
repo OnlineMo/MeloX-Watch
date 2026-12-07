@@ -1,0 +1,3 @@
+<resources>
+    <string name="playback_output_policy_failed">Audio output could not be updated. Playback paused; try changing theater mode again.</string>
+</resources>

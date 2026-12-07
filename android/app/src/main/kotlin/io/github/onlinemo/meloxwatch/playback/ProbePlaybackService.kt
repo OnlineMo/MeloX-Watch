@@ -91,6 +91,7 @@ class ProbePlaybackService : MediaSessionService() {
         var bootId: String? = null
         var bootIdentityRead = false
         var dspInitialized = false
+        var appearanceInitialized = false
         var preferencesInitialized = false
         // Main 顺序推进本轮初始化停点；新 owner 从 NOT_STARTED 重建。
         var stage = "NOT_STARTED"
@@ -103,6 +104,7 @@ class ProbePlaybackService : MediaSessionService() {
     private var listening: ServiceListeningObserver? = null
     private var sleepTimer: ServiceSleepTimer? = null
     private var dspSettingsOwner: ServiceDspSettingsOwner? = null
+    private var appearancePlaybackOwner: ServiceAppearancePlaybackOwner? = null
     private var playbackStartup: PlaybackStartup? = null
     private var lyricsPlaybackBinding: AutoCloseable? = null
     private var timerSaveCommand: Job? = null
@@ -237,6 +239,7 @@ class ProbePlaybackService : MediaSessionService() {
             dspRuntime = application.dspRuntime,
         )
         playbackOwner = owner
+        appearancePlaybackOwner = ServiceAppearancePlaybackOwner(application.appearancePreferences, owner::setTheaterMode, serviceScope)
         val player = owner.initialPlayer
         val statistics = ServiceListeningObserver(player, application.listening, serviceScope) { issue ->
             mediaSession?.sendError(SessionError(SessionError.ERROR_INVALID_STATE, "LISTENING_${issue.name}"))
@@ -414,6 +417,7 @@ class ProbePlaybackService : MediaSessionService() {
         val queues = checkNotNull(coordinator)
         val timer = checkNotNull(sleepTimer)
         val dsp = checkNotNull(dspSettingsOwner)
+        val appearance = checkNotNull(appearancePlaybackOwner)
         val startup = checkNotNull(playbackStartup)
         initializing = true
         initializationComplete = false
@@ -438,6 +442,11 @@ class ProbePlaybackService : MediaSessionService() {
                 startup.dspInitialized = true
             }
             if (!startup.preferencesInitialized) {
+                if (!startup.appearanceInitialized) {
+                    startup.stage = "APPEARANCE_OUTPUT"
+                    appearance.initialize()
+                    startup.appearanceInitialized = true
+                }
                 startup.stage = "PREFERENCES"
                 owner.initializePreferences()
                 startup.preferencesInitialized = true
@@ -459,6 +468,7 @@ class ProbePlaybackService : MediaSessionService() {
             }
             startup.stage = "OBSERVERS"
             dsp.observe()
+            appearance.observe()
             owner.observePreferences()
             initializationComplete = true
             startup.stage = "COMPLETE"
@@ -489,6 +499,8 @@ class ProbePlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         destroyed = true
+        appearancePlaybackOwner?.close()
+        appearancePlaybackOwner = null
         dspSettingsOwner?.close()
         dspSettingsOwner = null
         startClosure()
@@ -505,6 +517,8 @@ class ProbePlaybackService : MediaSessionService() {
         closing?.let { return it }
         quiescing = true
         initializationComplete = false
+        appearancePlaybackOwner?.close()
+        appearancePlaybackOwner = null
         // Native closure retires the observer before a later empty-owner rebuild.
         dspSettingsOwner?.close()
         dspSettingsOwner = null

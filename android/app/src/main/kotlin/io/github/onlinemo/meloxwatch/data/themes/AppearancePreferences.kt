@@ -1,6 +1,6 @@
 package io.github.onlinemo.meloxwatch.data.themes
 
-/** 应用尺度只调整布局间隔；系统 sp 和 48dp 热区不随它缩小。 */
+/** 应用尺度调整图标、控件与间距；系统 sp 和 48dp 热区不随它缩小。 */
 data class AppearanceOptions(
     val scalePercent: Int = 100,
     val horizontalMarginDp: Int = 0,
@@ -12,14 +12,23 @@ data class AppearanceOptions(
     val showArtist: Boolean = true,
     val showVolumeButton: Boolean = true,
     val dynamicBlurEnabled: Boolean = true,
+    val lowPowerMode: Boolean = false,
+    val autoLowPower: Boolean = true,
+    val lowPowerThresholdPercent: Int = 20,
+    val globalHapticsEnabled: Boolean = true,
+    val alwaysOnDisplay: Boolean = true,
+    val theaterMode: Boolean = false,
 ) {
     init {
         require(scalePercent in 85..120 && scalePercent % 5 == 0)
         require(horizontalMarginDp in 0..24 && verticalMarginDp in 0..24)
+        require(lowPowerThresholdPercent in 5..50 && lowPowerThresholdPercent % 5 == 0)
     }
 
     val scale: Float get() = scalePercent / 100f
     val hasLegacyPlaybackDisplay: Boolean get() = !shrinkPaused && showArtist && showVolumeButton
+    val hasLegacyPowerMode: Boolean get() = !lowPowerMode && autoLowPower && lowPowerThresholdPercent == 20
+    val hasLegacyDisplayPolicy: Boolean get() = globalHapticsEnabled && alwaysOnDisplay && !theaterMode
 }
 
 enum class AppLanguage { SYSTEM, SIMPLIFIED_CHINESE, ENGLISH }

@@ -21,6 +21,10 @@ import io.github.onlinemo.meloxwatch.data.scan.ScanPhase
 import io.github.onlinemo.meloxwatch.data.scan.ScanMode
 import io.github.onlinemo.meloxwatch.ui.fileoperations.fileIssueText
 import io.github.onlinemo.meloxwatch.model.QueueEntry
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPreferenceFoot
+import io.github.onlinemo.meloxwatch.ui.watch.WatchStaticListItem
 import java.util.Locale
 
 private fun entryAvailabilityText(availability: SourcesEntryAvailability): Int = when (availability) {
@@ -80,11 +84,13 @@ internal fun LazyListScope.sourcesContent(
             if (SourcesEntryAvailability.UNKNOWN in listOf(capabilities.file, capabilities.tree, capabilities.media)) {
                 LibraryText(stringResource(R.string.library_entry_unknown))
             }
-            LibraryButton(stringResource(R.string.library_check_entries), !state.working, model::refreshEntryCapabilities)
-            if (state.working) LibraryButton(stringResource(R.string.probe_cancel), !state.stopping, model::cancelRead)
-            LibraryButton(stringResource(R.string.library_reload_sources), !state.working, model::reload)
         }
     }
+    item(key = "sources:check-entries") { WatchNavigationRow(stringResource(R.string.library_check_entries), WatchGlyph.INFO,
+        enabled = !state.working, disclosure = false, onClick = model::refreshEntryCapabilities) }
+    if (state.working) item(key = "sources:cancel-read") { LibraryButton(stringResource(R.string.probe_cancel), !state.stopping, model::cancelRead) }
+    item(key = "sources:reload") { WatchNavigationRow(stringResource(R.string.library_reload_sources), WatchGlyph.REPEAT,
+        enabled = !state.working, disclosure = false, onClick = model::reload) }
     if (state.relinkTrack != null) item(key = "sources:relink") {
         LibraryText(stringResource(R.string.library_relink_title), primary = true)
         state.relinkTitle?.let { LibraryText(it) }
@@ -100,33 +106,32 @@ internal fun LazyListScope.sourcesContent(
             state.canChooseSource && availability == SourcesEntryAvailability.AVAILABLE,
             if (isTree) onChooseTree else onChooseFile)
         LibraryButton(stringResource(R.string.probe_cancel), !state.working, model::cancelReauthorization)
-    } else item(key = "sources:add") {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            LibraryText(stringResource(R.string.library_offline))
-            if (state.entryCapabilities.media == SourcesEntryAvailability.AVAILABLE) {
-                if (state.mediaPermission == SourcesMediaPermission.SETTINGS_ONLY) {
-                    LibraryButton(stringResource(R.string.probe_permission_settings), true, onPermissionSettings)
-                } else {
-                    LibraryButton(stringResource(R.string.library_add_media), state.canChooseSource) {
-                        onMediaStore(false)
-                    }
-                    if (Build.VERSION.SDK_INT >= 30) {
-                        LibraryButton(stringResource(R.string.library_add_primary_media_store), state.canChooseSource) {
-                            onMediaStore(true)
-                        }
-                    }
+    } else {
+        item(key = "sources:offline", contentType = WatchStaticListItem) { WatchPreferenceFoot(stringResource(R.string.library_offline)) }
+        if (state.entryCapabilities.media == SourcesEntryAvailability.AVAILABLE) {
+            if (state.mediaPermission == SourcesMediaPermission.SETTINGS_ONLY) {
+                item(key = "sources:media-permission") { WatchNavigationRow(stringResource(R.string.probe_permission_settings), WatchGlyph.SETTINGS,
+                    onClick = onPermissionSettings) }
+            } else {
+                item(key = "sources:media") { WatchNavigationRow(stringResource(R.string.library_add_media), WatchGlyph.MUSIC,
+                    enabled = state.canChooseSource, onClick = { onMediaStore(false) }) }
+                if (Build.VERSION.SDK_INT >= 30) item(key = "sources:media-primary") {
+                    WatchNavigationRow(stringResource(R.string.library_add_primary_media_store), WatchGlyph.MUSIC,
+                        enabled = state.canChooseSource, onClick = { onMediaStore(true) })
                 }
             }
-            if (state.entryCapabilities.file == SourcesEntryAvailability.AVAILABLE) {
-                LibraryButton(stringResource(R.string.library_choose_file), state.canChooseSource, onChooseFile)
-            }
-            if (state.entryCapabilities.tree == SourcesEntryAvailability.AVAILABLE) {
-                LibraryButton(stringResource(R.string.library_choose_folder), state.canChooseSource, onChooseTree)
-            }
-            LibraryText(stringResource(R.string.library_external_entry))
-            LibraryButton(stringResource(R.string.help_title), true, onHelp)
-            LibraryButton(stringResource(R.string.transfer_title), true, onTransfer)
         }
+        if (state.entryCapabilities.file == SourcesEntryAvailability.AVAILABLE) item(key = "sources:file") {
+            WatchNavigationRow(stringResource(R.string.library_choose_file), WatchGlyph.MUSIC,
+                enabled = state.canChooseSource, onClick = onChooseFile)
+        }
+        if (state.entryCapabilities.tree == SourcesEntryAvailability.AVAILABLE) item(key = "sources:tree") {
+            WatchNavigationRow(stringResource(R.string.library_choose_folder), WatchGlyph.FOLDER,
+                enabled = state.canChooseSource, onClick = onChooseTree)
+        }
+        item(key = "sources:external-entry", contentType = WatchStaticListItem) { WatchPreferenceFoot(stringResource(R.string.library_external_entry)) }
+        item(key = "sources:help") { WatchNavigationRow(stringResource(R.string.help_title), WatchGlyph.HELP, onClick = onHelp) }
+        item(key = "sources:transfer") { WatchNavigationRow(stringResource(R.string.transfer_title), WatchGlyph.TRANSFER, onClick = onTransfer) }
     }
     val selected = state.selected
     if (selected != null) item(key = "sources:selection") {

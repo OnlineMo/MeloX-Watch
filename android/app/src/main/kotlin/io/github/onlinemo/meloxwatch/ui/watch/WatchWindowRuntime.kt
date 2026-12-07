@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.annotation.MainThread
@@ -15,6 +17,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.Player
 import io.github.onlinemo.meloxwatch.ui.ProbePlaybackState
+import io.github.onlinemo.meloxwatch.data.themes.AppearanceOptions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -27,6 +30,8 @@ internal data class WatchWindowVisibility(
     val interactiveAndUnlocked: Boolean get() = interactive && unlocked
     val visible: Boolean get() = resumed && focused && interactiveAndUnlocked
 }
+
+internal enum class WatchDisplayState { ACTIVE, DIMMED, OFF }
 
 /** A paused, valid item can still show lyrics; an ended or disconnected item cannot hold the screen. */
 internal fun lyricsKeepBrightRequested(
@@ -45,6 +50,8 @@ internal fun lyricsKeepBrightRequested(
 internal class WatchWindowRuntime(
     private val activity: ComponentActivity,
     private val onPowerChanged: () -> Unit = {},
+    private val onDisplayRetiring: (WatchDisplayState) -> Unit = {},
+    private val onDisplayStateChanged: (WatchDisplayState) -> Unit = {},
     private val onVisibilityChanged: (WatchWindowVisibility) -> Unit = {},
 ) : AutoCloseable {
     private val power = activity.getSystemService(PowerManager::class.java)
@@ -64,6 +71,101 @@ internal class WatchWindowRuntime(
     private var activeLyricsLease: Any? = null
     private var lyricsRequested = false
     private var holdingFlag = false
+    private var applicationPowerSaving = false
+    private val displayHandler = Handler(Looper.getMainLooper())
+    private val mutableDisplayState = MutableStateFlow(WatchDisplayState.OFF)
+    val displayState = mutableDisplayState.asStateFlow()
+    private var displayPolicy: AppearanceOptions? = null
+    private var displayHardwareVisible = false
+    private var displayTimerArmed = false
+    private var displayRetiring = false
+    private val displayTimeout = Runnable {
+        displayTimerArmed = false
+        if (!closed && mutableVisibility.value.visible && displayPolicy != null && !lyricsStayBright()) {
+            changeDisplay(if (allowsDimDisplay()) WatchDisplayState.DIMMED else WatchDisplayState.OFF)
+            publish()
+        }
+    }
+
+    /** This foreground idle policy is not a system ambient entitlement or a screen-wake request. */
+    fun setDisplayPolicy(options: AppearanceOptions?) {
+        if (closed || displayPolicy == options) return
+        val previous = displayPolicy
+        displayPolicy = options
+        if (options == null) {
+            stopDisplayTimer()
+            if (mutableDisplayState.value == WatchDisplayState.DIMMED) changeDisplay(WatchDisplayState.OFF)
+        } else if (mutableDisplayState.value == WatchDisplayState.DIMMED && !allowsDimDisplay()) {
+            changeDisplay(WatchDisplayState.OFF)
+        } else if (mutableDisplayState.value == WatchDisplayState.ACTIVE &&
+            (previous == null || previous.lowPowerMode != options.lowPowerMode)) armDisplayTimer()
+        publish()
+    }
+
+    /** The first accepted input only wakes this app's idle surface; it cannot unlock or wake hardware. */
+    fun onDisplayActivity(): Boolean {
+        if (closed || !mutableVisibility.value.visible) return false
+        val waking = mutableDisplayState.value != WatchDisplayState.ACTIVE
+        changeDisplay(WatchDisplayState.ACTIVE)
+        armDisplayTimer()
+        publish()
+        return waking
+    }
+
+    private fun lyricsStayBright(): Boolean = activeLyricsLease != null && lyricsRequested &&
+        !applicationPowerSaving && displayPolicy?.lowPowerMode != true && displayPolicy?.theaterMode != true
+
+    private fun allowsDimDisplay(): Boolean = displayPolicy?.let {
+        it.alwaysOnDisplay && !it.lowPowerMode && !it.theaterMode && !applicationPowerSaving
+    } == true
+
+    private fun changeDisplay(next: WatchDisplayState) {
+        val previous = mutableDisplayState.value
+        if (previous == next) return
+        if (previous == WatchDisplayState.ACTIVE && next != WatchDisplayState.ACTIVE && displayHardwareVisible) {
+            displayRetiring = true
+            try { onDisplayRetiring(next) } catch (_: RuntimeException) { }
+            finally { displayRetiring = false }
+        }
+        mutableDisplayState.value = next
+        onDisplayStateChanged(next)
+    }
+
+    private fun stopDisplayTimer() {
+        displayHandler.removeCallbacks(displayTimeout)
+        displayTimerArmed = false
+    }
+
+    private fun armDisplayTimer() {
+        stopDisplayTimer()
+        if (closed || displayRetiring || !displayHardwareVisible || displayPolicy == null || lyricsStayBright() ||
+            mutableDisplayState.value != WatchDisplayState.ACTIVE) return
+        displayTimerArmed = true
+        displayHandler.postDelayed(displayTimeout, if (displayPolicy?.lowPowerMode == true || applicationPowerSaving) 45_000L else 120_000L)
+    }
+
+    private fun syncDisplay(visible: Boolean) {
+        if (!visible) {
+            displayHardwareVisible = false
+            stopDisplayTimer()
+            changeDisplay(WatchDisplayState.OFF)
+            return
+        }
+        if (!displayHardwareVisible) {
+            displayHardwareVisible = true
+            changeDisplay(WatchDisplayState.ACTIVE)
+        }
+        if (lyricsStayBright()) {
+            stopDisplayTimer()
+            changeDisplay(WatchDisplayState.ACTIVE)
+        } else if (mutableDisplayState.value == WatchDisplayState.ACTIVE && !displayTimerArmed) armDisplayTimer()
+    }
+
+    fun setApplicationPowerSaving(enabled: Boolean) {
+        if (closed || applicationPowerSaving == enabled) return
+        applicationPowerSaving = enabled
+        publish()
+    }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -267,7 +369,9 @@ internal class WatchWindowRuntime(
             interactive = interactive && !closed,
             unlocked = unlocked && !closed,
         )
-        val requested = snapshot.visible && activeLyricsLease != null && lyricsRequested
+        syncDisplay(snapshot.visible)
+        val globalDisplayHold = displayPolicy != null && mutableDisplayState.value != WatchDisplayState.OFF
+        val requested = snapshot.visible && (lyricsStayBright() || globalDisplayHold)
         if (requested != holdingFlag) {
             if (requested) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

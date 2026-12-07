@@ -175,6 +175,7 @@ export interface RowProps {
   onClick?: () => void;
   role?: string;
   checked?: boolean;
+  disabled?: boolean;
 }
 
 export function Row(p: RowProps) {
@@ -199,7 +200,7 @@ export function Row(p: RowProps) {
   );
   const cls = `mx-row${p.plain ? " plain" : ""}${p.dim ? " dim" : ""}`;
   return p.onClick ? (
-    <button type="button" data-es className={cls} data-cur={p.current || undefined} onClick={p.onClick} role={p.role} aria-checked={p.checked}>
+    <button type="button" data-es className={cls} data-cur={p.current || undefined} disabled={p.disabled} onClick={p.onClick} role={p.role} aria-checked={p.checked}>
       {inner}
     </button>
   ) : (
@@ -209,13 +210,15 @@ export function Row(p: RowProps) {
   );
 }
 
-export function ToggleRow({ title, sub, on, onChange }: { title: string; sub?: string; on: boolean; onChange: (v: boolean) => void }) {
+export function ToggleRow({ title, sub, on, onChange, disabled = false }: { title: string; sub?: string; on: boolean; disabled?: boolean; onChange: (v: boolean) => void }) {
   return (
     <Row
       title={title}
       sub={sub}
       role="switch"
       checked={on}
+      disabled={disabled}
+      dim={disabled}
       right={<Toggle on={on} />}
       onClick={() => {
         haptic("click");

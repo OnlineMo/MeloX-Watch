@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_settings_local_files">本地文件</string>
+    <string name="watch_settings_local_list">本地列表</string>
+    <string name="watch_settings_volume">音量</string>
+    <string name="watch_controls_volume_help_round">轻点音量按钮会在表圈上显示音量弧。若表冠正用于其他操作，会临时切换为调节音量，3 秒无操作后恢复。</string>
+    <string name="watch_controls_volume_help_square">轻点音量按钮会展开音量轨（可直接拖动）。若表冠正用于其他操作，会临时切换为调节音量，3 秒无操作后恢复。</string>
+    <string name="watch_controls_compact_title_help">隐藏括号只影响播放页标题，完整名称仍在详情页可见。</string>
+    <string name="watch_settings_speed_format">%1$.2f×</string>
+    <string name="watch_power_auto_active">已因低电量自动开启</string>
+    <string name="watch_power_effects_help">关闭玻璃与背景模糊，播放器背景改为纯黑；歌词去掉模糊和辉光并限制为 30 帧；停用始终显示，更快熄屏。</string>
+    <string name="watch_power_auto">低电量时自动开启</string>
+    <string name="watch_power_threshold">开启阈值</string>
+    <string name="watch_power_auto_help">电量降到阈值及以下时自动开启；回到阈值以上后，自动开启的省电模式会自动关闭。</string>
+</resources>

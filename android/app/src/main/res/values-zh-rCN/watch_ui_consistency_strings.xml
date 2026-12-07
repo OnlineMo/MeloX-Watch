@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_ui_version">版本</string>
+    <string name="watch_ui_available_space">可用空间</string>
+    <string name="watch_ui_last_cache_clear">上次缓存清理</string>
+    <string name="watch_ui_cleanup">清理</string>
+    <plurals name="watch_ui_storage_files">
+        <item quantity="other">%1$d 个文件</item>
+    </plurals>
+</resources>

@@ -2,12 +2,12 @@
 <resources>
     <string name="watch_power_title">电池与省电</string>
     <string name="watch_power_battery">电量</string>
-    <string name="watch_power_mode">系统省电模式</string>
+    <string name="watch_power_mode">省电模式</string>
     <string name="watch_power_percent">%1$d%%</string>
     <string name="watch_power_unknown">未知</string>
     <string name="watch_power_on">已开启</string>
     <string name="watch_power_off">已关闭</string>
-    <string name="watch_power_mode_status">系统省电模式：%1$s</string>
+    <string name="watch_power_mode_status">省电模式：%1$s</string>
     <string name="watch_power_summary">%1$s · %2$s</string>
     <string name="watch_power_clock_status">%1$s，%2$s</string>
     <string name="watch_power_system_help">此处显示当前系统状态。省电模式可在系统设置中调整。</string>

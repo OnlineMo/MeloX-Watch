@@ -129,7 +129,7 @@ fun WatchLyricsPage(
     val currentDuration by rememberUpdatedState(mediaDurationMs)
     val currentCanSeek by rememberUpdatedState(canSeek)
     val previewCallback by rememberUpdatedState(onPreviewPlayFromLine)
-    if (!visible) {
+    if (!visible && !LocalWatchPlaybackDrawing.current) {
         // 页面状态仍被持有；移除展示子树同时结束共用控件的交互订阅和辅助功能节点。
         Box(modifier.fillMaxSize().clearAndSetSemantics { })
         return
@@ -139,12 +139,12 @@ fun WatchLyricsPage(
     val bounded = remember(options) { options.bounded() }
     val synchronized = document?.kind == LyricsKind.SYNCHRONIZED
     val browsing = synchronized && !pageState.followsCurrent
-    val mediaInput = if (identity != null && synchronized) {
+    val mediaInput = if (visible && identity != null && synchronized) {
         lyricsVisualMediaPosition(mediaPositionMs, bounded.effects.advanceMs)
     } else -1L
     val frame = if (document == null) LyricsDisplayFrame(null, null) else {
-        remember(document, identity, mediaInput, clockMapping) {
-            lyricsDisplayFrame(document, mediaInput, clockMapping, visible = true, bound = identity != null)
+        remember(document, identity, mediaInput, clockMapping, visible) {
+            lyricsDisplayFrame(document, mediaInput, clockMapping, visible = visible, bound = identity != null)
         }
     }
     val returnLabel = stringResource(R.string.lyrics_return_current)
@@ -217,8 +217,11 @@ fun WatchLyricsPage(
             val bodyHeight = geometry?.bodyHeightDp ?: maxHeight.value
             val lineLeft = geometry?.lineLeftDp ?: 0f
             val lineWidth = geometry?.lineWidthDp ?: maxWidth.value
-            val before = geometry?.beforePaddingDp ?: bodyHeight * bounded.anchorFraction
-            val after = geometry?.afterPaddingDp ?: bodyHeight - before
+            val hasLyrics = document != null && document.kind != LyricsKind.EMPTY
+            // Status and recovery controls have no timed anchor; keep their edge room bounded.
+            val contextPadding = if (round || referenceHeader) minOf(bodyHeight / 4f, watchSpacing(48.dp).value) else contextGap.value
+            val before = if (hasLyrics) geometry?.beforePaddingDp ?: bodyHeight * bounded.anchorFraction else contextPadding
+            val after = if (hasLyrics) geometry?.afterPaddingDp ?: bodyHeight - before else contextPadding
             val anchorPx = with(density) { before.dp.toPx() }
             val stridePx = with(density) { lyricsReferenceStride(bounded).dp.toPx() }
             val lineModifier = Modifier.absoluteOffset(x = lineLeft.dp).width(lineWidth.dp)

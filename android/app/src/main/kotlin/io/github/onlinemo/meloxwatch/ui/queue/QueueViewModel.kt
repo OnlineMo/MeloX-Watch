@@ -123,6 +123,8 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<QueueViewerState> = mutableUiState.asStateFlow()
 
     private var visible = false
+    private var drawingReadOwner: Any? = null
+    private val reading: Boolean get() = visible || drawingReadOwner != null
     private var readRows = true
     private var editorRetainedOnHidden = false
     private var reloadRequired = false
@@ -133,25 +135,67 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     private var artistIdentity: Any? = null
     private var artistJob: Job? = null
     private var target: PageTarget? = null
+    private data class RetainedRows(val snapshot: QueueSnapshot, val entries: List<QueueEntry>,
+        val pageStart: Long, val artists: Map<TrackKey, String?>)
+    private var retainedRows: RetainedRows? = null
+
+    private fun rememberVerifiedRows() {
+        val state = mutableUiState.value
+        val snapshot = state.snapshot ?: return
+        if (!state.hasLoaded || state.loading || state.showingPreviousData || state.failure != null ||
+            state.entries.size.toLong() != minOf(QueueLimits.PAGE_SIZE.toLong(), snapshot.entryCount - state.pageStart)) return
+        retainedRows = RetainedRows(snapshot, state.entries, state.pageStart, state.artists)
+    }
 
     @MainThread
     fun onVisible(readRows: Boolean = true) {
         if (visible && this.readRows == readRows) return
+        val wasReading = reading
+        val previousRows = this.readRows
         if (!readRows && editorRetainedOnHidden) cancelEdit()
         visible = true
         this.readRows = readRows
         editorRetainedOnHidden = false
-        startObserving()
+        if (!wasReading || previousRows != readRows) startObserving()
+    }
+
+    /** 仅视口交集取得本地有界读取；不放行编辑、手动分页或图片可见键。 */
+    @MainThread
+    fun acquireDrawingRead(): AutoCloseable {
+        val wasReading = reading
+        val previousRows = readRows
+        val owner = Any()
+        drawingReadOwner = owner
+        if (!visible && (!wasReading || !previousRows)) {
+            readRows = true
+            startObserving()
+        }
+        return AutoCloseable {
+            if (drawingReadOwner === owner) cancelDrawingReads()
+        }
+    }
+
+    /** 窗口隐藏同步撤销读取；旧视口的晚到关闭不能撤销后继租约。 */
+    @MainThread
+    fun cancelDrawingReads() {
+        if (drawingReadOwner == null) return
+        drawingReadOwner = null
+        if (!visible) {
+            rememberVerifiedRows()
+            cancelReads()
+            mutableUiState.value = mutableUiState.value.copy(loading = false)
+        }
     }
 
     /** A media replacement on the same visible route retains its draft and original CAS base. */
     @MainThread
     fun onHidden(preserveEditor: Boolean = false) {
+        rememberVerifiedRows()
         visible = false
-        cancelReads()
+        if (!reading) cancelReads()
         mutableUiState.value = mutableUiState.value.let { state ->
             editorRetainedOnHidden = preserveEditor && state.editor != null
-            state.copy(loading = false, editor = state.editor.takeIf { preserveEditor })
+            state.copy(loading = state.loading && reading, editor = state.editor.takeIf { preserveEditor })
         }
     }
 
@@ -297,6 +341,12 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
         mutableUiState.value = state.copy(editor = null, editMessage = message)
     }
 
+    fun acknowledgeModeMessage(generationId: String?, queueRevision: Long?) {
+        val state = mutableUiState.value
+        if (state.editMessage == QueueEditMessage.MODE_SAVED && state.snapshot?.generationId == generationId &&
+            state.snapshot?.queueRevision == queueRevision) mutableUiState.value = state.copy(editMessage = null)
+    }
+
     private fun editDraft(change: (QueueEditDraft) -> QueueEditDraft) {
         if (!visible) return
         mutableUiState.value = mutableUiState.value.let { state -> state.copy(editor = state.editor?.let { draft ->
@@ -309,12 +359,13 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startObserving() {
+        rememberVerifiedRows()
         cancelReads()
         val identity = Any()
         observationIdentity = identity
-        if (!reloadRequired) {
+        if (!reloadRequired && !mutableUiState.value.hasLoaded) {
             mutableUiState.value = mutableUiState.value.let { state ->
-                state.copy(loading = true, showingPreviousData = state.hasLoaded)
+                state.copy(loading = true)
             }
         }
         observationJob = viewModelScope.launch {
@@ -324,19 +375,34 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
                     if (ownsObservation(identity) && !reloadRequired) {
                         val state = mutableUiState.value
                         if (!readRows) {
-                            // The music menu needs the real mode and revision, never hidden queue rows or artwork.
+                            // 菜单只观察摘要；最后校验的有界窗口单独保存，菜单不暴露行或启动图片工作。
+                            if (retainedRows?.let { sameRows(it.snapshot, snapshot) } == false) retainedRows = null
                             mutableUiState.value = state.copy(snapshot = snapshot, entries = emptyList(),
                                 loading = false, showingPreviousData = false, hasLoaded = true,
                                 rowsIdentity = null, visibleEntryIds = emptySet(), artists = emptyMap(),
                                 artistPhase = QueueArtistPhase.IDLE)
                             return@collect
                         }
+                        val retained = retainedRows?.takeIf { sameRows(it.snapshot, snapshot) }
+                        if (target == null && !state.showingPreviousData && state.entries.isEmpty() &&
+                            retained != null && retained.entries.isNotEmpty()) {
+                            val identity = Any()
+                            mutableUiState.value = state.copy(snapshot = snapshot, entries = retained.entries,
+                                pageStart = retained.pageStart, loading = false, showingPreviousData = false,
+                                hasLoaded = true, rowsIdentity = identity, artists = retained.artists)
+                            loadArtists(identity, retained.entries)
+                            return@collect
+                        }
                         val pending = target
                         if (state.hasLoaded && !state.loading && !state.showingPreviousData && pending == null &&
-                            sameRows(state.snapshot, snapshot)
+                            sameRows(state.snapshot, snapshot) && state.entries.size.toLong() ==
+                            minOf(QueueLimits.PAGE_SIZE.toLong(), (snapshot?.entryCount ?: 0L) - state.pageStart)
                         ) {
-                            // A checkpoint update does not change rows. Avoid rereading a page every five seconds.
-                            mutableUiState.value = state.copy(snapshot = snapshot)
+                            // 同一窗口重获可见性或检查点更新只校验摘要，不重入整页读取/滚动重置。
+                            val rowIdentity = state.rowsIdentity ?: Any()
+                            mutableUiState.value = state.copy(snapshot = snapshot, showingPreviousData = false,
+                                rowsIdentity = rowIdentity)
+                            if (state.rowsIdentity == null) loadArtists(rowIdentity, state.entries)
                             return@collect
                         }
                         val start = when {
@@ -356,7 +422,7 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadPage(snapshot: QueueSnapshot?, requestedStart: Long) {
-        if (!visible || !readRows || reloadRequired) return
+        if (!reading || !readRows || reloadRequired) return
         val start = boundedStart(requestedStart, snapshot?.entryCount ?: 0L)
         val identity = Any()
         requestIdentity = identity
@@ -459,11 +525,11 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun ownsArtistRead(identity: Any, rowsIdentity: Any): Boolean =
-        visible && !reloadRequired && artistIdentity === identity && mutableUiState.value.rowsIdentity === rowsIdentity
+        reading && !reloadRequired && artistIdentity === identity && mutableUiState.value.rowsIdentity === rowsIdentity
 
-    private fun ownsObservation(identity: Any): Boolean = visible && observationIdentity === identity
+    private fun ownsObservation(identity: Any): Boolean = reading && observationIdentity === identity
 
-    private fun ownsRequest(identity: Any): Boolean = visible && requestIdentity === identity && !reloadRequired
+    private fun ownsRequest(identity: Any): Boolean = reading && requestIdentity === identity && !reloadRequired
 
     private fun currentSegment(snapshot: QueueSnapshot?): Long =
         ((snapshot?.currentPlaybackOrder ?: 0L) / QueueLimits.PAGE_SIZE) * QueueLimits.PAGE_SIZE

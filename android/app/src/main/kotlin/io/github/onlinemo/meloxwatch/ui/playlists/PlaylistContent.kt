@@ -93,7 +93,7 @@ fun LazyListScope.playlistsContent(
             }
         }
         PlaylistScreen.MEMBER -> item(key = "playlists:member-actions") {
-            PlaylistMemberActions(state, model, queue, mode, commandPending, onRecover, onAddToPlaylist)
+            PlaylistMemberActions(state, model, queue, mode, commandPending, onRecover, onAddToPlaylist, !showHeading)
         }
         PlaylistScreen.NAME -> item(key = "playlists:name") { PlaylistNameEditor(state, model) }
         PlaylistScreen.DELETE -> item(key = "playlists:delete-confirmation") {
@@ -134,7 +134,7 @@ fun LazyListScope.playlistsContent(
                     state.importPage?.nextOrdinal != null, model::nextImportPage)
             }
         }
-        PlaylistScreen.EXPORT -> item(key = "playlists:export") { PlaylistExportControls(state, model, onChooseExport) }
+        PlaylistScreen.EXPORT -> item(key = "playlists:export") { PlaylistExportControls(state, model, onChooseExport, !showHeading) }
     }
     if (state.playDraft != null) item(key = "playlists:play-confirmation") {
         PlaylistPlayConfirmation(state, model, commandPending, queue != null && mode != null, onPlay)
@@ -258,7 +258,7 @@ private fun PlaylistDetailsActions(state: PlaylistUiState, model: PlaylistsViewM
 @Composable
 private fun PlaylistMemberActions(state: PlaylistUiState, model: PlaylistsViewModel, queue: PlaylistQueueBinding?,
     mode: QueueMode?, commandPending: Boolean, onRecover: (PlaylistRecoveryTarget) -> Unit,
-    onAddToPlaylist: (PlaylistMember) -> Unit) {
+    onAddToPlaylist: (PlaylistMember) -> Unit, hostOwnsHeader: Boolean) {
     val row = state.selected ?: return
     PlaylistText(row.title ?: stringResource(R.string.playlist_unnamed_track), primary = true)
     PlaylistText(stringResource(R.string.playlist_position, row.member.ordinal + 1L))
@@ -300,7 +300,7 @@ private fun PlaylistMemberActions(state: PlaylistUiState, model: PlaylistsViewMo
     if (state.canMoveMembers) PlaylistButton(stringResource(R.string.playlist_move), true, model::beginMove)
     if (state.view?.snapshot?.kind == PlaylistKind.FOLDER) PlaylistText(stringResource(R.string.playlist_folder_members_explanation))
     if (state.canEditMembers) PlaylistButton(stringResource(R.string.playlist_remove), true, model::beginRemove)
-    PlaylistButton(stringResource(R.string.playlist_back_to_details), !state.saving, model::returnToDetails)
+    if (!hostOwnsHeader) PlaylistButton(stringResource(R.string.playlist_back_to_details), !state.saving, model::returnToDetails)
 }
 
 @Composable
@@ -422,9 +422,9 @@ private fun PlaylistImportControls(state: PlaylistUiState, model: PlaylistsViewM
 
 @Composable
 private fun PlaylistExportControls(state: PlaylistUiState, model: PlaylistsViewModel,
-    onChooseExport: (PlaylistTransferFormat, PlaylistTransferEncoding) -> Unit) {
+    onChooseExport: (PlaylistTransferFormat, PlaylistTransferEncoding) -> Unit, hostOwnsHeader: Boolean) {
     val draft = state.exportDraft ?: return
-    PlaylistText(stringResource(R.string.playlist_export_heading), primary = true)
+    if (!hostOwnsHeader) PlaylistText(stringResource(R.string.playlist_export_heading), primary = true)
     PlaylistText(playlistTitle(draft.originalView.snapshot), primary = true)
     val count = draft.originalView.snapshot.memberCount
     PlaylistText(pluralStringResource(R.plurals.playlist_export_explanation, playlistPluralQuantity(count), count))
@@ -438,7 +438,7 @@ private fun PlaylistExportControls(state: PlaylistUiState, model: PlaylistsViewM
         }
         if (draft.destination != null) PlaylistButton(stringResource(R.string.playlist_retry_export), !state.loading && !state.saving, model::exportSelectedDocument)
     }
-    PlaylistButton(stringResource(R.string.playlist_back_to_details), !state.saving, model::returnToDetails)
+    if (!hostOwnsHeader) PlaylistButton(stringResource(R.string.playlist_back_to_details), !state.saving, model::returnToDetails)
 }
 
 @Composable
