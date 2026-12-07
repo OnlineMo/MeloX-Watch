@@ -106,6 +106,7 @@ internal fun WatchPlaybackPages(
     onPage: (ProbePage) -> Unit,
     presented: Boolean = true,
     selected: Boolean = true,
+    queueAfterLyrics: Boolean = false,
     onQueueDrawing: (Boolean) -> Unit = {},
     presentationOwner: Any? = null,
     bindPresentation: ((() -> ProbePageSelectionSnapshot) -> ProbePageRuntime.SelectionBinding?)? = null,
@@ -116,7 +117,11 @@ internal fun WatchPlaybackPages(
     onMotionSettled: (ProbePage) -> Unit = {},
     content: @Composable (ProbePage, Boolean) -> Unit,
 ) {
-    val pages = remember { listOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS) }
+    val pages = remember(queueAfterLyrics) {
+        if (queueAfterLyrics) listOf(ProbePage.PLAYBACK, ProbePage.LYRICS, ProbePage.QUEUE)
+        else listOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS)
+    }
+    val currentPages by rememberUpdatedState(pages)
     val currentOnPage by rememberUpdatedState(onPage)
     val currentRoute by rememberUpdatedState(page)
     val currentPresented by rememberUpdatedState(presented && selected)
@@ -128,19 +133,21 @@ internal fun WatchPlaybackPages(
     val currentOnBound by rememberUpdatedState(onPresentationBound)
     val currentOnRetired by rememberUpdatedState(onPresentationRetired)
     val pager = rememberPagerState(initialPage = pages.indexOf(page).coerceAtLeast(0), pageCount = { pages.size })
-    var synchronizedRoute by remember { mutableStateOf<ProbePage?>(null) }
+    var synchronizedRoute by remember(pages) { mutableStateOf<ProbePage?>(null) }
+    var placedOrder by remember(pager) { mutableStateOf(pages) }
     var selectionBinding by remember(pager) { mutableStateOf<ProbePageRuntime.SelectionBinding?>(null) }
     if (!presented || page !in pages) {
         // Retain pager position, but remove observers, adjacent layouts and accessibility nodes.
         Box(Modifier.fillMaxSize().clearAndSetSemantics { })
         return
     }
-    DisposableEffect(pager, presentationOwner, selected) {
+    DisposableEffect(pager, presentationOwner, selected, pages) {
         val exact = if (selected) currentBindPresentation?.invoke {
             val currentIndex = pager.currentPage
             ProbePageSelectionSnapshot(
                 route = pages.getOrNull(currentIndex) ?: ProbePage.HOME,
-                current = currentIndex in pages.indices && currentPresented,
+                current = currentIndex in pages.indices && currentPresented && currentPages == pages && placedOrder == pages &&
+                    synchronizedRoute == currentRoute && pages.getOrNull(currentIndex) == currentRoute,
                 settled = pager.settledPage == currentIndex,
                 scrolling = pager.isScrollInProgress && (pager.currentPageOffsetFraction != 0f ||
                     pager.currentPage != pager.settledPage) || currentExternalMotion(),
@@ -158,17 +165,27 @@ internal fun WatchPlaybackPages(
             synchronizedRoute = null
         }
     }
-    val motion = remember(pager, selectionBinding) {
+    SideEffect {
+        if (selected && placedOrder != pages) {
+            // Dataset reordering keeps the route key and its saved scroll state. Reposition in
+            // the next measure, before any old physical index can publish another route.
+            currentMotionStarted()
+            selectionBinding?.invalidate()
+            pager.requestScrollToPage(pages.indexOf(page).coerceAtLeast(0))
+            placedOrder = pages
+        }
+    }
+    val motion = remember(pager, selectionBinding, pages) {
         WatchPagerMotionRetirement(selectionBinding,
-            canSwipe = { currentPresented && currentEnabled && !currentExternalMotion() },
+            canSwipe = { currentPresented && currentEnabled && currentPages == pages && placedOrder == pages && !currentExternalMotion() },
             onMotionStarted = { currentMotionStarted() },
             onMotionFinished = {
-                if (!pager.isScrollInProgress && !currentExternalMotion()) {
+                if (currentPages == pages && placedOrder == pages && !pager.isScrollInProgress && !currentExternalMotion()) {
                     pages.getOrNull(pager.settledPage)?.let(currentMotionSettled)
                 }
             })
     }
-    LaunchedEffect(page, pager, selectionBinding, selected) {
+    LaunchedEffect(page, pager, selectionBinding, selected, pages) {
         if (!selected) return@LaunchedEffect
         val exactSelection = selectionBinding
         val target = pages.indexOf(page)
@@ -187,10 +204,10 @@ internal fun WatchPlaybackPages(
             // A real user gesture can cancel a programmatic scroll. Its later settlement remains
             // navigable; a route/window replacement cannot acknowledge this abandoned request.
             if (currentCoroutineContext().isActive && currentPresented && currentRoute == page &&
-                selectionBinding === exactSelection) synchronizedRoute = page
+                selectionBinding === exactSelection && currentPages == pages && placedOrder == pages) synchronizedRoute = page
         }
     }
-    LaunchedEffect(pager, selectionBinding, selected) {
+    LaunchedEffect(pager, selectionBinding, selected, pages) {
         if (!selected) return@LaunchedEffect
         val exactSelection = selectionBinding
         snapshotFlow { synchronizedRoute to WatchPagerPosition(pager.settledPage, pager.currentPage, pager.isScrollInProgress || currentExternalMotion()) }
@@ -200,7 +217,7 @@ internal fun WatchPlaybackPages(
                 motion.recheckIdle(pager.isScrollInProgress)
                 // A queued observation may predate external navigation. Recheck current intent
                 // and actual pager state before publishing a route, rather than undo that request.
-                if (!currentPresented || currentExternalMotion() || currentRoute !in pages || acknowledgedRoute != synchronizedRoute ||
+                if (!currentPresented || currentExternalMotion() || currentPages != pages || placedOrder != pages || currentRoute !in pages || acknowledgedRoute != synchronizedRoute ||
                     synchronizedRoute != currentRoute ||
                     position.scrolling || position.current != position.settled ||
                     pager.isScrollInProgress || pager.currentPage != position.current || pager.settledPage != position.settled) {
@@ -212,24 +229,27 @@ internal fun WatchPlaybackPages(
             }
     }
     val currentQueueDrawing by rememberUpdatedState(onQueueDrawing)
-    LaunchedEffect(pager, selectionBinding, selected) {
+    LaunchedEffect(pager, selectionBinding, selected, pages) {
         if (!selected) return@LaunchedEffect
         try {
             snapshotFlow {
-                currentPresented && !currentExternalMotion() && pager.isScrollInProgress &&
-                    abs(pager.currentPage + pager.currentPageOffsetFraction) < 1f
+                currentPresented && currentPages == pages && placedOrder == pages && !currentExternalMotion() && pager.isScrollInProgress &&
+                    abs(pages.indexOf(ProbePage.QUEUE) - pager.currentPage - pager.currentPageOffsetFraction) < 1f
             }.distinctUntilChanged().collect { currentQueueDrawing(it) }
         } finally { currentQueueDrawing(false) }
     }
     HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().nestedScroll(motion), userScrollEnabled = selected && enabled && !currentExternalMotion(),
-        beyondViewportPageCount = 0) { index ->
+        beyondViewportPageCount = 0, key = { pages[it] }) { index ->
         val current = pages[index]
         val moving = pager.isScrollInProgress && (pager.currentPageOffsetFraction != 0f || pager.currentPage != pager.settledPage)
         val active = presented && selected && current == page && pager.settledPage == index && pager.currentPage == index &&
             !moving && !currentExternalMotion()
         val drawing = presented && !currentExternalMotion() &&
             abs(index - pager.currentPage - pager.currentPageOffsetFraction) < 1f
-        if (drawing) CompositionLocalProvider(LocalWatchPlaybackDrawing provides true) { content(current, active) }
+        // The selected input host survives its own edge claim. Its owners are inactive while
+        // the parent replays the pinned graph, so this declares no additional reads or ticks.
+        if (drawing || current == page && currentExternalMotion())
+            CompositionLocalProvider(LocalWatchPlaybackDrawing provides true) { content(current, active) }
         else Box(Modifier.fillMaxSize().clearAndSetSemantics { })
     }
 }

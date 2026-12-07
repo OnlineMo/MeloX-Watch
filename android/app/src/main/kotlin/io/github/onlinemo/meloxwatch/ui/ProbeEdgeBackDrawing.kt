@@ -1,6 +1,10 @@
 package io.github.onlinemo.meloxwatch.ui
 
 import androidx.annotation.MainThread
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -10,6 +14,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackGeometry
 import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdropFailure
+import io.github.onlinemo.meloxwatch.data.artwork.ArtworkLease
+import io.github.onlinemo.meloxwatch.data.artwork.ArtworkLimits
 
 /** 正常帧只登记一个提供者；claim 在页面退休前 pin 最后成功呈现的资源。 */
 internal interface ProbeEdgeBackRecordedProvider {
@@ -40,6 +46,8 @@ internal class ProbeEdgeBackDrawing(
         val size: IntSize) {
         var reRecordRejected = false
         var provider: ProbeEdgeBackRecordedProvider? = null
+        var playbackProvider: ProbeEdgeBackRecordedProvider? = null
+        val artwork = ArrayList<ArtworkLease>()
     }
     private var frame: Frame? = null
     private var recording: Frame? = null
@@ -56,6 +64,23 @@ internal class ProbeEdgeBackDrawing(
         else exact.reRecordRejected = true
     }
 
+    /** The fixed second slot belongs to the whole playback surface, not an adjacent pager page. */
+    fun notePlaybackProviderForRecording(provider: ProbeEdgeBackRecordedProvider) {
+        val exact = recording ?: return
+        if (frame !== exact || claimed != null || exact.reRecordRejected) return
+        if (exact.playbackProvider == null || exact.playbackProvider === provider) exact.playbackProvider = provider
+        else exact.reRecordRejected = true
+    }
+
+    /** Only an actual image draw records a reference; retaining waits for synchronous claim. */
+    fun noteArtworkForRecording(lease: ArtworkLease) {
+        val exact = recording ?: return
+        if (frame !== exact || claimed != null || exact.reRecordRejected || exact.artwork.any { it === lease }) return
+        if (exact.artwork.size >= ArtworkLimits.LIVE_LEASES || lease.bitmap.isRecycled) {
+            exact.reRecordRejected = true
+        } else exact.artwork += lease
+    }
+
     fun claim(selection: ProbePageRuntime.SelectionBinding, geometry: WatchEdgeBackGeometry,
         eligible: () -> Boolean): Lease? {
         val captured = frame ?: return null
@@ -64,8 +89,9 @@ internal class ProbeEdgeBackDrawing(
             presented?.visibleNow != true || presented?.selection !== selection ||
             captured.selection !== selection || captured.geometry != geometry || !captured.scope.matches(actual) ||
             !selection.selectedNow(actual.route)) return null
-        val pinned = captured.provider?.pin()
-        if (captured.provider != null && pinned == null) return null
+        if (actual.route.isPlaybackPager() && captured.playbackProvider == null) return null
+        val pinned = pinRecordedProviders(captured.provider, captured.playbackProvider, captured.artwork)
+        if (pinned == null && (captured.provider != null || captured.playbackProvider != null || captured.artwork.isNotEmpty())) return null
         return Lease(captured, eligible, pinned).also { claimed = it }
     }
 
@@ -84,8 +110,18 @@ internal class ProbeEdgeBackDrawing(
         /** Admission rejection keeps the untouched normal drawing available to its visible page. */
         fun releaseUnadmitted() {
             if (claimed === this) {
+                val actual = readScope()
+                if (actual == null || frame !== captured || !captured.scope.matches(actual) ||
+                    presented?.visibleNow != true || !captured.selection.selectedNow(actual.route)) {
+                    clear()
+                    return
+                }
+                try { pinned?.releaseUnadmitted() } catch (failure: Throwable) {
+                    try { clear() } catch (closing: Throwable) { failure.addSuppressed(closing) }
+                    throw failure
+                }
                 claimed = null
-                try { pinned?.releaseUnadmitted() } finally { releasePinned() }
+                releasePinned()
             }
         }
 
@@ -181,7 +217,7 @@ internal class ProbeEdgeBackDrawing(
             exactClaim?.retainFailedPin()
             return
         }
-        var cleared = captured == null
+        var cleared = captured == null || exactLayer.isReleased
         if (captured != null && !exactLayer.isReleased) {
             try {
                 exactLayer.translationX = 0f
@@ -201,5 +237,98 @@ internal class ProbeEdgeBackDrawing(
     override fun close() {
         clear()
         layer = null
+    }
+}
+
+/** Header, playback and bounded drawn artwork share one parent graph and failure-retention object. */
+private fun pinRecordedProviders(header: ProbeEdgeBackRecordedProvider?, playback: ProbeEdgeBackRecordedProvider?,
+    artwork: List<ArtworkLease>): ProbeEdgeBackRecordedHold? {
+    if (header == null && playback == null && artwork.isEmpty()) return null
+    val images = if (artwork.isEmpty()) null else object : ProbeEdgeBackRecordedProvider {
+        override fun pin() = pinDrawnArtwork(artwork)
+    }
+    val holds = ArrayList<ProbeEdgeBackRecordedHold>(3)
+    try {
+        for (provider in listOfNotNull(header, playback, images)) {
+            val hold = provider.pin()
+            if (hold == null || !hold.valid) {
+                hold?.let { try { it.releaseUnadmitted() } finally { it.close() } }
+                for (captured in holds.asReversed()) try { captured.releaseUnadmitted() } finally { captured.close() }
+                return null
+            }
+            holds += hold
+        }
+    } catch (failure: Throwable) {
+        for (hold in holds.asReversed()) try { hold.releaseUnadmitted() } catch (closing: Throwable) {
+            failure.addSuppressed(closing)
+        } finally { try { hold.close() } catch (closing: Throwable) { failure.addSuppressed(closing) } }
+        throw failure
+    }
+    var open = true
+    return object : ProbeEdgeBackRecordedHold {
+        override val valid: Boolean get() = open && holds.all { it.valid }
+        override fun releaseUnadmitted() { if (open) closeEach { it.releaseUnadmitted() } }
+        override fun retainAfterParentClearFailure() { if (open) WatchHeaderBackdropFailure.retain(this) }
+        override fun close() {
+            if (!open) return
+            open = false
+            closeEach { it.close() }
+        }
+        private fun closeEach(action: (ProbeEdgeBackRecordedHold) -> Unit) {
+            var failure: Throwable? = null
+            for (hold in holds.asReversed()) try { action(hold) } catch (closing: Throwable) {
+                if (failure == null) failure = closing else if (failure !== closing) failure?.addSuppressed(closing)
+            }
+            failure?.let { throw it }
+        }
+    }
+}
+
+private fun pinDrawnArtwork(leases: List<ArtworkLease>): ProbeEdgeBackRecordedHold? {
+    if (leases.size > ArtworkLimits.LIVE_LEASES) return null
+    val pins = ArrayList<AutoCloseable>(leases.size)
+    try {
+        for (lease in leases) {
+            val pin = if (lease.bitmap.isRecycled) null else lease.retain()
+            if (pin == null) {
+                closeArtworkPins(pins)
+                return null
+            }
+            pins += pin
+        }
+    } catch (failure: Throwable) {
+        try { closeArtworkPins(pins) } catch (closing: Throwable) { failure.addSuppressed(closing) }
+        throw failure
+    }
+    var open = true
+    return object : ProbeEdgeBackRecordedHold {
+        override val valid: Boolean get() = open && leases.none { it.bitmap.isRecycled }
+        override fun releaseUnadmitted() = Unit
+        override fun retainAfterParentClearFailure() { if (open) WatchHeaderBackdropFailure.retain(this) }
+        override fun close() {
+            if (!open) return
+            open = false
+            closeArtworkPins(pins)
+        }
+    }
+}
+
+private fun closeArtworkPins(pins: List<AutoCloseable>) {
+    var failure: Throwable? = null
+    for (pin in pins.asReversed()) try { pin.close() } catch (closing: Throwable) {
+        if (failure == null) failure = closing else if (failure !== closing) failure?.addSuppressed(closing)
+    }
+    failure?.let { throw it }
+}
+
+internal val LocalWatchEdgeBackDrawing = staticCompositionLocalOf<ProbeEdgeBackDrawing?> { null }
+
+/** No prefetch or file permission is granted: the existing image simply records its drawn lease. */
+@Composable
+internal fun Modifier.watchEdgeBackArtwork(lease: ArtworkLease?): Modifier {
+    val drawing = LocalWatchEdgeBackDrawing.current ?: return this
+    return drawWithContent {
+        lease?.let(drawing::noteArtworkForRecording)
+        drawContent()
     }
 }

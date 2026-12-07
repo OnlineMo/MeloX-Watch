@@ -16,10 +16,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.mutableStateOf
 
+internal enum class ProbeEdgeBackDestination { PAGE_BACK, LEAVE_ROOT }
+
 /** These identities contain no navigation history, media handle or device address. */
-internal class ProbeEdgeBackScope(val route: ProbePage, val activity: Any, val source: Any, val window: Any) {
+internal class ProbeEdgeBackScope(val route: ProbePage, val activity: Any, val source: Any, val window: Any,
+    val destination: ProbeEdgeBackDestination = ProbeEdgeBackDestination.PAGE_BACK) {
     fun matches(other: ProbeEdgeBackScope): Boolean = route == other.route && activity === other.activity &&
-        source === other.source && window === other.window
+        source === other.source && window === other.window && destination == other.destination
 }
 
 /** One current surface visit owns retirement and restoration, including a same-frame cancellation. */
@@ -31,10 +34,12 @@ internal class ProbeEdgeBackAdmission(
     private val restoreUi: () -> Unit,
     private val dispatchBack: (Any) -> Unit,
     private val releaseInput: (Any) -> Unit = {},
+    private val dispatchRoot: ((Any) -> Boolean)? = null,
 ) : AutoCloseable {
     private class Visit(val scope: ProbeEdgeBackScope, val selection: ProbePageRuntime.SelectionBinding,
         val geometry: WatchEdgeBackGeometry?, val surface: ProbeEdgeBackSurfaceLease?) {
         var dispatching = false
+        var departing = false
         var settling = false
         var settlement: Job? = null
         var releaseEligible: (() -> Boolean)? = null
@@ -44,6 +49,7 @@ internal class ProbeEdgeBackAdmission(
     private val epoch = mutableStateOf<Any>(Any())
     private var closed = false
     val isInProgress: Boolean get() = current.value != null
+    val awaitingDeparture: Boolean get() = current.value?.departing == true
     val uiEpoch: Any get() = epoch.value
     val available: Boolean get() = !closed && readScope() != null
     /** A replaced source/window cannot draw a cached displacement before its recheck runs. */
@@ -56,7 +62,7 @@ internal class ProbeEdgeBackAdmission(
 
     fun onDrawingLost(surface: ProbeEdgeBackSurfaceLease) {
         val visit = current.value ?: return
-        if (!visit.dispatching && visit.surface === surface) cancel(visit)
+        if (!visit.dispatching && !visit.departing && visit.surface === surface) cancel(visit)
     }
 
     fun begin(selection: ProbePageRuntime.SelectionBinding, geometry: WatchEdgeBackGeometry? = null,
@@ -95,7 +101,7 @@ internal class ProbeEdgeBackAdmission(
 
     fun drag(token: Any, distancePx: Double): Boolean {
         val visit = current.value ?: return false
-        if (visit !== token || visit.settling || visit.dispatching) return false
+        if (visit !== token || visit.settling || visit.dispatching || visit.departing) return false
         if (!writeOffset(visit, distancePx.toFloat())) {
             cancel(token)
             return false
@@ -109,7 +115,7 @@ internal class ProbeEdgeBackAdmission(
         animation: suspend (Float, Float, (Float) -> Unit) -> Unit = ::animateEdgeBackOffset): Boolean {
         val visit = current.value ?: return false
         val width = visit.geometry?.widthPx?.toFloat() ?: return false
-        if (visit !== token || visit.settling || visit.dispatching || !isCurrent(token) || !scope.isActive || !eligible()) return false
+        if (visit !== token || visit.settling || visit.dispatching || visit.departing || !isCurrent(token) || !scope.isActive || !eligible()) return false
         val from = displacement.floatValue
         val target = if (navigate) width else 0f
         visit.settling = true
@@ -145,7 +151,7 @@ internal class ProbeEdgeBackAdmission(
 
     fun onGeometryChanged(geometry: WatchEdgeBackGeometry?) {
         val visit = current.value ?: return
-        if (!visit.dispatching && visit.geometry != null && visit.geometry != geometry) cancel(visit)
+        if (!visit.dispatching && !visit.departing && visit.geometry != null && visit.geometry != geometry) cancel(visit)
     }
 
     private fun writeOffset(visit: Visit, value: Float): Boolean {
@@ -175,22 +181,29 @@ internal class ProbeEdgeBackAdmission(
 
     fun complete(token: Any) {
         val visit = current.value ?: return
-        if (visit !== token) return
+        if (visit !== token || visit.dispatching || visit.departing) return
         try {
             if (isCurrent(token)) {
                 // Producer callbacks during dispatch must not restore UI before the dispatcher returns.
                 visit.dispatching = true
-                dispatchBack(visit)
+                if (visit.scope.destination == ProbeEdgeBackDestination.LEAVE_ROOT) {
+                    visit.departing = dispatchRoot?.invoke(visit) == true
+                } else dispatchBack(visit)
             }
         } finally {
             visit.dispatching = false
-            cancel(token)
+            if (visit.departing) recheck() else cancel(token)
         }
     }
 
     fun recheck() {
         val visit = current.value ?: return
-        if (!visit.dispatching && !isCurrent(visit)) cancel(visit)
+        if (visit.dispatching) return
+        if (visit.departing) {
+            // Request submission is not lifecycle acknowledgement. A changed media/source can
+            // revoke the drawing, but cannot reopen input before the Window actually leaves.
+            if (readScope() == null) cancel(visit)
+        } else if (!isCurrent(visit)) cancel(visit)
     }
 
     override fun close() {

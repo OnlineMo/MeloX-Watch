@@ -30,13 +30,14 @@ internal object AppearancePreferencesCodec {
     private val globalHaptics = booleanPreferencesKey("global_haptics_enabled")
     private val alwaysOnDisplay = booleanPreferencesKey("always_on_display")
     private val theaterMode = booleanPreferencesKey("theater_mode")
+    private val queueAfterLyrics = booleanPreferencesKey("queue_after_lyrics")
 
     fun decode(stored: Preferences): AppearanceSnapshot {
         val values = try { boundedValues(stored.asMap()) }
         catch (error: InputRejected) { return AppearanceSnapshot(null, error.issue) }
         if (values.isEmpty()) return AppearanceSnapshot(AppearanceSettings())
         val version = values[schema.name] as? Int
-        if (version == null || version !in 1..6) return if (version != null && version > 6) AppearanceSnapshot(null, AppearanceIssue.NEWER_SCHEMA)
+        if (version == null || version !in 1..7) return if (version != null && version > 7) AppearanceSnapshot(null, AppearanceIssue.NEWER_SCHEMA)
             else AppearanceSnapshot(null, AppearanceIssue.INVALID_SETTINGS, recoveryToken(values))
         val savedRevision = values[revision.name] as? Long
         if (savedRevision == null || savedRevision < 0L) return AppearanceSnapshot(null, AppearanceIssue.INVALID_SETTINGS, recoveryToken(values))
@@ -49,19 +50,20 @@ internal object AppearancePreferencesCodec {
         // schema 1 与真实空存储冻结旧默认；读取不隐式迁移或重写前像。
         val shrink = if (version == 1) false else values[shrinkPaused.name] as? Boolean
         val artist = if (version == 1) true else values[showArtist.name] as? Boolean
-        val volume = if (version in 3..6) values[showVolumeButton.name] as? Boolean else true
+        val volume = if (version >= 3) values[showVolumeButton.name] as? Boolean else true
         val dynamic = if (version >= 4) values[dynamicBlur.name] as? Boolean else true
         val power = if (version >= 5) values[lowPower.name] as? Boolean else false
         val automatic = if (version >= 5) values[autoLowPower.name] as? Boolean else true
         val threshold = if (version >= 5) values[lowPowerThreshold.name] as? Int else 20
-        val haptics = if (version == 6) values[globalHaptics.name] as? Boolean else true
-        val display = if (version == 6) values[alwaysOnDisplay.name] as? Boolean else true
-        val theater = if (version == 6) values[theaterMode.name] as? Boolean else false
+        val haptics = if (version >= 6) values[globalHaptics.name] as? Boolean else true
+        val display = if (version >= 6) values[alwaysOnDisplay.name] as? Boolean else true
+        val theater = if (version >= 6) values[theaterMode.name] as? Boolean else false
+        val queueOnRight = if (version >= 7) values[queueAfterLyrics.name] as? Boolean else false
         val valid = scalePercent != null && scalePercent in 85..120 && scalePercent % 5 == 0 &&
             horizontalDp != null && horizontalDp in 0..24 && verticalDp != null && verticalDp in 0..24 &&
             compact != null && bright != null && selectedLanguage != null && shrink != null && artist != null && volume != null && dynamic != null &&
             power != null && automatic != null && threshold != null && threshold in 5..50 && threshold % 5 == 0 &&
-            haptics != null && display != null && theater != null
+            haptics != null && display != null && theater != null && queueOnRight != null
         // 无效字段回安全显示值；保留可信修订号，明确保存才能修复此偏好文件。
         val options = AppearanceOptions(
             scalePercent = scalePercent?.takeIf { it in 85..120 && it % 5 == 0 } ?: 100,
@@ -80,6 +82,7 @@ internal object AppearancePreferencesCodec {
             globalHapticsEnabled = haptics ?: true,
             alwaysOnDisplay = display ?: true,
             theaterMode = theater ?: false,
+            queueAfterLyrics = queueOnRight ?: false,
         )
         return AppearanceSnapshot(AppearanceSettings(savedRevision, options),
             if (valid) null else AppearanceIssue.INVALID_SETTINGS)
@@ -87,6 +90,7 @@ internal object AppearancePreferencesCodec {
 
     fun encode(settings: AppearanceSettings): Preferences = mutablePreferencesOf(
         schema to when {
+            settings.options.queueAfterLyrics -> 7
             !settings.options.hasLegacyDisplayPolicy -> 6
             !settings.options.hasLegacyPowerMode -> 5
             !settings.options.dynamicBlurEnabled -> 4
@@ -102,24 +106,25 @@ internal object AppearancePreferencesCodec {
         keepBright to settings.options.lyricsKeepBright,
         language to settings.options.language.name,
     ).apply {
-        if (!settings.options.hasLegacyPlaybackDisplay || !settings.options.dynamicBlurEnabled || !settings.options.hasLegacyPowerMode || !settings.options.hasLegacyDisplayPolicy) {
+        if (!settings.options.hasLegacyPlaybackDisplay || !settings.options.dynamicBlurEnabled || !settings.options.hasLegacyPowerMode || !settings.options.hasLegacyDisplayPolicy || settings.options.queueAfterLyrics) {
             this[shrinkPaused] = settings.options.shrinkPaused
             this[showArtist] = settings.options.showArtist
         }
-        if (!settings.options.showVolumeButton || !settings.options.dynamicBlurEnabled || !settings.options.hasLegacyPowerMode || !settings.options.hasLegacyDisplayPolicy) {
+        if (!settings.options.showVolumeButton || !settings.options.dynamicBlurEnabled || !settings.options.hasLegacyPowerMode || !settings.options.hasLegacyDisplayPolicy || settings.options.queueAfterLyrics) {
             this[showVolumeButton] = settings.options.showVolumeButton
         }
-        if (!settings.options.hasLegacyPowerMode || !settings.options.hasLegacyDisplayPolicy) {
+        if (!settings.options.hasLegacyPowerMode || !settings.options.hasLegacyDisplayPolicy || settings.options.queueAfterLyrics) {
             this[dynamicBlur] = settings.options.dynamicBlurEnabled
             this[lowPower] = settings.options.lowPowerMode
             this[autoLowPower] = settings.options.autoLowPower
             this[lowPowerThreshold] = settings.options.lowPowerThresholdPercent
         } else if (!settings.options.dynamicBlurEnabled) this[dynamicBlur] = false
-        if (!settings.options.hasLegacyDisplayPolicy) {
+        if (!settings.options.hasLegacyDisplayPolicy || settings.options.queueAfterLyrics) {
             this[globalHaptics] = settings.options.globalHapticsEnabled
             this[alwaysOnDisplay] = settings.options.alwaysOnDisplay
             this[theaterMode] = settings.options.theaterMode
         }
+        if (settings.options.queueAfterLyrics) this[queueAfterLyrics] = true
     }
 
     private fun boundedValues(stored: Map<Preferences.Key<*>, Any>): Map<String, Any> {

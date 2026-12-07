@@ -866,11 +866,12 @@ class AppearanceViewModel(
             val options = current.draftAppearance
             val legacy = arrayListOf(revision.toString(), options.scalePercent.toString(), options.horizontalMarginDp.toString(),
                 options.verticalMarginDp.toString(), options.compactPlaybackTitle.toString(), options.lyricsKeepBright.toString(), options.language.name)
-            if (!options.hasLegacyDisplayPolicy) arrayListOf("6").apply {
+            if (!options.hasLegacyDisplayPolicy || options.queueAfterLyrics) arrayListOf(if (options.queueAfterLyrics) "7" else "6").apply {
                 addAll(legacy); add(options.shrinkPaused.toString()); add(options.showArtist.toString())
                 add(options.showVolumeButton.toString()); add(options.dynamicBlurEnabled.toString())
                 add(options.lowPowerMode.toString()); add(options.autoLowPower.toString()); add(options.lowPowerThresholdPercent.toString())
                 add(options.globalHapticsEnabled.toString()); add(options.alwaysOnDisplay.toString()); add(options.theaterMode.toString())
+                if (options.queueAfterLyrics) add("true")
             } else if (!options.hasLegacyPowerMode) arrayListOf("5").apply {
                 addAll(legacy); add(options.shrinkPaused.toString()); add(options.showArtist.toString())
                 add(options.showVolumeButton.toString()); add(options.dynamicBlurEnabled.toString())
@@ -909,9 +910,9 @@ class AppearanceViewModel(
 
     private fun restoredAppearance(): Pair<Long, AppearanceOptions>? {
         return try {
-            val stored = restoredValues(KEY_APPEARANCE, 7, 10, 11, 12, 15, 18) ?: return null
+            val stored = restoredValues(KEY_APPEARANCE, 7, 10, 11, 12, 15, 18, 19) ?: return null
             val extended = stored.size != 7
-            val version = when (stored.size) { 18 -> "6"; 15 -> "5"; 12 -> "4"; 11 -> "3"; else -> "2" }
+            val version = when (stored.size) { 19 -> "7"; 18 -> "6"; 15 -> "5"; 12 -> "4"; 11 -> "3"; else -> "2" }
             if (extended && stored[0] != version) return null
             val values = if (extended) stored.subList(1, 8) else stored
             val revision = values[0].toLong().takeIf { it >= 0L } ?: return null
@@ -923,9 +924,10 @@ class AppearanceViewModel(
                 if (stored.size >= 15) stored[12].toBooleanStrict() else false,
                 if (stored.size >= 15) stored[13].toBooleanStrict() else true,
                 if (stored.size >= 15) stored[14].toInt() else 20,
-                if (stored.size == 18) stored[15].toBooleanStrict() else true,
-                if (stored.size == 18) stored[16].toBooleanStrict() else true,
-                if (stored.size == 18) stored[17].toBooleanStrict() else false)
+                if (stored.size >= 18) stored[15].toBooleanStrict() else true,
+                if (stored.size >= 18) stored[16].toBooleanStrict() else true,
+                if (stored.size >= 18) stored[17].toBooleanStrict() else false,
+                if (stored.size == 19) stored[18].toBooleanStrict() else false)
         } catch (_: IllegalArgumentException) { null }
     }
 

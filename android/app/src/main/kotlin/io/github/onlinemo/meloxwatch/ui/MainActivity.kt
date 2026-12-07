@@ -274,6 +274,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.rememberRotaryAxisSteps
 import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackCallbacks
 import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackCircle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackGeometry
+import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackInputMode
 import io.github.onlinemo.meloxwatch.ui.watch.watchEdgeBackInput
 import io.github.onlinemo.meloxwatch.ui.watch.watchRotaryInput
 import java.net.URI
@@ -608,15 +609,20 @@ class MainActivity : ComponentActivity() {
         edgeBackAdmission = ProbeEdgeBackAdmission(
             readScope = {
                 val actual = probeViewModel.uiState.value
-                if (featureForeground && exactActivity.isCurrent && exactWindow.visibility.value.visible &&
-                    actual.page !in setOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS)) {
-                    ProbeEdgeBackScope(actual.page, exactActivity, exactRuntime.sourceEpoch.value, exactRuntime.windowEpoch.value)
+                if (featureForeground && exactActivity.isCurrent && exactWindow.visibility.value.visible) {
+                    ProbeEdgeBackScope(actual.page, exactActivity, exactRuntime.sourceEpoch.value, exactRuntime.windowEpoch.value,
+                        if (actual.page == ProbePage.PLAYBACK) ProbeEdgeBackDestination.LEAVE_ROOT
+                        else ProbeEdgeBackDestination.PAGE_BACK)
                 } else null
             }, blocked = ::edgeBackUiBlocked, hideUi = ::hideEdgeBackUi, restoreUi = ::restoreEdgeBackUi,
             dispatchBack = { token -> onlineViewModel.dispatchEdgeBack(token) { onBackPressedDispatcher.onBackPressed() } },
             releaseInput = { token ->
                 onlineViewModel.releaseEdgeBack(token)
                 probeViewModel.endPageMotion(token)
+            }, dispatchRoot = { token ->
+                requestAndroidWatchHome(this) {
+                    isCurrentEdgeBack(token) && probeViewModel.uiState.value.page == ProbePage.PLAYBACK
+                }
             })
         setContent {
             DebugRoundMaskFrame(debugRoundMask.value) {
@@ -864,6 +870,7 @@ class MainActivity : ComponentActivity() {
         val source = sourcesViewModel.uiState.value
         val lists = playlistsViewModel.uiState.value
         return when (actual.page) {
+            ProbePage.QUEUE -> queueViewModel.uiState.value.editor != null
             ProbePage.RADIO -> radioViewModel.state.value.confirmation != null || radioViewModel.state.value.cleanupPending
             ProbePage.ONLINE, ProbePage.LISTEN_NOW -> onlineViewModel.edgeBackBlocked
             ProbePage.SEARCH -> onlineViewModel.edgeBackBlocked || local.playDraft != null || local.playPreparing
@@ -2618,14 +2625,16 @@ private fun ProbeApp(
             size.width.toDouble(), size.height.toDouble(), minOf(24.0 * edgeDensity.density, size.width * 0.18), circle)
         activity.onEdgeBackGeometryChanged(nextGeometry)
         edgeGeometry = nextGeometry
-    }.watchEdgeBackInput(activity.edgeBackAvailable && edgeIme.getBottom(edgeDensity) == 0, edgeEpoch, edgeGeometry, edgeCallbacks)) {
+    }.watchEdgeBackInput(activity.edgeBackAvailable && !state.page.isPlaybackPager() &&
+        edgeIme.getBottom(edgeDensity) == 0, edgeEpoch, edgeGeometry, edgeCallbacks)) {
     // Native commands retain only the current surface; hidden content keeps its existing retirement.
     Box(Modifier.fillMaxSize().drawWithContent {
         edgeDrawing.draw(this, exactSelection, edgeGeometry, activity.edgeBackInProgress,
             activity.edgeBackOffsetPx, activity::onEdgeBackDrawingLost)
     }.background(edgeBackdrop)) {
     CompositionLocalProvider(LocalWatchPowerSnapshot provides powerSnapshot, LocalWatchManualPowerMode provides manualPowerMode,
-        LocalWatchActionFeedback provides actionFeedback::perform, LocalHapticFeedback provides guardedHapticFeedback) {
+        LocalWatchActionFeedback provides actionFeedback::perform, LocalHapticFeedback provides guardedHapticFeedback,
+        LocalWatchEdgeBackDrawing provides edgeDrawing) {
     ProbeNavigationTransition(state.page, presented, returningNavigation) { route, routeActive ->
     CompositionLocalProvider(LocalWatchPlaybackDrawing provides (presented && !routeActive),
         io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackVisualMemory provides playbackVisualMemory) {
@@ -2650,6 +2659,7 @@ private fun ProbeApp(
                 viewModel.showPage(page)
             } }, presented = presented,
             selected = routeActive,
+            queueAfterLyrics = appearance.appearance.effective.queueAfterLyrics,
             onQueueDrawing = { drawing ->
                 if (drawing) {
                     if (queueDrawingRead == null) queueDrawingRead = queueViewModel.acquireDrawingRead()
@@ -2664,7 +2674,13 @@ private fun ProbeApp(
             isExternalMotion = { activity.edgeBackInProgress },
             onMotionStarted = playbackVisualMemory::beginMotion,
             onMotionSettled = playbackVisualMemory::settle) { page, active ->
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().drawWithContent {
+                if (routeActive && page == state.page) edgeDrawing.notePlaybackProviderForRecording(playbackVisualMemory)
+                drawContent()
+            }.watchEdgeBackInput(
+                enabled = routeActive && page == state.page && activity.edgeBackAvailable && edgeIme.getBottom(edgeDensity) == 0,
+                epoch = edgeEpoch, geometry = edgeGeometry, callbacks = edgeCallbacks,
+                mode = WatchEdgeBackInputMode.PAGER_CONTENT)) {
                 if (page == ProbePage.LYRICS && lyricsDimAllowed) Box(Modifier.matchParentSize()
                     .background(Color.Black.copy(alpha = 0.34f)).clearAndSetSemantics { })
                 renderPage(page, active, exactSelection)

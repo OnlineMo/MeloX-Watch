@@ -35,6 +35,7 @@ import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
 import io.github.onlinemo.meloxwatch.model.QueueEntry
 import io.github.onlinemo.meloxwatch.model.TrackKey
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
+import io.github.onlinemo.meloxwatch.ui.watchEdgeBackArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
@@ -116,8 +117,9 @@ internal fun QueueRowArtwork(
         }
     }
     val colors = LocalWatchThemeColors.current
-    val modifier = Modifier.size(size).clip(RoundedCornerShape(4.dp)).watchHeaderBackdropChanges().background(colors.raised)
     val lease = presentation.lease
+    val modifier = Modifier.size(size).clip(RoundedCornerShape(4.dp)).watchHeaderBackdropChanges()
+        .background(colors.raised).watchEdgeBackArtwork(lease)
     if (lease != null) {
         Image(lease.bitmap.asImageBitmap(), contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)
     } else {

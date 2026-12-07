@@ -350,6 +350,8 @@ private fun BackgroundSettings(state: AppearanceEditorState, model: AppearanceVi
         onChange = { if (model.changeAppearance(appearance.copy(shrinkPaused = it))) model.saveAppearance() })
     WatchSwitchRow(stringResource(R.string.appearance_show_artist), appearance.showArtist, state.editable,
         onChange = { if (model.changeAppearance(appearance.copy(showArtist = it))) model.saveAppearance() })
+    WatchSwitchRow(stringResource(R.string.appearance_queue_after_lyrics), appearance.queueAfterLyrics, state.editable,
+        onChange = { if (model.changeAppearance(appearance.copy(queueAfterLyrics = it))) model.saveAppearance() })
     WatchText(stringResource(R.string.appearance_cover_information_help))
     if (state.appearance.settings != null && state.appearanceBaseRevision != state.appearance.settings.revision) {
         WatchText(stringResource(R.string.appearance_options_conflict_help), error = true)

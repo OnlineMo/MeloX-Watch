@@ -15,6 +15,7 @@ import io.github.onlinemo.meloxwatch.data.lyrics.LyricsClockMapping
 import io.github.onlinemo.meloxwatch.data.themes.AppearanceOptions
 import io.github.onlinemo.meloxwatch.ui.ProbePage
 import io.github.onlinemo.meloxwatch.ui.ProbePageRuntime
+import io.github.onlinemo.meloxwatch.ui.ProbeEdgeBackRecordedHold
 import io.github.onlinemo.meloxwatch.ui.lyrics.entry.LyricsDrawingSource
 
 internal data class WatchLyricsMotionScope(val identity: LyricsDrawingSource, val display: LyricsDisplayState,
@@ -38,6 +39,9 @@ internal class WatchLyricsMotionDrawing(private var layer: GraphicsLayer?, priva
     private var recording: Frame? = null
     private var moving = false
     private var awaiting = false
+    private var closed = false
+    private var edgeHold: EdgeHold? = null
+    internal val hasRecordedFrameForEdgeBack: Boolean get() = frame != null
     internal val hasRetainedFrame: Boolean get() {
         val saved = frame ?: return false
         return !saved.rejected && layer?.isReleased == false && canPresent() && saved.source.matches(readScope())
@@ -52,6 +56,40 @@ internal class WatchLyricsMotionDrawing(private var layer: GraphicsLayer?, priva
         if (!moving) return
         moving = false
         awaiting = page == ProbePage.LYRICS && frame != null
+    }
+
+    /** The parent edge graph owns this exact child until its commands have been cleared. */
+    fun pinForEdgeBack(): ProbeEdgeBackRecordedHold? {
+        val saved = frame ?: return null
+        val exact = layer ?: return null
+        if (closed || edgeHold != null || !hasRetainedFrame) return null
+        return EdgeHold(saved, exact, moving, awaiting).also {
+            frame = null; recording = null; moving = false; awaiting = false; edgeHold = it
+        }
+    }
+
+    private inner class EdgeHold(private val saved: Frame, private val exact: GraphicsLayer,
+        private val wasMoving: Boolean, private val wasAwaiting: Boolean) : ProbeEdgeBackRecordedHold {
+        private var open = true
+        private var restored = false
+        override val valid: Boolean get() = open && !closed && edgeHold === this && !saved.rejected &&
+            !exact.isReleased && saved.source.matches(readScope())
+        override fun releaseUnadmitted() {
+            if (!valid || !canPresent() || frame != null) return
+            frame = saved; moving = wasMoving; awaiting = wasAwaiting
+            edgeHold = null; restored = true
+        }
+        override fun retainAfterParentClearFailure() { if (open) WatchHeaderBackdropFailure.retain(this) }
+        override fun close() {
+            if (!open) return
+            open = false
+            if (edgeHold === this) edgeHold = null
+            if (!restored && !exact.isReleased) try {
+                exact.record(saved.density, saved.direction, saved.size) { }
+            } catch (_: RuntimeException) {
+                if (layer === exact) layer = null
+            }
+        }
     }
 
     fun draw(scope: ContentDrawScope, page: ProbePageRuntime.PageBinding?, normalReady: Boolean, staticDrawing: Boolean = false) {
@@ -123,7 +161,7 @@ internal class WatchLyricsMotionDrawing(private var layer: GraphicsLayer?, priva
         } catch (_: RuntimeException) { layer = null }
     }
 
-    override fun close() { clear(); layer = null }
+    override fun close() { closed = true; clear(); layer = null }
 }
 
 internal val LocalWatchLyricsMotionDrawing = staticCompositionLocalOf<WatchLyricsMotionDrawing?> { null }

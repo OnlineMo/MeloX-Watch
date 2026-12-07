@@ -18,6 +18,7 @@ data class AppearanceOptions(
     val globalHapticsEnabled: Boolean = true,
     val alwaysOnDisplay: Boolean = true,
     val theaterMode: Boolean = false,
+    val queueAfterLyrics: Boolean = false,
 ) {
     init {
         require(scalePercent in 85..120 && scalePercent % 5 == 0)
