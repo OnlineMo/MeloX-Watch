@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.AbsoluteAlignment
@@ -132,6 +133,7 @@ internal fun WatchPlaybackPages(
     val currentBindPresentation by rememberUpdatedState(bindPresentation)
     val currentOnBound by rememberUpdatedState(onPresentationBound)
     val currentOnRetired by rememberUpdatedState(onPresentationRetired)
+    val pageStates = rememberSaveableStateHolder()
     val pager = rememberPagerState(initialPage = pages.indexOf(page).coerceAtLeast(0), pageCount = { pages.size })
     var synchronizedRoute by remember(pages) { mutableStateOf<ProbePage?>(null) }
     var placedOrder by remember(pager) { mutableStateOf(pages) }
@@ -248,9 +250,13 @@ internal fun WatchPlaybackPages(
             abs(index - pager.currentPage - pager.currentPageOffsetFraction) < 1f
         // The selected input host survives its own edge claim. Its owners are inactive while
         // the parent replays the pinned graph, so this declares no additional reads or ticks.
-        if (drawing || current == page && currentExternalMotion())
-            CompositionLocalProvider(LocalWatchPlaybackDrawing provides true) { content(current, active) }
-        else Box(Modifier.fillMaxSize().clearAndSetSemantics { })
+        if (drawing || current == page && currentExternalMotion()) {
+            // Conditional drawing can retire a child before its pager key moves. Preserve only
+            // its saveable UI values under the semantic route; hidden owners remain disposed.
+            pageStates.SaveableStateProvider(current.name) {
+                CompositionLocalProvider(LocalWatchPlaybackDrawing provides true) { content(current, active) }
+            }
+        } else Box(Modifier.fillMaxSize().clearAndSetSemantics { })
     }
 }
 
