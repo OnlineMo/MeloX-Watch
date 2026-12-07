@@ -101,7 +101,8 @@ internal class BoundedExtractor(
             GuardedContainer.MP4, GuardedContainer.FRAGMENTED_MP4 -> Mp4SniffAdmission(input.peekPosition)
             else -> object : ContainerAdmission {}
         }
-        val result = delegate.sniff(BoundedExtractorInput(input, Id3Admission(MetadataBudget()), sniffContainer))
+        val recognized = delegate.sniff(BoundedExtractorInput(input, Id3Admission(MetadataBudget()), sniffContainer))
+        val result = recognized && ((sniffContainer as? Mp4SniffAdmission)?.matchesInput != false)
         if (result) sniffed = true
         result
     }
