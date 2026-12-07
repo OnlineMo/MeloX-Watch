@@ -556,6 +556,48 @@ class PackageStageTests(unittest.TestCase):
         self.assertEqual(self.legacy.run_gradle.call_count, 1)
         self.heap_probe.assert_called_once_with(self.root)
 
+    def test_candidate_serializes_optimized_work_after_one_full_debug_scope_on_the_original_deadline(self):
+        self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
+        self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
+        self.commit('fixture admitted package inputs')
+        environment = self.environment()
+        environment.update(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/main',
+                           GITHUB_REPOSITORY_OWNER='OnlineMo', GITHUB_REPOSITORY_OWNER_ID='143324986',
+                           GITHUB_WORKFLOW='Owner release', CANDIDATE_OPERATION='prepare-candidate')
+        with patch.dict(os.environ, environment, clear=True):
+            state, digest = package_build.start('candidate', self.root, self.legacy)
+            for stage in ('test-debug', 'lint-build'):
+                digest = package_build.run_stage(stage, digest, self.root, self.legacy)
+            with patch.object(package_build, 'export') as export:
+                package_build.run_stage('seal', digest, self.root, self.legacy)
+                export.assert_called_once()
+        tests, optimized = self.legacy.run_gradle.call_args_list
+        self.assertEqual([call.kwargs['phase'] for call in (tests, optimized)],
+                         ['package-test-debug', 'package-lint-build'])
+        self.assertEqual([item for item in tests.args[0] if item.startswith(':')],
+                         [':app:testWatchAndroidDebugUnitTest', ':companion:testPhoneAndroidDebugUnitTest'])
+        self.assertEqual([item for item in optimized.args[0] if item.startswith(':')],
+                         [':app:lintWatchAndroidRelease', ':app:assembleWatchAndroidRelease',
+                          ':companion:lintPhoneAndroidRelease', ':companion:assemblePhoneAndroidRelease',
+                          ':app:lintWatchAndroidDiagnostic', ':app:assembleWatchAndroidDiagnostic',
+                          ':companion:lintPhoneAndroidDiagnostic', ':companion:assemblePhoneAndroidDiagnostic'])
+        self.assertEqual(optimized.args[0].count('--max-workers=1'), 1)
+        self.assertFalse(any(item.startswith('--max-workers') for item in tests.args[0]))
+        self.assertEqual(tests.args[0].count('--continue'), 1)
+        self.assertNotIn('--continue', optimized.args[0])
+        self.assertTrue(all('--parallel' not in call.args[0] and
+                            call.kwargs['total_deadline'] == state['deadline_monotonic_seconds'] and
+                            call.kwargs['overall_limit_seconds'] == 1800 and
+                            'GH_TOKEN' not in call.kwargs['env'] and
+                            'GITHUB_TOKEN' not in call.kwargs['env'] for call in (tests, optimized)))
+        self.assertFalse(any(item.startswith(('-Dorg.gradle.jvmargs', '-Dkotlin.daemon'))
+                             for call in (tests, optimized) for item in call.args[0]))
+        self.heap_probe.assert_not_called()
+        saved = json.loads((self.root / package_build.SESSION_FILE).read_bytes())
+        self.assertEqual(saved['completed'], ['test-debug', 'lint-build', 'seal'])
+        self.assertEqual(saved['status'], 'completed')
+        self.assertEqual(saved['input_hashes'], state['input_hashes'])
+
     def test_single_graph_output_changes_block_later_receipts_without_a_second_process(self):
         self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
         self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
