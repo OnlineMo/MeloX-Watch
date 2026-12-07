@@ -1,5 +1,6 @@
 """Run staged Python control flow with a mock Gradle boundary and small data fixtures."""
 import copy
+import contextlib
 import hashlib
 import io
 import json
@@ -22,6 +23,9 @@ from test_package_contract import debug_test_fixture, xml
 
 class PackageStageTests(unittest.TestCase):
     def setUp(self):
+        heap_patch = patch.object(package_build, 'debug_gradle_heap', return_value=('2g', 'fixture-default'))
+        self.heap_probe = heap_patch.start()
+        self.addCleanup(heap_patch.stop)
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
         self.command('init')
@@ -500,6 +504,33 @@ class PackageStageTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root / package_build.SESSION_FILE).read_text())['completed'],
                          ['test-debug', 'lint-build', 'seal'])
 
+    def test_measured_heap_changes_only_the_single_debug_daemon_command(self):
+        self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
+        self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
+        self.commit('fixture admitted package inputs')
+        self.heap_probe.return_value = ('3g', 'measured-large-host')
+        with patch.dict(os.environ, self.environment(), clear=True), patch('sys.stdout', new_callable=io.StringIO) as output:
+            state, digest = package_build.start('debug', self.root, self.legacy)
+            digest = package_build.run_stage('test-debug', digest, self.root, self.legacy)
+            package_build.run_stage('lint-build', digest, self.root, self.legacy)
+        call = self.legacy.run_gradle.call_args
+        self.assertEqual(call.args[0].count('-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8'), 1)
+        self.assertEqual(call.args[0].count('-Dkotlin.daemon.jvm.options=-Xmx2g'), 1)
+        self.assertEqual(call.args[0].count('--parallel'), 1)
+        self.assertEqual(call.args[0].count('--continue'), 1)
+        self.assertFalse(any(item.startswith(('--max-workers', '-Dorg.gradle.workers', '-XX:')) for item in call.args[0]))
+        self.assertEqual([item for item in call.args[0] if item.startswith(':')],
+                         [':app:testWatchAndroidDebugUnitTest', ':companion:testPhoneAndroidDebugUnitTest',
+                          ':app:lintWatchAndroidDebug', ':app:assembleWatchAndroidDebug',
+                          ':companion:lintPhoneAndroidDebug', ':companion:assemblePhoneAndroidDebug'])
+        self.assertEqual(call.kwargs['total_deadline'], state['deadline_monotonic_seconds'])
+        self.assertEqual(call.kwargs['overall_limit_seconds'], 1200)
+        self.assertNotIn('GH_TOKEN', call.kwargs['env'])
+        self.assertNotIn('GITHUB_TOKEN', call.kwargs['env'])
+        self.heap_probe.assert_called_once_with(self.root)
+        self.assertEqual(self.legacy.run_gradle.call_count, 1)
+        self.assertEqual(output.getvalue(), 'MELOX_CI_GRADLE_HEAP {"heap":"3g","reason":"measured-large-host","schema_version":1}\n')
+
     def test_single_graph_output_changes_block_later_receipts_without_a_second_process(self):
         self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
         self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
@@ -656,6 +687,113 @@ class PackageStageTests(unittest.TestCase):
         del members['phone/junit/TEST-Fixture.xml']
         with self.assertRaises(ValueError):
             package_test_evidence.validate_archive_bytes(package_test_evidence.pack(members, index), binding)
+
+
+class HeapSnapshotAdmissionTests(unittest.TestCase):
+    ROOT = Path('synthetic-package-root')
+    GIB = 1024 ** 3
+
+    def snapshot(self):
+        from probe_ci_resources import result_base
+        value = result_base(2)
+        value.update(measurement_complete=True, measurement_status='ok', max_parallel_forks=2,
+                     logical_cpu_count=2, affinity_cpu_count=2, cgroup_cpuset_cpu_count=2,
+                     effective_cpu_count=2.0, physical_memory_total_bytes=12 * self.GIB,
+                     physical_memory_available_bytes=8 * self.GIB,
+                     effective_memory_total_bytes=12 * self.GIB,
+                     effective_memory_available_bytes=8 * self.GIB,
+                     cgroup_version='v2', cgroup_namespace_initial_verified=True,
+                     cgroup_cpu_quota_status='unlimited', cgroup_cpuset_status='finite',
+                     cgroup_memory_status='unlimited', cgroup_cpu_ancestor_count=1,
+                     cgroup_cpuset_ancestor_count=1, cgroup_memory_ancestor_count=1)
+        return value
+
+    def select(self, value=None, *, raw=None, returncode=0, error=None, read_error=None,
+               cleanup_error=None, close_error=None):
+        payload = json.dumps(self.snapshot() if value is None else value).encode('utf-8') if raw is None else raw
+        process = MagicMock()
+        process.stdout.read.return_value = payload[:4097]
+        process.stdout.read.side_effect = read_error
+        process.stdout.close.side_effect = close_error
+        process.wait.return_value = returncode
+        timed_out = isinstance(error, subprocess.TimeoutExpired)
+        if timed_out or cleanup_error is not None:
+            process.wait.side_effect = [error if timed_out else returncode, cleanup_error or returncode]
+        process.poll.return_value = None if timed_out else returncode
+        output = io.StringIO()
+        with patch.object(package_build.subprocess, 'Popen', return_value=process,
+                          side_effect=None if timed_out else error) as child, \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            if cleanup_error is not None or close_error is not None:
+                with self.assertRaisesRegex(ValueError, r'^Owned CI heap resource probe (pipe )?cleanup failed$'):
+                    package_build.debug_gradle_heap(self.ROOT)
+                selected = None
+            else:
+                selected = package_build.debug_gradle_heap(self.ROOT)
+        self.assertEqual(output.getvalue(), '')
+        child.assert_called_once()
+        self.assertEqual(child.call_args.args[0][1:],
+                         [str(self.ROOT / 'scripts/ci/probe_ci_resources.py'), '--worker-limit', '2'])
+        self.assertEqual(child.call_args.kwargs,
+                         {'stdout': subprocess.PIPE, 'stderr': subprocess.DEVNULL})
+        if error is not None and not timed_out:
+            process.wait.assert_not_called()
+            process.stdout.close.assert_not_called()
+        else:
+            self.assertEqual(process.wait.call_args_list, [unittest.mock.call(timeout=3), unittest.mock.call(timeout=0.3)])
+            process.poll.assert_called_once_with()
+            process.stdout.close.assert_called_once_with()
+            if timed_out:
+                process.kill.assert_called_once_with()
+                process.stdout.read.assert_not_called()
+            else:
+                process.kill.assert_not_called()
+                if returncode == 0:
+                    process.stdout.read.assert_called_once_with(4097)
+                else:
+                    process.stdout.read.assert_not_called()
+        return selected
+
+    def test_measured_thresholds_keep_the_heap_trial_bounded(self):
+        self.assertEqual(self.select(), ('3g', 'measured-large-host'))
+        for key, low in [('effective_cpu_count', 1.999),
+                         ('effective_memory_total_bytes', 12 * self.GIB - 1),
+                         ('effective_memory_available_bytes', 8 * self.GIB - 1)]:
+            with self.subTest(key=key):
+                value = self.snapshot()
+                value[key] = low
+                self.assertEqual(self.select(value), ('2g', 'insufficient-resources'))
+
+    def test_malformed_incomplete_and_conflicting_snapshots_keep_the_original_heap(self):
+        raw = json.dumps(self.snapshot()).encode('utf-8')
+        for label, payload in [('duplicate', raw[:-1] + b',"schema_version":1}'),
+                               ('oversized', b' ' * 4097),
+                               ('deep-json', b'[' * 1500 + b']' * 1500)]:
+            with self.subTest(label=label):
+                self.assertEqual(self.select(raw=payload), ('2g', 'invalid-snapshot'))
+        cases = [('effective_memory_total_bytes', True, 'invalid-snapshot'),
+                 ('effective_cpu_count', float('nan'), 'invalid-snapshot'),
+                 ('cgroup_namespace_initial_verified', False, 'probe-incomplete'),
+                 ('effective_memory_available_bytes', 13 * self.GIB, 'invalid-snapshot')]
+        for key, invalid, reason in cases:
+            with self.subTest(key=key):
+                value = self.snapshot()
+                value[key] = invalid
+                self.assertEqual(self.select(value), ('2g', reason))
+
+    def test_child_failure_timeout_and_cleanup_preserve_ownership_and_privacy(self):
+        self.assertEqual(self.select(raw=b'unreported-output', returncode=1), ('2g', 'probe-failed'))
+        self.assertEqual(self.select(error=subprocess.TimeoutExpired(['synthetic-probe'], 3,
+                                                                     output=b'unreported-output')),
+                         ('2g', 'probe-timeout'))
+        self.assertEqual(self.select(error=OSError('unreported-error')), ('2g', 'probe-unavailable'))
+        self.assertEqual(self.select(read_error=OSError('unreported-read-error')), ('2g', 'probe-unavailable'))
+        for cleanup in (OSError('unreported-cleanup-error'),
+                        subprocess.TimeoutExpired(['synthetic-probe'], 0.3)):
+            with self.subTest(cleanup=type(cleanup).__name__):
+                self.assertIsNone(self.select(error=subprocess.TimeoutExpired(['synthetic-probe'], 3),
+                                              cleanup_error=cleanup))
+        self.assertIsNone(self.select(close_error=OSError('unreported-close-error')))
 
 
 class JunitEncodingBoundaryTests(unittest.TestCase):

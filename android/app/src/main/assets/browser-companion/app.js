@@ -1,8 +1,8 @@
-import { element as e, icon, button, field, row, card, section, note, empty, bytes, createTransport, permissions, CompanionError, themeManifest, sameRevision, validateThemeIcon } from './components.js';
+import { element as e, icon, button, field, row, card, section, note, empty, bytes, createTransport, permissions, CompanionError, themeManifest, sameRevision, validateThemeIcon, errorMessage, retainEditDraft, readTime, pendingChoices, themeSnapshot, recordOperationId, companionHeader, companionShell, catalogHero, themeEditor } from './components.js';
 
 const transport = createTransport();
 const tabs = [
-  { id: 'connect', title: '配对', heading: '连接手表', glyph: 'watch', subtitle: '核对连接信息，再选择所需权限。' },
+  { id: 'connect', title: '连接', heading: '连接手表', glyph: 'watch', subtitle: '核对连接信息，再选择所需权限。' },
   { id: 'library', title: '曲库', heading: '曲库', glyph: 'library', subtitle: '查看已授权手表上的歌曲、专辑、艺人和歌单。' },
   { id: 'transfer', title: '传歌', heading: '传歌', glyph: 'upload', subtitle: '只发送明确选择的音频，校验完成后入库。' },
   { id: 'themes', title: '主题', heading: '主题', glyph: 'palette', subtitle: '编辑本地草稿，发送后在手表上确认应用。' },
@@ -18,7 +18,7 @@ const state = {
   tab: 'connect', session: null, phase: 'disconnected', error: '', operation: null,
   form: { code: '', requested: new Set(['read_library']) }, pendingPeer: null,
   catalog: { kind: 'tracks', query: '', page: null, parent: null, cursors: [], cursor: null, readAt: null },
-  tasks: [], theme: structuredClone(defaultTheme), themePreview: structuredClone(defaultTheme),
+  tasks: [], theme: structuredClone(defaultTheme),
   scroll: new Map(), expiry: null, playlistDraft: null, displayDraft: null, themeTransfer: null, selection: null,
 };
 const app = document.querySelector('#app');
@@ -31,11 +31,6 @@ function announce(message) { live.textContent = message; }
 function connected() { return state.phase === 'connected' && state.session != null && transport.activeSession !== false && (!state.session.expiresAt || state.session.expiresAt > Date.now()); }
 function allowed(permission) { return connected() && state.session.permissions.includes(permission); }
 function busy() { return state.operation != null; }
-function errorMessage(error) {
-  const code = error instanceof CompanionError ? error.code : error?.name === 'AbortError' ? 'CANCELLED' : 'UNAVAILABLE';
-  return ({ TRANSPORT_UNAVAILABLE: '暂时无法连接手表。请从手表开启的本地 HTTPS 入口重试。', NOT_CONNECTED: '请先连接并核对手表。', CANCELLED: '操作已取消。', EXPIRED: '连接已过期，请重新核对手表。', CONFLICT: '手表上的内容已改变。草稿保留，请重新读取后核对。', PERMISSION_DENIED: '此连接没有所需权限。', INTEGRITY_FAILED: '文件校验失败，尚未确认入库。', WRONG_TARGET: '连接目标已改变，请重新核对。', RESULT_UNCONFIRMED: '结果尚未确认。请查询原操作收据，并在手表上核对。', RECOVERY_REQUIRED: '会话清理尚未确认，请明确关闭会话后核对手表。', INCOMPATIBLE_BROWSER: '此浏览器不支持所需的有界流读取。', UNREADABLE_PALETTE: '配色对比度不足，请调整文字、焦点或背景颜色。', INVALID_INPUT: '请检查名称、配色、图片和来源说明。', INVALID_ICON: '请选择含实心图案和透明背景的完整 PNG，宽高各不超过 256 像素。', UNSUPPORTED_TYPE: '此格式不在当前接收路径的支持范围内。', QUOTA_EXCEEDED: '内容超过本次操作的资源限额，请减少文件或素材。', BUSY: '已有操作尚未结束，请稍后重试。', PAIRING_FAILED: '配对码不匹配，请重新核对手表当前的八位配对码。', PAIRING_LOCKED: '配对已锁定，请在手表上关闭并重新开启浏览器会话。' })[code] ?? '操作未完成，请检查连接后重试。';
-}
-
 /** One operation owns cancellation until its transport has actually returned. */
 async function run(action) {
   if (busy()) return;
@@ -50,22 +45,25 @@ async function run(action) {
       state.catalog.page = null; state.catalog.parent = null; state.catalog.cursors = [];
       if (state.expiry) clearTimeout(state.expiry);
       state.expiry = null;
-      retainUnknownDrafts();
+      retainDrafts();
     }
     state.error = errorMessage(error); announce(state.error);
   }
   finally {
     if (state.operation === operation) state.operation = null;
-    if (!state.session) retainUnknownDrafts();
+    if (!state.session) retainDrafts();
     render();
   }
 }
 
-function retainUnknownDrafts() {
+function retainDrafts() {
   closeDialog();
-  state.selection = null;
-  if (!['uncertain', 'sending'].includes(state.playlistDraft?.status)) state.playlistDraft = null;
-  if (!['uncertain', 'sending'].includes(state.displayDraft?.status)) state.displayDraft = null;
+  if (state.selection) {
+    state.selection.page = null; state.selection.valid = false; state.selection.cursors = [];
+    state.selection.cursor = null; state.selection.needsReview = true;
+  }
+  state.playlistDraft = retainEditDraft(state.playlistDraft);
+  state.displayDraft = retainEditDraft(state.displayDraft);
   if (!['uncertain', 'uploading'].includes(state.themeTransfer?.status)) state.themeTransfer = null;
 }
 
@@ -74,7 +72,6 @@ function canQueryDraft(draft) {
   return transport.canQueryMutation?.(operationId) === true;
 }
 
-function recordOperationId(draft) { return draft?.operationId ?? (draft?.input ?? draft?.application)?.operationId; }
 function closeUnknownRecord(kind, draft) {
   const operationId = recordOperationId(draft);
   if (busy() || !transport.canArchiveResult?.(operationId, kind)) return;
@@ -93,27 +90,37 @@ function closeUnknownRecord(kind, draft) {
 function changeTab(id) {
   if (id === state.tab) return;
   state.operation?.controller.abort();
-  state.scroll.set(state.tab, window.scrollY);
+  state.scroll.set(state.tab, document.querySelector('#page')?.scrollTop ?? 0);
   closeDialog();
   if (state.tab === 'themes') clearPreviewUrls();
   state.tab = id;
   state.error = '';
   render();
-  requestAnimationFrame(() => window.scrollTo(0, state.scroll.get(id) ?? 0));
+  requestAnimationFrame(() => { const page = document.querySelector('#page'); if (page) page.scrollTop = state.scroll.get(id) ?? 0; });
   document.querySelector('#page-heading')?.focus({ preventScroll: true });
 }
 
 function render() {
   const tab = tabs.find(item => item.id === state.tab);
-  const page = e('main', { id: 'page', className: 'page' },
-    e('header', { className: 'page-header' }, e('h1', { id: 'page-heading', tabindex: -1 }, tab.heading), e('p', {}, tab.subtitle)), connectionStrip());
+  const previous = document.querySelector('#page');
+  const detail = state.tab === 'library' && state.catalog.parent && !state.selection;
+  const view = detail ? state.catalog.parent.id : state.selection ? 'selection' : state.tab;
+  const scrollTop = previous?.dataset.route === state.tab ? previous.dataset.view === String(view) ? previous.scrollTop : 0 : state.scroll.get(state.tab) ?? 0;
+  const back = detail ? () => { const catalog = state.catalog; catalog.parent = null; catalog.page = null; catalog.cursors = []; readCatalog(null); } : null;
+  const title = detail ? ({ albums: '专辑', artists: '艺人', playlists: '歌单' })[state.catalog.kind] : tab.heading;
+  const page = e('main', { id: 'page', className: 'page', 'data-route': state.tab, 'data-view': view }, companionHeader(title, tab.subtitle, { back, disabled: busy() }), !detail && connectionStrip());
   if (state.error) page.append(e('p', { className: 'error', role: 'alert' }, state.error));
   if (state.phase === 'connecting' && state.pendingPeer) page.append(card(row({ glyph: 'shield', title: '核对手表上的伴侣指纹', subtitle: '两端指纹必须一致，再在手表上选择权限并批准。' }), e('p', { className: 'peer-id' }, state.pendingPeer.peer), row({ glyph: 'watch', title: '当前手表指纹' }), e('p', { className: 'peer-id' }, state.pendingPeer.target)));
   if (busy()) page.append(card(row({ glyph: 'repeat', title: '正在处理', subtitle: '取消后等待当前操作结束。', action: () => state.operation?.controller.abort(), value: '取消' })));
   const content = ({ connect: renderConnect, library: renderLibrary, transfer: renderTransfer, themes: renderTheme })[state.tab]();
   page.append(...content);
-  const navigation = e('nav', { className: 'tabs', 'aria-label': '手机伴侣' }, tabs.map(item => e('button', { type: 'button', 'aria-current': state.tab === item.id ? 'page' : null, onclick: () => changeTab(item.id) }, icon(item.glyph, 23), e('span', {}, item.title))));
-  app.replaceChildren(e('header', { className: 'desktop-header' }, e('div', { className: 'brand' }, e('span', { className: 'brand-mark' }, icon('watch', 22)), 'MeloX 手机伴侣'), e('span', { className: 'preview-label' }, transport.configured ? '本地连接' : '界面预览')), e('div', { className: 'app-shell' }, page), navigation);
+  app.replaceChildren(...companionShell(page, tabs, state.tab, { configured: transport.configured, connected: connected(), transferring: state.tasks.some(task => task.status === 'uploading'), changeTab,
+    searchDisabled: busy() || !!state.selection, search: () => {
+      if (busy() || state.selection) return;
+      if (state.catalog.parent) { state.catalog.parent = null; state.catalog.page = null; state.catalog.cursors = []; }
+      changeTab('library'); render(); requestAnimationFrame(() => document.querySelector('.search input')?.focus());
+    } }));
+  page.scrollTop = scrollTop;
 }
 
 function connectionStrip() {
@@ -189,7 +196,7 @@ async function disconnect() {
   state.catalog.page = null;
   state.catalog.parent = null;
   state.catalog.cursors = [];
-  retainUnknownDrafts();
+  retainDrafts();
   state.form.code = '';
   try { await transport.disconnect(); }
   finally { render(); }
@@ -204,7 +211,7 @@ function expireSession() {
   state.catalog.page = null;
   state.catalog.parent = null;
   state.catalog.cursors = [];
-  retainUnknownDrafts();
+  retainDrafts();
   state.error = errorMessage(new CompanionError('EXPIRED'));
   transport.disconnect().catch(() => {});
   render();
@@ -216,12 +223,12 @@ function renderLibrary() {
   const catalog = state.catalog;
   const controls = e('div', { className: 'segments', 'aria-label': '曲库分类' }, [['tracks', '歌曲'], ['albums', '专辑'], ['artists', '艺人'], ['playlists', '歌单']].map(([kind, title]) => e('button', { type: 'button', 'aria-pressed': catalog.kind === kind, disabled: busy(), onclick: () => { state.catalog = { kind, query: '', page: null, parent: null, cursors: [], cursor: null }; render(); } }, title)));
   const search = e('form', { className: 'search', onsubmit: event => { event.preventDefault(); readCatalog(null); } }, icon('search', 19), e('input', { type: 'search', value: catalog.query, disabled: busy(), placeholder: '在手表曲库中搜索', 'aria-label': '搜索曲库', maxlength: 256, autocomplete: 'off', oninput: event => { catalog.query = event.target.value; } }), e('button', { type: 'submit', disabled: busy() || !allowed('read_library') }, '搜索'));
-  const content = [controls, search, button('从手表读取', () => readCatalog(null), { className: 'block', glyph: 'repeat', disabled: busy() || !allowed('read_library') })];
-  if (catalog.parent) content.push(button('返回分类', () => { catalog.parent = null; catalog.page = null; catalog.cursors = []; readCatalog(null); }, { className: 'block', glyph: 'back', disabled: busy() }));
+  const content = catalog.parent ? [catalogHero(catalog.parent, catalog.kind, catalog.page), e('div', { className: 'button-row detail-actions' }, button('重新读取', () => readCatalog(null), { glyph: 'repeat', disabled: busy() || !allowed('read_library') }))] :
+    [controls, search, button('从手表读取', () => readCatalog(null), { className: 'block', glyph: 'repeat', disabled: busy() || !allowed('read_library') })];
   if (catalog.parent && ['albums', 'artists'].includes(catalog.kind) && allowed('write_display_metadata')) content.push(
-    e('div', { className: 'button-row' }, ['rename', 'add', 'remove'].map((type, index) => button(['编辑显示名称', '添加歌曲关联', '移除歌曲关联'][index], () => beginDisplayEdit(type), { disabled: busy() || transport.hasUnconfirmedMutation }))));
+    e('div', { className: 'button-row detail-actions' }, ['rename', 'add', 'remove'].map((type, index) => button(['编辑显示名称', '添加歌曲关联', '移除歌曲关联'][index], () => beginDisplayEdit(type), { disabled: busy() || transport.hasUnconfirmedMutation }))));
   if (catalog.parent && catalog.kind === 'playlists' && catalog.page && allowed('write_playlists')) content.push(
-    e('div', { className: 'button-row' }, button('改名', renamePlaylistDialog, { disabled: busy() || transport.hasUnconfirmedMutation }),
+    e('div', { className: 'button-row detail-actions' }, button('改名', renamePlaylistDialog, { disabled: busy() || transport.hasUnconfirmedMutation }),
       button('添加歌曲', beginPlaylistSelection, { disabled: busy() || transport.hasUnconfirmedMutation || catalog.parent.automatic }),
       button('删除歌单', () => playlistEditDialog({ type: 'delete' }, `删除“${catalog.parent.title}”歌单；原音频保留。`), { disabled: busy() || transport.hasUnconfirmedMutation })),
     catalog.parent.automatic && note('成员由自动同步管理，不能在此手动增删。名称与顺序仍以设备返回的结果为准。'));
@@ -229,7 +236,7 @@ function renderLibrary() {
   if (state.displayDraft) content.push(mutationCard(state.displayDraft, '显示信息修改', showDisplayDraft, queryDisplayDraft, retryDisplayDraft));
   if (!catalog.page) content.push(empty(allowed('read_library') ? '准备查看手表曲库' : '尚未读取曲库', allowed('read_library') ? '轻点“从手表读取”。搜索和分页只查询已授权目标。' : '连接并授予读取权限后，查看真实歌曲和分类。'));
   else {
-    content.push(section(catalog.parent?.title ?? ({ tracks: '歌曲', albums: '专辑', artists: '艺人', playlists: '歌单' })[catalog.kind], catalog.kind === 'playlists' && !catalog.parent && allowed('write_playlists') ? button('新建', createPlaylistDialog, { className: 'compact', glyph: 'plus', disabled: busy() || transport.hasUnconfirmedMutation }) : null),
+    content.push(section(catalog.parent ? '曲目' : ({ tracks: '歌曲', albums: '专辑', artists: '艺人', playlists: '歌单' })[catalog.kind], catalog.kind === 'playlists' && !catalog.parent && allowed('write_playlists') ? button('新建', createPlaylistDialog, { className: 'compact', glyph: 'plus', disabled: busy() || transport.hasUnconfirmedMutation }) : null),
       note(`本页 ${catalog.page.rows.length} 项 · 共 ${catalog.page.totalCount ?? '未知'} 项 · 修订 ${catalog.page.revision} · 读取 ${readTime(catalog.readAt)}`),
       catalog.page.rows.length ? card(catalog.page.rows.map(item => row({ glyph: ({ albums: 'album', artists: 'artist', playlists: 'playlist' })[catalog.kind] ?? 'music', title: item.title || '未命名', subtitle: item.subtitle || (item.available === false ? '当前无法播放' : null), action: catalog.kind === 'tracks' ? () => trackDetails(item) : () => openCatalogItem(item), disabled: busy() }))) : empty('没有匹配内容', '更换关键词或重新读取，已有音乐不会被修改。'),
       e('div', { className: 'button-row' }, button('上一页', previousPage, { disabled: busy() || catalog.cursors.length === 0 }), button('下一页', nextPage, { disabled: busy() || !catalog.page.nextCursor })));
@@ -286,8 +293,6 @@ function trackDetails(item) {
   showDialog('曲目信息', '', content);
 }
 
-function readTime(value) { return value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '未读取'; }
-
 function renamePlaylistDialog() {
   if (busy() || !allowed('write_playlists') || state.catalog.kind !== 'playlists' || !state.catalog.parent || !state.catalog.page) return;
   const parent = state.catalog.parent, page = state.catalog.page;
@@ -319,7 +324,8 @@ function beginPlaylistSelection() {
 }
 
 function startSelection(input) {
-  if (busy() || !allowed('read_library') || input.target !== state.session.target || transport.hasUnconfirmedMutation) return;
+  if (busy() || !allowed('read_library') || input.target !== state.session.target || transport.hasUnconfirmedMutation ||
+    input.destination === 'playlist' && ['uncertain', 'sending'].includes(state.playlistDraft?.status)) return;
   closeDialog(); state.catalog.page = null; state.catalog.cursors = []; state.catalog.cursor = null;
   state.selection = { ...input, selected: new Map((input.choices ?? []).map(item => [item.id, item])), query: '', page: null,
     cursor: null, cursors: [], libraryRevision: null, readAt: null, valid: false, error: '' };
@@ -354,12 +360,10 @@ function renderSelection() {
   return content;
 }
 
-function pendingChoices(choices, revision) { return choices.filter(item => !item.libraryRevision || !sameRevision(item.libraryRevision, revision)); }
-
 function leaveSelection() {
   const draft = state.selection;
   state.operation?.controller.abort();
-  if (draft?.destination === 'display' && draft.context === state.displayDraft) {
+  if (draft?.destination === 'display' && draft.context === state.displayDraft && !['uncertain', 'sending'].includes(draft.context.status)) {
     draft.context.choices = [...draft.selected.values()];
     draft.context.patch = { type: draft.action, trackIds: draft.context.choices.map(item => item.id) };
     draft.context.preview = null; draft.context.application = null; draft.context.requestId = crypto.randomUUID();
@@ -369,15 +373,27 @@ function leaveSelection() {
 
 function readSelection(cursor, history = null) {
   const draft = state.selection;
-  if (!draft || busy() || !allowed('read_library') || draft.target !== state.session.target) return;
+  if (!draft || busy() || !allowed('read_library') || draft.target !== state.session.target || draft.needsReview && cursor != null ||
+    draft.destination === 'display' && ['uncertain', 'sending'].includes(draft.context.status)) return;
   const query = draft.query;
   return run(async signal => {
     draft.error = ''; draft.valid = false;
     try {
+      const actual = draft.needsReview && draft.destination === 'display' ? await transport.readDisplay({ target: draft.target,
+        kind: draft.context.kind, entityId: draft.context.entityId }, { signal }) : null;
+      const detail = draft.needsReview && draft.destination === 'playlist' ? await transport.catalog({ kind: 'playlist_members',
+        parentId: draft.context.playlistId, query: '', cursor: null }, { signal }) : null;
       const page = await transport.catalog({ kind: draft.kind, parentId: draft.parentId, query, cursor }, { signal });
       if (signal.aborted || draft !== state.selection || draft.target !== state.session?.target || draft.query !== query) throw new DOMException('Cancelled', 'AbortError');
-      if (draft.destination === 'display' && !sameRevision(page.libraryRevision, draft.context.actual.libraryRevision)) throw new CompanionError('CONFLICT');
+      const fence = actual?.libraryRevision ?? detail?.libraryRevision ?? (draft.destination === 'display' ? draft.context.actual.libraryRevision : page.libraryRevision);
+      if (!sameRevision(page.libraryRevision, fence)) throw new CompanionError('CONFLICT');
       if (cursor != null && !sameRevision(page.libraryRevision, draft.libraryRevision)) throw new CompanionError('CONFLICT');
+      if (actual) {
+        draft.context.actual = actual; draft.context.preview = null; draft.context.application = null;
+        draft.context.requestId = crypto.randomUUID(); draft.context.needsReview = false;
+      }
+      if (detail) draft.context.revision = detail.revision;
+      draft.needsReview = false;
       draft.page = page; draft.libraryRevision = page.libraryRevision; draft.cursor = cursor; draft.readAt = Date.now(); draft.valid = true;
       draft.cursors = history ?? (cursor == null ? [] : draft.cursors);
     } catch (error) { draft.error = errorMessage(error); throw error; }
@@ -387,6 +403,7 @@ function readSelection(cursor, history = null) {
 function confirmSelection() {
   const draft = state.selection;
   if (busy() || !draft?.valid || draft.selected.size < 1 || draft.selected.size > 100 || pendingChoices([...draft.selected.values()], draft.libraryRevision).length || !connected() || draft.target !== state.session.target) return;
+  if (draft.destination === 'playlist' && ['uncertain', 'sending'].includes(state.playlistDraft?.status)) return;
   const choices = [...draft.selected.values()]; state.selection = null;
   if (draft.destination === 'playlist') playlistEditDialog({ type: 'add', trackIds: choices.map(item => item.id) },
     `向“${draft.context.name ?? '所选歌单'}”添加 ${choices.length} 项歌曲。`, { ...draft.context, libraryRevision: draft.libraryRevision, choices });
@@ -429,19 +446,15 @@ function mutationCard(draft, title, inspect, query, retry) {
 
 function showPlaylistDraft() {
   const draft = state.playlistDraft; if (!draft) return;
-  const confirmed = draft.status === 'complete', unknown = draft.status === 'uncertain';
+  const confirmed = draft.status === 'complete', unknown = draft.status === 'uncertain', review = draft.status === 'rejected' || draft.needsReview;
   showDialog('核对歌单修改', draft.summary, draft.error && note(draft.error),
+    review && note('草稿保留。连接原目标后读取最新状态，再确认新的操作。'),
     draft.choices?.length > 0 && card(draft.choices.map(item => row({ glyph: 'music', title: item.title, subtitle: item.subtitle }))),
     e('div', { className: 'button-row' }, button('返回', closeDialog),
       unknown ? button('查询原操作结果', queryPlaylistDraft, { disabled: busy() || !canQueryDraft(draft) }) :
       confirmed ? button('关闭已确认记录', () => { state.playlistDraft = null; closeDialog(); render(); }) :
-      button(draft.status === 'rejected' ? '保留草稿并重新编辑' : '应用到手表', () => {
-        if (draft.status === 'rejected') {
-          const retained = draft.input.edit.type === 'create' ? draft.input.edit.name : null;
-          if (retained != null) { state.playlistDraft = null; closeDialog(); createPlaylistDialog(retained); }
-          else refreshPlaylistDraft(draft);
-          return;
-        }
+      button(review ? '读取最新状态' : '应用到手表', () => {
+        if (review) return refreshPlaylistDraft(draft);
         if (!allowed('write_playlists') || state.session.target !== draft.input.target) return;
         closeDialog();
         run(async signal => {
@@ -452,7 +465,8 @@ function showPlaylistDraft() {
             draft.status = 'complete'; draft.error = ''; playlistCatalogChanged(draft); announce('手表已确认歌单修改。');
           } catch (error) { draft.status = error.code === 'RESULT_UNCONFIRMED' ? 'uncertain' : 'draft'; draft.error = errorMessage(error); throw error; }
         });
-      }, { primary: true, disabled: busy() || !allowed('write_playlists') })));
+      }, { primary: true, disabled: busy() || !allowed('write_playlists') || draft.input.target !== state.session?.target || review && !allowed('read_library') }),
+      !unknown && !confirmed && button('关闭本页草稿', () => { state.playlistDraft = null; closeDialog(); render(); }, { disabled: busy() })));
 }
 
 function playlistCatalogChanged(draft) {
@@ -461,21 +475,26 @@ function playlistCatalogChanged(draft) {
 }
 
 function refreshPlaylistDraft(draft) {
-  if (busy() || draft !== state.playlistDraft || draft.status !== 'rejected' || transport.hasUnconfirmedMutation || !allowed('read_library') || !allowed('write_playlists') || draft.input.target !== state.session.target) return;
+  if (busy() || draft !== state.playlistDraft || (!draft.needsReview && draft.status !== 'rejected') || transport.hasUnconfirmedMutation || !allowed('read_library') || !allowed('write_playlists') || draft.input.target !== state.session.target) return;
   closeDialog();
   let selection = null;
   return run(async signal => {
-    const page = await transport.catalog({ kind: 'playlist_members', parentId: draft.input.playlistId, query: '', cursor: null }, { signal });
+    const create = draft.input.edit.type === 'create';
+    const page = await transport.catalog({ kind: create ? 'playlists' : 'playlist_members', parentId: create ? null : draft.input.playlistId, query: '', cursor: null }, { signal });
     if (signal.aborted || draft !== state.playlistDraft || draft.input.target !== state.session?.target) throw new DOMException('Cancelled', 'AbortError');
     if (draft.input.edit.type === 'add') {
       selection = { destination: 'playlist', target: draft.input.target, kind: 'tracks', parentId: null, title: '重新核对歌单歌曲', choices: draft.choices,
         context: { target: draft.input.target, playlistId: draft.input.playlistId, revision: page.revision, name: '原歌单' } };
-      state.playlistDraft = null; state.catalog.parent = null; state.catalog.page = null; return;
+      state.catalog.parent = null; state.catalog.page = null; return;
     }
-    draft.input = { ...draft.input, revision: page.revision, libraryRevision: page.libraryRevision, operationId: crypto.randomUUID() };
-    draft.status = 'draft'; draft.error = ''; state.catalog.page = null;
+    draft.input = { ...draft.input, edit: { ...draft.input.edit, confirmed: false }, revision: page.revision, libraryRevision: page.libraryRevision, operationId: crypto.randomUUID() };
+    draft.needsReview = false; draft.status = 'draft'; draft.error = ''; state.catalog.page = null;
   }).then(() => {
-    if (selection && allowed('write_playlists') && !busy()) return startSelection(selection);
+    if (selection && allowed('write_playlists') && !busy()) {
+      const result = startSelection(selection);
+      if (draft === state.playlistDraft && state.selection?.context === selection.context) state.playlistDraft = null;
+      return result;
+    }
     if (draft === state.playlistDraft && allowed('write_playlists') && !busy()) showPlaylistDraft();
   });
 }
@@ -523,7 +542,7 @@ function beginDisplayEdit(type = 'rename') {
 }
 
 function startDisplaySelection(draft) {
-  if (busy() || draft !== state.displayDraft || ['uncertain', 'complete'].includes(draft.status) || !allowed('write_display_metadata')) return;
+  if (busy() || draft !== state.displayDraft || ['uncertain', 'complete'].includes(draft.status) || draft.needsReview || draft.target !== state.session?.target || !allowed('write_display_metadata')) return;
   const action = draft.patch.type;
   return startSelection({ destination: 'display', context: draft, choices: draft.choices, action, target: draft.target,
     kind: action === 'remove' ? ({ albums: 'album_tracks', artists: 'artist_tracks' })[draft.kind] : 'tracks',
@@ -541,25 +560,27 @@ function showDisplayDraft() {
     if (draft.name !== value) {
       draft.name = value; draft.patch = { type: 'rename', name: value }; draft.preview = null; draft.requestId = crypto.randomUUID(); draft.application = null; draft.status = 'draft';
       preview?.remove();
-      if (submit) { submit.textContent = '预览修改'; submit.disabled = busy() || !allowed('write_display_metadata') || !draft.name.trim(); }
+      if (submit) { submit.textContent = '预览修改'; submit.disabled = busy() || !allowed('write_display_metadata') || draft.needsReview || draft.target !== state.session?.target || !draft.name.trim(); }
     }
   }, { maxlength: 4096, required: true, disabled: unknown || complete || busy() }) : card(
     row({ glyph: 'music', title: draft.patch.type === 'remove' ? '移除所选歌曲关联' : '添加所选歌曲关联', subtitle: `${draft.patch.trackIds.length} 项歌曲` }),
     (draft.choices ?? []).map(item => row({ glyph: 'music', title: item.title, subtitle: item.subtitle })));
-  const valid = rename ? !!draft.name.trim() : draft.patch.trackIds.length >= 1 && draft.patch.trackIds.length <= 100 && pending.length === 0;
+  const valid = !draft.needsReview && draft.target === state.session?.target && (rename ? !!draft.name.trim() : draft.patch.trackIds.length >= 1 && draft.patch.trackIds.length <= 100 && pending.length === 0);
   if (!unknown && !complete) submit = button(draft.preview ? '确认修改' : '预览修改', () => submitDisplayDraft(draft), { primary: true, disabled: busy() || !allowed('write_display_metadata') || !valid });
   showDialog('编辑显示信息', draft.actual.name, input, note('仅修改应用中的显示名称或分类关联，不写入原音频标签。'), draft.error && note(draft.error),
-    preview, pending.length > 0 && note('关联选择来自旧修订，请重新选择后预览。'),
+    preview, draft.needsReview && note('草稿保留。连接原目标后读取最新状态，再预览修改。'),
+    pending.length > 0 && note('关联选择来自旧修订，请重新选择后预览。'),
     e('div', { className: 'button-row' }, button('返回', closeDialog),
       unknown ? button('查询原操作结果', queryDisplayDraft, { disabled: busy() || !canQueryDraft(draft) }) :
       complete ? button('关闭已确认记录', () => { state.displayDraft = null; closeDialog(); render(); }) :
       submit,
-      !rename && !unknown && !complete && button('重新选择歌曲', () => startDisplaySelection(draft), { disabled: busy() || !allowed('read_library') }),
-      !unknown && !complete && button('读取最新状态', () => refreshDisplayDraft(draft), { disabled: busy() || !allowed('write_display_metadata') })));
+      !rename && !unknown && !complete && button('重新选择歌曲', () => startDisplaySelection(draft), { disabled: busy() || !allowed('read_library') || draft.needsReview || draft.target !== state.session?.target }),
+      !unknown && !complete && button('读取最新状态', () => refreshDisplayDraft(draft), { disabled: busy() || !allowed('write_display_metadata') || draft.target !== state.session?.target }),
+      !unknown && !complete && button('关闭本页草稿', () => { state.displayDraft = null; closeDialog(); render(); }, { disabled: busy() })));
 }
 
 function submitDisplayDraft(draft) {
-  if (busy() || draft !== state.displayDraft || !allowed('write_display_metadata') || draft.target !== state.session.target ||
+  if (busy() || draft !== state.displayDraft || draft.needsReview || !allowed('write_display_metadata') || draft.target !== state.session.target ||
     (draft.patch.type === 'rename' ? !draft.name.trim() : draft.patch.trackIds.length < 1 || draft.patch.trackIds.length > 100 || pendingChoices(draft.choices ?? [], draft.actual.libraryRevision).length > 0)) return;
   closeDialog();
   return run(async signal => {
@@ -582,12 +603,12 @@ function submitDisplayDraft(draft) {
 }
 
 function refreshDisplayDraft(draft) {
-  if (busy() || draft.status === 'uncertain' || draft !== state.displayDraft || !allowed('write_display_metadata')) return;
+  if (busy() || ['uncertain', 'sending'].includes(draft.status) || draft !== state.displayDraft || !allowed('write_display_metadata') || draft.target !== state.session?.target) return;
   closeDialog();
   return run(async signal => {
     const actual = await transport.readDisplay({ target: draft.target, kind: draft.kind, entityId: draft.entityId }, { signal });
     if (signal.aborted || draft !== state.displayDraft) throw new DOMException('Cancelled', 'AbortError');
-    draft.actual = actual; draft.preview = null; draft.application = null; draft.requestId = crypto.randomUUID(); draft.status = 'draft'; draft.error = '';
+    draft.actual = actual; draft.preview = null; draft.application = null; draft.requestId = crypto.randomUUID(); draft.needsReview = false; draft.status = 'draft'; draft.error = '';
   }).then(() => { if (draft === state.displayDraft && allowed('write_display_metadata') && !busy()) showDisplayDraft(); });
 }
 
@@ -683,39 +704,22 @@ function queryUploadReceipt(task) {
 
 function renderTheme() {
   const theme = state.theme;
-  const previewTheme = state.themePreview;
   syncPreviewUrls();
-  const preview = e('div', { className: 'theme-preview', 'aria-label': '本地主题预览' }, icon('music', 37), e('strong', {}, previewTheme.name || '主题预览'), e('span', {}, '本地草稿'));
-  preview.style.setProperty('background', previewTheme.colors.background);
-  preview.style.setProperty('color', previewTheme.colors.textPrimary);
-  if (Object.keys(previewTheme.icons ?? {}).length) preview.append(e('div', { className: 'button-row' }, iconRoles.filter(([role]) => previewTheme.icons[role]).map(([role, label]) => themeIconImage(previewTheme.icons[role], label))));
-  const colorFields = e('div', { className: 'color-fields' }, colorTokens.map(([id, title]) => field(title, theme.colors[id], value => { theme.colors[id] = value; }, { maxlength: 7, pattern: '#[0-9a-fA-F]{6}', spellcheck: false })));
-  return [preview, section('主题草稿'), card(field('主题名称', theme.name, value => { theme.name = value; }, { maxlength: 160 }), field('作者', theme.author, value => { theme.author = value; }, { maxlength: 160 })),
-    section('来源说明'), card(field('许可名称', theme.license.name, value => { theme.license.name = value; }, { maxlength: 512 }), field('许可说明', theme.license.text, value => { theme.license.text = value; }, { maxlength: 16 * 1024 })),
-    section('配色'), card(colorFields), note('颜色使用 #RRGGBB 格式。手表重新校验对比度、主题内容和资源，确认后才应用。'),
-    section('图标'), card(iconRoles.map(([role, label]) => e('div', { className: 'row' },
+  const iconRows = iconRoles.map(([role, label]) => e('div', { className: 'row' },
       theme.icons[role] ? themeIconImage(theme.icons[role], label) : e('span', { className: 'row-icon' }, icon('music', 24)),
       e('span', { className: 'row-body' }, e('span', { className: 'row-title' }, label), e('span', { className: 'row-subtitle' }, theme.icons[role]?.file.name ?? '内置图标')),
       button('选择 PNG', () => themeIconDialog(role, label), { className: 'compact', disabled: busy() || !transport.configured }),
-      theme.icons[role] && button('恢复内置', () => { delete theme.icons[role]; render(); }, { className: 'compact', disabled: busy() })))),
-    note('图标使用带实心图案和透明背景的本地 PNG，宽高各不超过 256 像素。每项来源说明随主题传给已核对的手表。'),
-    button('更新本地预览', () => { if (!validTheme()) return; state.themePreview = themeSnapshot(theme); render(); }, { className: 'block', disabled: busy() }),
+      theme.icons[role] && button('恢复内置', () => { delete theme.icons[role]; render(); }, { className: 'compact', disabled: busy() })));
+  return [...themeEditor(theme, colorTokens, iconRows, { disabled: busy(), previewIcons: iconRoles.filter(([role]) => theme.icons[role]).slice(0, 3).map(([role, label]) => themeIconImage(theme.icons[role], label)) }),
     button('发送主题草稿', themeDialog, { primary: true, className: 'block', glyph: 'upload', disabled: busy() || !allowed('upload_theme') || state.themeTransfer?.status === 'uncertain' || transport.needsRecovery }),
     state.themeTransfer && themeTransferCard(),
     note('尚未发送的草稿只留在当前页面。发送成功表示手表收到草稿，应用结果以手表确认后的实际状态为准。'),
   ];
 }
 
-function themeSnapshot(theme) {
-  const { icons, ...fields } = theme;
-  return { ...structuredClone(fields), icons: Object.fromEntries(Object.entries(icons ?? {}).map(([role, value]) => {
-    const { file, ...metadata } = value; return [role, { ...structuredClone(metadata), file }];
-  })) };
-}
-
 function clearPreviewUrls() { for (const value of previewUrls.values()) URL.revokeObjectURL(value); previewUrls.clear(); }
 function syncPreviewUrls() {
-  const current = new Set([state.theme, state.themePreview].flatMap(theme => Object.values(theme.icons ?? {}).map(value => value.file)));
+  const current = new Set(Object.values(state.theme.icons ?? {}).map(value => value.file));
   for (const [file, value] of previewUrls) if (!current.has(file)) { URL.revokeObjectURL(value); previewUrls.delete(file); }
 }
 function themeIconImage(value, label) {
@@ -835,7 +839,7 @@ document.addEventListener('visibilitychange', () => {
   state.operation?.controller.abort();
   state.session = null; state.phase = 'disconnected'; state.pendingPeer = null;
   state.form.code = ''; state.catalog.page = null; state.catalog.parent = null; state.catalog.cursors = [];
-  retainUnknownDrafts();
+  retainDrafts();
   if (state.expiry) clearTimeout(state.expiry);
   state.expiry = null;
   transport.disconnect().catch(() => { state.error = errorMessage(new CompanionError('RECOVERY_REQUIRED')); });
