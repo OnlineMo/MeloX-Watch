@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -49,7 +50,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import io.github.onlinemo.meloxwatch.companion.R
@@ -59,6 +64,10 @@ import io.github.onlinemo.meloxwatch.companion.R
  * ui/library/LibraryScreen.kt (MeloXLibrarySegmentedPicker) and ui/MeloXApp.kt (RootTabButton).
  * GNU GPL v3; see LICENSE. Adapted on 2026-11-26 for six existing companion destinations.
  */
+internal enum class CompanionTab {
+    CONNECTION, LIBRARY, TRANSFER, THEME,
+}
+
 @Composable
 internal fun MeloXPageTitle(title: String) {
     BasicText(
@@ -99,7 +108,7 @@ internal fun MeloXBack(label: String, onClick: () -> Unit, modifier: Modifier = 
 }
 
 @Composable
-internal fun MeloXNavigationMenuButton(label: String, currentPage: String, onClick: () -> Unit) {
+internal fun MeloXNavigationMenuButton(label: String, currentPage: String, onClick: () -> Unit, enabled: Boolean = true) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     var focused by remember { mutableStateOf(false) }
@@ -107,14 +116,14 @@ internal fun MeloXNavigationMenuButton(label: String, currentPage: String, onCli
         Modifier.size(48.dp)
             .semantics { contentDescription = label; stateDescription = currentPage }
             .onFocusChanged { focused = it.isFocused }
-            .background(if (pressed) CompanionInk.pressed else CompanionInk.raised, CompanionShape.control)
+            .background(if (pressed && enabled) CompanionInk.pressed else CompanionInk.raised, CompanionShape.control)
             .border(if (focused) 2.dp else 1.dp, if (focused) CompanionInk.focus else CompanionInk.border, CompanionShape.control)
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(22.dp).clearAndSetSemantics { }) {
             for (height in listOf(.22f, .5f, .78f)) {
-                drawLine(CompanionInk.focus, Offset(size.width * .12f, size.height * height), Offset(size.width * .88f, size.height * height), 2.dp.toPx(), StrokeCap.Round)
+                drawLine(if (enabled) CompanionInk.accent else CompanionInk.secondary, Offset(size.width * .12f, size.height * height), Offset(size.width * .88f, size.height * height), 2.dp.toPx(), StrokeCap.Round)
             }
         }
     }
@@ -122,7 +131,13 @@ internal fun MeloXNavigationMenuButton(label: String, currentPage: String, onCli
 
 /** 短窗口使用独立有界视口，原六入口不挤占正文或改写其列表索引。 */
 @Composable
-internal fun MeloXNavigationDialog(selected: CompanionScreen, onSelected: (CompanionScreen) -> Unit, onDismiss: () -> Unit) {
+internal fun MeloXNavigationDialog(
+    selected: CompanionScreen,
+    onSelected: (CompanionScreen) -> Unit,
+    onDismiss: () -> Unit,
+    enabled: Boolean = true,
+    onTransfer: (() -> Unit)? = null,
+) {
     val windowHeight = LocalWindowInfo.current.containerSize.height
     val maximumHeight = with(LocalDensity.current) { windowHeight.toDp() * .85f }
     Dialog(onDismissRequest = onDismiss) {
@@ -133,14 +148,15 @@ internal fun MeloXNavigationDialog(selected: CompanionScreen, onSelected: (Compa
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             MeloXPageTitle(screenName(selected))
-            MeloXNavigation(selected, onSelected)
+            MeloXNavigation(selected, onSelected, enabled)
+            if (onTransfer != null) MeloXAction(stringResource(R.string.companion_transfer), onTransfer, enabled = enabled)
             MeloXAction(stringResource(R.string.cancel), onDismiss)
         }
     }
 }
 
 @Composable
-internal fun MeloXNavigation(selected: CompanionScreen, onSelected: (CompanionScreen) -> Unit) {
+internal fun MeloXNavigation(selected: CompanionScreen, onSelected: (CompanionScreen) -> Unit, enabled: Boolean = true) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // 六入口仅按可用矩形宽度分组；标签可增高并随独立导航区滚动，不横藏或缩小热区。
         val columns = when {
@@ -164,6 +180,7 @@ internal fun MeloXNavigation(selected: CompanionScreen, onSelected: (CompanionSc
                             selected = screen == selected,
                             onClick = { onSelected(screen) },
                             modifier = Modifier.weight(1f).fillMaxHeight(),
+                            enabled = enabled,
                         )
                     }
                 }
@@ -173,21 +190,21 @@ internal fun MeloXNavigation(selected: CompanionScreen, onSelected: (CompanionSc
 }
 
 @Composable
-private fun MeloXNavigationTab(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier) {
+private fun MeloXNavigationTab(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier, enabled: Boolean) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     var focused by remember { mutableStateOf(false) }
     val outline = when {
         focused -> CompanionInk.focus
-        selected -> CompanionInk.accent
+        selected && enabled -> CompanionInk.accent
         else -> CompanionInk.border
     }
     Column(
         modifier.heightIn(min = 48.dp)
             .onFocusChanged { focused = it.isFocused }
-            .background(if (pressed) CompanionInk.pressed else CompanionInk.raised, CompanionShape.navigation)
+            .background(if (pressed && enabled) CompanionInk.pressed else CompanionInk.raised, CompanionShape.navigation)
             .border(if (focused || selected) 2.dp else 1.dp, outline, CompanionShape.navigation)
-            .selectable(selected, interactionSource = interaction, indication = null, role = Role.Tab, onClick = onClick)
+            .selectable(selected, interactionSource = interaction, indication = null, enabled = enabled, role = Role.Tab, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -202,10 +219,199 @@ private fun MeloXNavigationTab(label: String, selected: Boolean, onClick: () -> 
         BasicText(
             label,
             style = CompanionTypography.secondary.copy(
-                color = CompanionInk.primary,
+                color = if (enabled) CompanionInk.primary else CompanionInk.secondary,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 fontFamily = FontFamily.SansSerif,
             ),
         )
     }
+}
+
+@Composable
+internal fun MeloXCompanionTabBar(
+    selected: CompanionTab,
+    onSelected: (CompanionTab) -> Unit,
+    enabled: Boolean,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // 胶囊内保留每个入口至少48dp；窄窗口分行，大字体自然增高。
+        val columns = companionTabColumns(maxWidth)
+        Column(
+            Modifier.fillMaxWidth().heightIn(min = 62.dp)
+                .background(CompanionInk.raised, CompanionShape.capsule)
+                .selectableGroup().padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            for (tabs in CompanionTab.entries.chunked(columns)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                    for (tab in tabs) {
+                        MeloXCompanionTab(
+                            tab = tab,
+                            selected = selected == tab,
+                            enabled = enabled,
+                            onClick = { if (selected != tab) onSelected(tab) },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun companionTabColumns(width: Dp): Int = when {
+    width >= 204.dp -> 4
+    width >= 108.dp -> 2
+    else -> 1
+}
+
+/** The back label may wrap when a short window also uses enlarged text. */
+@Composable
+internal fun companionHeaderHeight(width: Dp): Dp {
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val textWidth = with(density) {
+        (width.roundToPx() - 2 * 16.dp.roundToPx() - 48.dp.roundToPx() - 8.dp.roundToPx() -
+            2 * 10.dp.roundToPx() - 22.dp.roundToPx() - 8.dp.roundToPx()).coerceAtLeast(1)
+    }
+    val textHeight = textMeasurer.measure(
+        text = stringResource(R.string.back),
+        style = CompanionTypography.body.copy(fontFamily = FontFamily.SansSerif),
+        constraints = Constraints(maxWidth = textWidth),
+    ).size.height
+    return with(density) { maxOf(48.dp, 20.dp + maxOf(22.dp, textHeight.toDp())) + 8.dp }
+}
+
+/** Measure the same labels and row geometry before reserving bottom-bar space. */
+@Composable
+internal fun companionTabBarHeight(width: Dp): Dp {
+    val columns = companionTabColumns(width)
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val textWidth = with(density) {
+        ((width.roundToPx() - 2 * 6.dp.roundToPx()) / columns - 2 * 4.dp.roundToPx()).coerceAtLeast(1)
+    }
+    val labels = CompanionTab.entries.map { companionTabLabel(it) }
+    val rowHeights = labels.chunked(columns).map { row ->
+        val textHeight = row.maxOf { label ->
+            textMeasurer.measure(
+                text = label,
+                style = CompanionTypography.tab.copy(fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.SansSerif),
+                constraints = Constraints(maxWidth = textWidth),
+            ).size.height
+        }
+        with(density) { maxOf(50.dp, 33.dp + textHeight.toDp()) }
+    }
+    return maxOf(62.dp, 12.dp + rowHeights.reduce { total, row -> total + row } + 4.dp * (rowHeights.size - 1))
+}
+
+@Composable
+private fun companionTabLabel(tab: CompanionTab): String = stringResource(when (tab) {
+    CompanionTab.CONNECTION -> R.string.connection
+    CompanionTab.LIBRARY -> R.string.library
+    CompanionTab.TRANSFER -> R.string.companion_transfer
+    CompanionTab.THEME -> R.string.theme
+})
+
+@Composable
+private fun MeloXCompanionTab(
+    tab: CompanionTab,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    var focused by remember { mutableStateOf(false) }
+    val label = companionTabLabel(tab)
+    Column(
+        modifier.heightIn(min = 50.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .background(
+                when {
+                    pressed && enabled -> CompanionInk.pressed
+                    selected -> CompanionInk.surface
+                    else -> CompanionInk.raised
+                },
+                CompanionShape.capsule,
+            )
+            .then(if (focused) Modifier.border(2.dp, CompanionInk.focus, CompanionShape.capsule) else Modifier)
+            .selectable(selected, interactionSource = interaction, indication = null, enabled = enabled, role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+    ) {
+        MeloXCompanionTabGlyph(tab, selected && enabled)
+        BasicText(
+            label,
+            style = CompanionTypography.tab.copy(
+                color = if (selected && enabled) CompanionInk.primary else CompanionInk.secondary,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                fontFamily = FontFamily.SansSerif,
+                textAlign = TextAlign.Center,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun MeloXCompanionTabGlyph(tab: CompanionTab, emphasized: Boolean) {
+    val paths = remember(tab) { companionTabPaths(tab) }
+    Canvas(Modifier.size(21.dp).clearAndSetSemantics { }) {
+        scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
+            val stroke = Stroke(1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            for (path in paths) drawPath(path, if (emphasized) CompanionInk.accent else CompanionInk.secondary, style = stroke)
+        }
+    }
+}
+
+/** 与网页版四入口共用24单位轮廓；缓存路径并使用连续圆角笔画。 */
+private fun companionTabPaths(tab: CompanionTab): List<Path> = when (tab) {
+    CompanionTab.CONNECTION -> listOf(
+        Path().apply {
+            moveTo(8f, 6f); lineTo(16f, 6f)
+            cubicTo(17.657f, 6f, 19f, 7.343f, 19f, 9f); lineTo(19f, 15f)
+            cubicTo(19f, 16.657f, 17.657f, 18f, 16f, 18f); lineTo(8f, 18f)
+            cubicTo(6.343f, 18f, 5f, 16.657f, 5f, 15f); lineTo(5f, 9f)
+            cubicTo(5f, 7.343f, 6.343f, 6f, 8f, 6f); close()
+        },
+        Path().apply {
+            moveTo(9f, 6f); lineTo(9f, 2f); lineTo(15f, 2f); lineTo(15f, 6f)
+            moveTo(9f, 18f); lineTo(9f, 22f); lineTo(15f, 22f); lineTo(15f, 18f)
+        },
+        Path().apply { moveTo(12f, 9f); lineTo(12f, 12f); lineTo(14f, 13f) },
+    )
+    CompanionTab.LIBRARY -> listOf(Path().apply {
+        moveTo(4f, 4f); lineTo(8f, 4f); lineTo(8f, 20f); lineTo(4f, 20f); close()
+        moveTo(10f, 4f); lineTo(14f, 4f); lineTo(14f, 20f); lineTo(10f, 20f); close()
+        moveTo(16f, 5f); lineTo(20f, 4f); lineTo(23f, 19f); lineTo(19f, 20f); close()
+    })
+    CompanionTab.TRANSFER -> listOf(
+        Path().apply {
+            moveTo(12f, 16f); lineTo(12f, 3f)
+            moveTo(7f, 8f); lineTo(12f, 3f); lineTo(17f, 8f)
+        },
+        Path().apply {
+            moveTo(4f, 15f); lineTo(4f, 20f); quadraticTo(4f, 21f, 5f, 21f)
+            lineTo(19f, 21f); quadraticTo(20f, 21f, 20f, 20f); lineTo(20f, 15f)
+        },
+    )
+    CompanionTab.THEME -> listOf(
+        Path().apply {
+            moveTo(20f, 12f)
+            cubicTo(20f, 7.58f, 16.42f, 4f, 12f, 4f)
+            cubicTo(7.58f, 4f, 4f, 7.58f, 4f, 12f)
+            cubicTo(4f, 16.42f, 7.58f, 20f, 12f, 20f)
+            lineTo(14f, 20f)
+            cubicTo(15.79f, 20f, 16.66f, 17.85f, 15f, 17f)
+            cubicTo(13.34f, 16.15f, 14.21f, 14f, 16f, 14f)
+            lineTo(18f, 14f); quadraticTo(20f, 14f, 20f, 12f); close()
+        },
+        Path().apply {
+            moveTo(7f, 9f); lineTo(7.01f, 9f)
+            moveTo(10f, 6f); lineTo(10.01f, 6f)
+            moveTo(15f, 7f); lineTo(15.01f, 7f)
+        },
+    )
 }
