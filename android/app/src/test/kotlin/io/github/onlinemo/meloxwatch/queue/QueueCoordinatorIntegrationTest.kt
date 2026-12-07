@@ -816,6 +816,8 @@ class QueueCoordinatorIntegrationTest {
     fun naturalRepeatOfTheSameInstanceRevokesItsOldPlaybackCycleAndPreview() = onMain {
         seed()
         coordinator.sessionPlayer.play()
+        awaitIdleCommand()
+        assertTrue(backend.playWhenReady)
         val binding = coordinator.seekBinding()!!
         val owner = coordinator.seekState.value.ownerId
         val current = store.snapshot()!!.currentEntryId
