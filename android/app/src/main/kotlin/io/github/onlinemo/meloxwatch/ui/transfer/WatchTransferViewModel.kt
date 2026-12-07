@@ -2,6 +2,7 @@ package io.github.onlinemo.meloxwatch.ui.transfer
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.onlinemo.meloxwatch.data.local.LocalArtifactDocuments
 import io.github.onlinemo.meloxwatch.data.themes.ReceivedThemeSummary
 import io.github.onlinemo.meloxwatch.data.themes.ThemeException
 import io.github.onlinemo.meloxwatch.data.themes.ThemeIssue
@@ -50,6 +51,7 @@ data class WatchTransferState(
     val themeIssue: ThemeIssue? = null,
     val issue: TransferIssue? = null,
     val notice: TransferUiNotice? = null,
+    val certificateExport: CertificateExportState = CertificateExportState(),
 ) {
     override fun toString(): String = "<local-transfer-page-state>"
 }
@@ -58,9 +60,10 @@ data class WatchTransferState(
  * 真实 Activity/window/page 绑定控制可见性，旧界面不能再次开启监听。
  * 页面不保存地址、验证码或指纹。隐藏取消 UI 等待和观察，应用所有者继续完成物理关闭。
  */
-class WatchTransferViewModel(
+class WatchTransferViewModel internal constructor(
     private val receiver: LocalTransferReceiver,
     private val themes: TransferredThemeCoordinator,
+    documents: LocalArtifactDocuments? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(WatchTransferState(session = receiver.server.sessionState.value))
     val state = mutableState.asStateFlow()
@@ -70,35 +73,43 @@ class WatchTransferViewModel(
     private var controlWait: Job? = null
     private var themeRead: Job? = null
     private var closed = false
+    private val certificateExports = documents?.let { BrowserCertificateExportController(it, receiver, ::visible) }
 
     /** 绑定只读取窗口/路由内存，不执行 I/O；销毁释放其闭包。 */
-    fun bindPresentation(readVisible: () -> Boolean): AutoCloseable {
+    fun bindPresentation(readSelected: () -> Boolean = { true }, readVisible: () -> Boolean): AutoCloseable {
         binding?.close()
-        return Presentation(readVisible).also {
+        return Presentation(readSelected, readVisible).also {
             binding = it
             visibilityChanged()
         }
     }
 
-    private inner class Presentation(private var readVisible: (() -> Boolean)?) : AutoCloseable {
+    private inner class Presentation(private var readSelected: (() -> Boolean)?, private var readVisible: (() -> Boolean)?) : AutoCloseable {
         val visible: Boolean get() = !closed && binding === this && readVisible?.invoke() == true
+        val selected: Boolean get() = !closed && binding === this && readSelected?.invoke() == true
         override fun close() {
             if (readVisible == null) return
             readVisible = null
+            readSelected = null
             if (binding !== this) return
             binding = null
             hide()
+            certificateExports?.visibilityChanged(selectedPage = false)
         }
     }
 
     fun visibilityChanged() {
         val visible = binding?.visible == true
-        if (mutableState.value.visible == visible) return
+        if (mutableState.value.visible == visible) {
+            certificateExports?.visibilityChanged(binding?.selected == true)
+            return
+        }
         if (!visible) hide() else {
             mutableState.value = mutableState.value.copy(visible = true)
             observe()
             refreshReceivedTheme()
         }
+        certificateExports?.visibilityChanged(binding?.selected == true)
     }
 
     private fun visible(): Boolean = !closed && binding?.visible == true && mutableState.value.visible
@@ -153,6 +164,9 @@ class WatchTransferViewModel(
                 launch { themes.pending.collect { received ->
                     if (visible()) mutableState.value = mutableState.value.copy(received = received)
                 } }
+                certificateExports?.let { exports -> launch { exports.state.collect { state ->
+                    if (visible()) mutableState.value = mutableState.value.copy(certificateExport = state)
+                } } }
                 launch {
                     receiver.server.sessionState.collectLatest { session ->
                         if (!session.active) return@collectLatest
@@ -206,10 +220,31 @@ class WatchTransferViewModel(
         catch (error: TransferException) { mutableState.value = mutableState.value.copy(issue = error.issue) }
     }
 
+    fun openBrowser() {
+        if (!visible()) return
+        val selected = mutableState.value.selectedAddress ?: return
+        try { waitForOwner(receiver.openBrowser(selected)) }
+        catch (error: TransferException) { mutableState.value = mutableState.value.copy(issue = error.issue) }
+    }
+
     fun closeReceiver() {
         if (!visible()) return
         waitForOwner(receiver.close(), replace = true)
     }
+
+    fun exportBrowserCertificate() {
+        if (!visible()) return
+        val public = receiver.server.browserAuthorityForLocalUi() ?: return
+        certificateExports?.prepare(public.first, public.second.forLocalDisplay())
+    }
+
+    internal fun certificatePickerLaunched(token: String): Boolean = certificateExports?.pickerLaunched(token) == true
+    internal fun retainCertificatePicker(token: String?) { certificateExports?.retainUnboundLaunch(token) }
+    internal fun certificateDestinationReturned(token: String?, uri: android.net.Uri?, flags: Int) {
+        certificateExports?.destinationReturned(token, uri, flags)
+    }
+    internal fun certificatePickerUnavailable(token: String) { certificateExports?.pickerUnavailable(token) }
+    fun retryCertificateExportCleanup() { certificateExports?.retryCleanup() }
 
     fun retryRetirement() {
         if (!visible()) return
@@ -295,6 +330,7 @@ class WatchTransferViewModel(
 
     override fun onCleared() {
         closed = true
+        certificateExports?.close()
         binding?.close()
         binding = null
         hide()

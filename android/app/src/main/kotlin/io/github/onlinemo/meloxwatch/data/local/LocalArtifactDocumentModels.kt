@@ -16,9 +16,10 @@ internal class LocalArtifactDocumentDestination(val uri: Uri, val returnedFlags:
 internal enum class LocalArtifactKind(val prefix: String, val suffix: String, val maximumBytes: Long) {
     BACKUP("MeloX-backup", "zip", 300L * 1024 * 1024),
     DIAGNOSTIC("MeloX-diagnostics", "json", 64L * 1024),
+    BROWSER_CERTIFICATE("MeloX-browser-authority", "cer", 16L * 1024),
 }
 
-/** 只有已定义的两个来源域；内容校验属于实际生产者，不能把任意 filesDir 文件封成产物。 */
+/** 来源域和生产者格式均固定，不能把任意私有文件封成产物。 */
 internal class LocalArtifactSource private constructor(
     val kind: LocalArtifactKind,
     val file: File,
@@ -44,6 +45,9 @@ internal class LocalArtifactSource private constructor(
 
         fun diagnostic(file: File, artifactId: String, expectedBytes: Long, sha256: String): LocalArtifactSource =
             LocalArtifactSource(LocalArtifactKind.DIAGNOSTIC, file, artifactId, expectedBytes, sha256, null)
+
+        fun browserCertificate(file: File, artifactId: String, expectedBytes: Long, sha256: String): LocalArtifactSource =
+            LocalArtifactSource(LocalArtifactKind.BROWSER_CERTIFICATE, file, artifactId, expectedBytes, sha256, null)
     }
 }
 

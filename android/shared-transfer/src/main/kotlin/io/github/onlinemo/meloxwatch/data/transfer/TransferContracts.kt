@@ -139,7 +139,8 @@ class TransferUploadDeclaration(
     override fun toString(): String = "<selected-upload>"
 
     companion object {
-        private val AUDIO_TYPES = setOf("audio/wav", "audio/x-wav", "audio/mpeg", "audio/flac", "audio/mp4", "audio/ogg", "audio/aac", "audio/x-aiff")
+        private val AUDIO_TYPES = setOf("audio/wav", "audio/x-wav", "audio/mpeg", "audio/flac", "audio/mp4", "audio/ogg", "audio/aac", "audio/x-aiff",
+            "audio/x-ape", "audio/x-dsf", "audio/x-dff")
         private val THEME_TYPES = setOf("application/zip", "application/vnd.melox.theme+zip")
     }
 }

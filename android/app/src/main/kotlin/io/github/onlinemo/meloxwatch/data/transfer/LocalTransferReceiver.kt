@@ -25,6 +25,11 @@ import kotlinx.coroutines.withContext
 /** 地址只供本机界面选择；不接受主机名，不解析 DNS，也不进入保存状态或诊断。 */
 class LocalTransferAddress internal constructor(internal val address: InetAddress) {
     fun forLocalDisplay(): String = checkNotNull(address.hostAddress)
+    val supportsBrowser: Boolean get() = !(address.address.size == 16 && address.isLinkLocalAddress)
+    fun forLocalBrowserDisplay(port: Int): String {
+        require(port in 1024..65535 && supportsBrowser)
+        return browserTransferOrigin(address, port) + "/"
+    }
     override fun toString(): String = "<local-receiver-address>"
 }
 
@@ -61,6 +66,7 @@ data class ReceiverControlState(
     val address: LocalTransferAddress? = null,
     val handle: LocalTransferHandle? = null,
     val issue: TransferIssue? = null,
+    val mode: TransferSessionMode = TransferSessionMode.NATIVE,
 )
 
 /**
@@ -75,6 +81,7 @@ class LocalTransferReceiver(
     private val retireUploads: suspend () -> Unit,
     private val identity: suspend () -> TransferTlsIdentity = { AndroidTransferIdentity.loadOrCreate(io) },
     scope: CoroutineScope? = null,
+    private val browserIdentity: (suspend (InetAddress) -> BrowserTlsIdentity)? = null,
 ) {
     private val owner = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Any()
@@ -90,8 +97,13 @@ class LocalTransferReceiver(
         var phaseWatch: Job? = null
     }
 
-    fun open(address: LocalTransferAddress): Deferred<LocalTransferHandle> {
+    fun open(address: LocalTransferAddress): Deferred<LocalTransferHandle> = open(address, TransferSessionMode.NATIVE)
+
+    fun openBrowser(address: LocalTransferAddress): Deferred<LocalTransferHandle> = open(address, TransferSessionMode.BROWSER)
+
+    private fun open(address: LocalTransferAddress, mode: TransferSessionMode): Deferred<LocalTransferHandle> {
         if (!receiverLocalAddress(address.address)) throw TransferException(TransferIssue.INVALID_INPUT)
+        if (mode == TransferSessionMode.BROWSER && (!address.supportsBrowser || browserIdentity == null)) throw TransferException(TransferIssue.INVALID_INPUT)
         val task = Opening()
         val receipt = synchronized(lock) {
             if (opening != null || closing != null || cleanup != null ||
@@ -100,13 +112,20 @@ class LocalTransferReceiver(
                 prepare()
                 currentCoroutineContext().ensureActive()
                 if (task.revoked.get()) throw TransferException(TransferIssue.CLOSED)
-                val preparedIdentity = identity()
-                currentCoroutineContext().ensureActive()
-                if (task.revoked.get()) throw TransferException(TransferIssue.CLOSED)
-                val handle = server.start(preparedIdentity, address.address, 0) { !task.revoked.get() }
+                val handle = if (mode == TransferSessionMode.NATIVE) {
+                    val preparedIdentity = identity()
+                    currentCoroutineContext().ensureActive()
+                    if (task.revoked.get()) throw TransferException(TransferIssue.CLOSED)
+                    server.start(preparedIdentity, address.address, 0) { !task.revoked.get() }
+                } else {
+                    val preparedIdentity = checkNotNull(browserIdentity).invoke(address.address)
+                    currentCoroutineContext().ensureActive()
+                    if (task.revoked.get()) throw TransferException(TransferIssue.CLOSED)
+                    server.startBrowser(preparedIdentity, address.address, 0) { !task.revoked.get() }
+                }
                 synchronized(lock) {
                     if (opening === task && !task.revoked.get() && closing == null) {
-                        mutableState.value = ReceiverControlState(ReceiverControlPhase.RECEIVING, address, handle)
+                        mutableState.value = ReceiverControlState(ReceiverControlPhase.RECEIVING, address, handle, mode = mode)
                     }
                 }
                 val watch = owner.launch(start = CoroutineStart.LAZY) {
@@ -124,7 +143,7 @@ class LocalTransferReceiver(
             }.also { admitted ->
                 task.receipt = admitted
                 opening = task
-                mutableState.value = ReceiverControlState(ReceiverControlPhase.PREPARING, address)
+                mutableState.value = ReceiverControlState(ReceiverControlPhase.PREPARING, address, mode = mode)
             }
         }
         receipt.invokeOnCompletion { failure ->

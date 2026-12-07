@@ -726,6 +726,9 @@ class CompanionDocuments(
         val type = when (supplied?.lowercase(Locale.ROOT)) {
             "audio/mp3" -> "audio/mpeg"
             "audio/x-flac" -> "audio/flac"
+            "audio/ape" -> "audio/x-ape"
+            "audio/dsf" -> "audio/x-dsf"
+            "audio/dff" -> "audio/x-dff"
             else -> supplied?.lowercase(Locale.ROOT)
         }
         if (type in AUDIO_TYPES) return checkNotNull(type)
@@ -737,6 +740,9 @@ class CompanionDocuments(
             "ogg", "opus" -> "audio/ogg"
             "aac" -> "audio/aac"
             "aif", "aiff" -> "audio/x-aiff"
+            "ape" -> "audio/x-ape"
+            "dsf" -> "audio/x-dsf"
+            "dff" -> "audio/x-dff"
             else -> throw TransferException(TransferIssue.UNSUPPORTED_TYPE)
         }
         return fallback
@@ -809,7 +815,8 @@ class CompanionDocuments(
         }
     }
     private companion object {
-        val AUDIO_TYPES = setOf("audio/wav", "audio/x-wav", "audio/mpeg", "audio/flac", "audio/mp4", "audio/ogg", "audio/aac", "audio/x-aiff")
+        val AUDIO_TYPES = setOf("audio/wav", "audio/x-wav", "audio/mpeg", "audio/flac", "audio/mp4", "audio/ogg", "audio/aac", "audio/x-aiff",
+            "audio/x-ape", "audio/x-dsf", "audio/x-dff")
     }
 }
 

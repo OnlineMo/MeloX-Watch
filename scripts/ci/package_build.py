@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import time
 
 from apk_verify import build_tools, certificate, inspect_apk, inspect_test_apk, require_unsigned
@@ -22,6 +23,98 @@ COLLECTION_SECONDS = 1800
 CANDIDATE_SECONDS = 1800
 SESSION_FILE = 'android/build/ci-package-session.json'
 REQUEST_FILE = '.ci/dependency-migration-request.json'
+
+
+def debug_gradle_heap(root):
+    """Only a complete large-host snapshot admits the bounded 3 GiB daemon trial."""
+    from probe_ci_resources import result_base
+    process = None
+    try:
+        process = subprocess.Popen([sys.executable, str(Path(root) / 'scripts/ci/probe_ci_resources.py'),
+                                    '--worker-limit', '2'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if process.wait(timeout=3) != 0:
+            return '2g', 'probe-failed'
+        # The unchanged helper has no descendants and emits at most 4096 bytes. Waiting
+        # first makes pipe-filling output hit the same deadline instead of buffering it.
+        raw = process.stdout.read(4097)
+    except subprocess.TimeoutExpired:
+        return '2g', 'probe-timeout'
+    except OSError:
+        return '2g', 'probe-unavailable'
+    finally:
+        if process is not None:
+            try:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=0.3)
+            except (OSError, subprocess.TimeoutExpired):
+                raise ValueError('Owned CI heap resource probe cleanup failed') from None
+            finally:
+                if process.stdout is not None:
+                    try:
+                        process.stdout.close()
+                    except OSError:
+                        raise ValueError('Owned CI heap resource probe pipe cleanup failed') from None
+    try:
+        require(type(raw) is bytes and 0 < len(raw) <= 4096,
+                'Heap resource snapshot exceeds its bound')
+        def unique_fields(pairs):
+            require(len(dict(pairs)) == len(pairs), 'Heap resource snapshot repeats a field')
+            return dict(pairs)
+        snapshot = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields)
+        require(type(snapshot) is dict and set(snapshot) == set(result_base(2)),
+                'Heap resource snapshot schema differs')
+        for key, value in snapshot.items():
+            if key in ('measurement_complete', 'cgroup_namespace_initial_verified'):
+                require(type(value) is bool or key == 'cgroup_namespace_initial_verified' and value is None,
+                        'Heap resource snapshot boolean differs')
+            elif key in ('effective_cpu_count', 'cgroup_quota_cpu_count'):
+                require(value is None or type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 262144,
+                        'Heap resource snapshot CPU differs')
+            elif key == 'measurement_status':
+                require(value in ('ok', 'worker_limit', 'low_resources', 'invalid_arguments', 'unsupported_platform',
+                                  'read_unavailable', 'input_too_large', 'invalid_measurement', 'cgroup_conflict',
+                                  'cgroup_mapping_unavailable', 'hidden_cgroup_ancestors', 'probe_timeout',
+                                  'internal_error', 'unknown'), 'Heap resource snapshot status differs')
+            elif key == 'cgroup_version':
+                require(value in ('v1', 'v2', 'none', 'unknown'), 'Heap resource snapshot cgroup differs')
+            elif key.endswith('_status'):
+                require(value in ('finite', 'unlimited', 'none', 'unknown'), 'Heap resource snapshot constraint differs')
+            else:
+                require(value is None or type(value) is int and 0 <= value <= 2 ** 63 - 1,
+                        'Heap resource snapshot integer differs')
+                if key.endswith('_ancestor_count') or key == 'cgroup_memory_limit_sample_count':
+                    require(type(value) is int and value <= 32, 'Heap resource snapshot count differs')
+        require(type(snapshot['schema_version']) is int and snapshot['schema_version'] == 1 and
+                type(snapshot['worker_limit']) is int and snapshot['worker_limit'] == 2 and
+                type(snapshot['max_parallel_forks']) is int and snapshot['max_parallel_forks'] in (1, 2),
+                'Heap resource snapshot binding differs')
+        cpu = snapshot['effective_cpu_count']
+        total = snapshot['effective_memory_total_bytes']
+        available = snapshot['effective_memory_available_bytes']
+        if snapshot['measurement_complete'] is not True or snapshot['cgroup_namespace_initial_verified'] is not True or \
+                snapshot['measurement_status'] != 'ok' or cpu is None or total is None or available is None or \
+                any(snapshot[key] is None for key in ('logical_cpu_count', 'affinity_cpu_count',
+                    'physical_memory_total_bytes', 'physical_memory_available_bytes')) or \
+                snapshot['cgroup_version'] == 'unknown' or any(snapshot[key] == 'unknown' for key in
+                    ('cgroup_cpu_quota_status', 'cgroup_cpuset_status', 'cgroup_memory_status')):
+            return '2g', 'probe-incomplete'
+        require(0 < cpu <= snapshot['affinity_cpu_count'] <= snapshot['logical_cpu_count'] <= 262144 and
+                0 < total <= snapshot['physical_memory_total_bytes'] and
+                available <= min(total, snapshot['physical_memory_available_bytes']) and
+                snapshot['physical_memory_available_bytes'] <= snapshot['physical_memory_total_bytes'],
+                'Heap resource snapshot host facts conflict')
+        for key in ('cgroup_quota_cpu_count', 'cgroup_cpuset_cpu_count'):
+            require(snapshot[key] is None or cpu <= snapshot[key], 'Heap resource snapshot CPU constraints conflict')
+        require(snapshot['cgroup_memory_limit_bytes'] is None or total <= snapshot['cgroup_memory_limit_bytes'],
+                'Heap resource snapshot memory limit conflicts')
+        require(snapshot['cgroup_memory_available_bytes'] is None or available <= snapshot['cgroup_memory_available_bytes'],
+                'Heap resource snapshot available memory conflicts')
+        if cpu >= 2 and total >= 12 * 1024 ** 3 and available >= 8 * 1024 ** 3:
+            return '3g', 'measured-large-host'
+        return '2g', 'insufficient-resources'
+    except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
+        return '2g', 'invalid-snapshot'
 
 
 def source_hashes(root):
@@ -270,6 +363,14 @@ def execute_stage(root, state, stage, before, legacy):
             if state['single_debug_graph']:
                 environment['CI_PACKAGE_SINGLE_DEBUG_GRAPH'] = 'true'
         command = legacy.gradle_command(tasks)
+        if stage == 'test-debug' and state['single_debug_graph']:
+            heap, reason = debug_gradle_heap(root)
+            print('MELOX_CI_GRADLE_HEAP ' + json.dumps({'schema_version': 1, 'heap': heap, 'reason': reason},
+                                                     sort_keys=True, separators=(',', ':')))
+            if heap == '3g':
+                # Keep Kotlin's inherited 2 GiB limit; only the shared Gradle lint/D8 heap is on trial.
+                command += ['-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8',
+                            '-Dkotlin.daemon.jvm.options=-Xmx2g']
         # App modules own separate outputs; the existing worker cap still bounds parallel work.
         if state['mode'] == 'debug' and state['collection'] is None:
             command.append('--parallel')

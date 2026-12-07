@@ -17,6 +17,7 @@ import io.github.onlinemo.meloxwatch.data.transfer.TransferFingerprint
 import io.github.onlinemo.meloxwatch.data.transfer.TransferIssue
 import io.github.onlinemo.meloxwatch.data.transfer.TransferLimits
 import io.github.onlinemo.meloxwatch.data.transfer.TransferServerPhase
+import io.github.onlinemo.meloxwatch.data.transfer.TransferSessionMode
 import io.github.onlinemo.meloxwatch.data.transfer.TransferUploadPhase
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.fonts.WatchSystemFontControls
@@ -34,6 +35,14 @@ internal fun LazyListScope.watchTransferContent(
 ) {
     val enabled = visible && state.visible
     val closed = state.serverPhase == TransferServerPhase.OFF && state.control.phase == ReceiverControlPhase.READY
+    state.certificateExport.feedback?.let { feedback -> item(key = "transfer:certificate-feedback") {
+        WatchText(stringResource(certificateFeedbackText(feedback)), error = feedback in setOf(
+            CertificateExportFeedback.FAILED, CertificateExportFeedback.CLEANUP_REQUIRED, CertificateExportFeedback.UNAVAILABLE))
+    } }
+    if (state.certificateExport.feedback == CertificateExportFeedback.CLEANUP_REQUIRED) {
+        item(key = "transfer:certificate-cleanup") { WatchActionRow(stringResource(R.string.transfer_browser_export_retry),
+            enabled = enabled && !state.certificateExport.busy, onClick = model::retryCertificateExportCleanup) }
+    }
     item(key = "transfer:introduction") { WatchText(stringResource(R.string.transfer_introduction)) }
     item(key = "transfer:state") {
         WatchText(stringResource(receiverStatus(state)), primary = true)
@@ -64,8 +73,18 @@ internal fun LazyListScope.watchTransferContent(
         } }
         item(key = "transfer:open") {
             WatchActionRow(stringResource(R.string.transfer_open),
-                enabled = enabled && state.selectedAddress != null && !state.controlPending,
+                enabled = enabled && state.selectedAddress != null && !state.controlPending &&
+                    !state.certificateExport.busy && state.certificateExport.pickerToken == null,
                 primary = true, onClick = model::open)
+        }
+        item(key = "transfer:browser-open") {
+            WatchActionRow(stringResource(R.string.transfer_browser_open), enabled = enabled &&
+                state.selectedAddress?.supportsBrowser == true && !state.controlPending && !state.certificateExport.busy &&
+                state.certificateExport.pickerToken == null,
+                onClick = model::openBrowser)
+        }
+        if (state.selectedAddress?.supportsBrowser == false) item(key = "transfer:browser-address") {
+            WatchText(stringResource(R.string.transfer_browser_address_unavailable))
         }
     }
     val handle = state.control.handle
@@ -73,12 +92,24 @@ internal fun LazyListScope.watchTransferContent(
     if (handle != null && address != null && state.session.active) {
         item(key = "transfer:endpoint") {
             WatchSystemFontControls {
-                WatchText(stringResource(R.string.transfer_local_endpoint, address.forLocalDisplay(), handle.port))
+                WatchText(if (handle.mode == TransferSessionMode.BROWSER)
+                    stringResource(R.string.transfer_browser_endpoint, address.forLocalBrowserDisplay(handle.port))
+                    else stringResource(R.string.transfer_local_endpoint, address.forLocalDisplay(), handle.port))
             }
         }
         item(key = "transfer:target-label") { WatchText(stringResource(R.string.transfer_target_fingerprint), primary = true) }
         item(key = "transfer:target") { FingerprintText(handle.opening.target) }
         item(key = "transfer:target-explanation") { WatchText(stringResource(R.string.transfer_target_check)) }
+        handle.browserAuthorityFingerprint?.let { authority ->
+            item(key = "transfer:authority-label") { WatchText(stringResource(R.string.transfer_browser_authority), primary = true) }
+            item(key = "transfer:authority") { FingerprintText(authority) }
+            item(key = "transfer:browser-trust") { WatchText(stringResource(R.string.transfer_browser_trust)) }
+            item(key = "transfer:certificate-export") {
+                WatchActionRow(stringResource(R.string.transfer_browser_export), enabled = enabled &&
+                    !state.certificateExport.busy && state.certificateExport.pickerToken == null,
+                    onClick = model::exportBrowserCertificate)
+            }
+        }
         state.pairingCode?.let { code -> item(key = "transfer:code") {
             WatchSystemFontControls { WatchText(stringResource(R.string.transfer_pairing_code, code), primary = true) }
         } }
@@ -157,6 +188,16 @@ internal fun LazyListScope.watchTransferContent(
             WatchActionRow(stringResource(R.string.transfer_refresh_theme), enabled = enabled, onClick = model::refreshReceivedTheme)
         }
     }
+}
+
+private fun certificateFeedbackText(feedback: CertificateExportFeedback): Int = when (feedback) {
+    CertificateExportFeedback.PREPARING -> R.string.transfer_browser_export_preparing
+    CertificateExportFeedback.WAITING_DIRECTORY -> R.string.transfer_browser_export_waiting
+    CertificateExportFeedback.EXPORTED -> R.string.transfer_browser_export_done
+    CertificateExportFeedback.CANCELLED -> R.string.transfer_browser_export_cancelled
+    CertificateExportFeedback.UNAVAILABLE -> R.string.transfer_browser_export_unavailable
+    CertificateExportFeedback.FAILED -> R.string.transfer_browser_export_failed
+    CertificateExportFeedback.CLEANUP_REQUIRED -> R.string.transfer_browser_export_cleanup
 }
 
 @Composable

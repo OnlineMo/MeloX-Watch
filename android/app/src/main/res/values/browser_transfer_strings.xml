@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transfer_browser_open">Open browser companion</string>
+    <string name="transfer_browser_address_unavailable">This address needs an interface scope that browsers cannot use. Select another reachable local address for the browser companion.</string>
+    <string name="transfer_browser_endpoint">Local HTTPS: %1$s</string>
+    <string name="transfer_browser_authority">Local browser authority fingerprint</string>
+    <string name="transfer_browser_trust">Before the first connection, export the certificate to a local folder. Compare its full fingerprint and manually trust it on the phone, then open this HTTPS page. Choosing a folder closes this session; start a new browser session when finished.</string>
+    <string name="transfer_browser_export">Choose a local folder to export the certificate</string>
+    <string name="transfer_browser_export_preparing">Preparing the local certificate export…</string>
+    <string name="transfer_browser_export_waiting">Choose a local output folder.</string>
+    <string name="transfer_browser_export_done">Certificate exported. Compare its fingerprint and manually trust it, then start a new browser session.</string>
+    <string name="transfer_browser_export_cancelled">Export was not confirmed. Check the selected folder before trying again.</string>
+    <string name="transfer_browser_export_unavailable">The local directory picker is unavailable.</string>
+    <string name="transfer_browser_export_failed">The certificate export did not complete. Check local storage and try again.</string>
+    <string name="transfer_browser_export_cleanup">Certificate export cleanup is pending. Retry cleanup before exporting again.</string>
+    <string name="transfer_browser_export_retry">Retry certificate export cleanup</string>
+</resources>
