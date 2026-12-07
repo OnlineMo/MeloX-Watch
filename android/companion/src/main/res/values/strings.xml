@@ -40,6 +40,7 @@
     <string name="conflict_keep_draft">发生冲突，草稿保留</string>
     <string name="conflict_reload_keeps_draft">重新读取目标后，草稿仍保留。请核对新状态并明确保存新的修改。</string>
     <string name="connection">连接</string>
+    <string name="companion_transfer">传歌</string>
     <string name="connection_authenticating">正在确认会话</string>
     <string name="connection_off">未连接</string>
     <string name="connection_pairing">正在请求配对</string>
