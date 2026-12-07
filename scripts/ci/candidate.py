@@ -1,6 +1,7 @@
 """冻结候选及恢复原 Git 对象。准备流程不推 ref、不发布、不改变门槛。"""
 import argparse
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,12 +14,15 @@ from ci_common import (ROOT, OWNER, OWNER_EMAIL, REPOSITORY, SHA_PATTERN, expect
                        git, no_signing_secrets, properties, require, sha256, trusted_context,
                        write_checksums, write_json)
 from version_policy import next_release, parse_version
-from package_contract import (artifact_files, exact_data, native_abis, package_identity, project_plan, validate_artifacts)
+from package_contract import (artifact_files, exact_data, git_bytes, native_abis, package_identity, project_plan, validate_artifacts)
 from package_test_evidence import ARCHIVE_FILE, BINDING_KEYS, validate_archive as validate_debug
 
 SNAPSHOT_FILES = {'snapshot.bundle', 'snapshot-manifest.json', 'SHA256SUMS'}
 CANDIDATE_FILES = {'watch-release.apk', 'phone-release.apk', ARCHIVE_FILE, 'release-build-manifest.json', 'snapshot.bundle',
                    'snapshot-manifest.json', 'candidate-manifest.json', 'SHA256SUMS'}
+SOURCE_FINGERPRINTS = {'toolchain_sha256': '.ci/toolchain.properties',
+                       'upstream_lock_sha256': '.ci/upstream-lock.json',
+                       'certificate_pins_sha256': '.ci/signing-certificates.json'}
 
 
 def release_history(client):
@@ -42,12 +46,28 @@ def release_history(client):
 def validate_snapshot(descriptor, cwd=ROOT):
     source, snapshot = descriptor['source_sha'], descriptor['snapshot_sha']
     require(SHA_PATTERN.fullmatch(source) and SHA_PATTERN.fullmatch(snapshot), 'Invalid candidate commit identity')
+    if descriptor.get('schema_version') == 2:
+        require(type(descriptor['schema_version']) is int, 'Snapshot schema version must be an integer')
+        require(type(descriptor.get('repository')) is str and descriptor['repository'] == REPOSITORY,
+                'Snapshot repository differs')
+        require(type(descriptor.get('prerelease')) is bool, 'Snapshot prerelease must be a boolean')
+        for field in ('run_id', 'run_attempt'):
+            require(type(descriptor.get(field)) is int and descriptor[field] > 0,
+                    'Snapshot run identity must be a positive integer: ' + field)
+        require(type(descriptor.get('previous_max_code')) is int and 0 <= descriptor['previous_max_code'] <= 2100000000,
+                'Snapshot previous maximum code is invalid')
+        for field in SOURCE_FINGERPRINTS:
+            require(type(descriptor.get(field)) is str and re.fullmatch(r'[0-9a-f]{64}', descriptor[field]),
+                    'Invalid snapshot source fingerprint: ' + field)
     require(git('rev-parse', '--is-shallow-repository', cwd=cwd) == 'false', 'Candidate requires complete history')
     require(git('show', '-s', '--format=%P', snapshot, cwd=cwd) == source, 'Candidate must have exactly the frozen source parent')
     require(git('diff', '--name-status', '--no-renames', source, snapshot, cwd=cwd) == 'M\tversion.properties',
             'Candidate snapshot may modify only version.properties')
     require(parse_version(git('show', snapshot + ':version.properties', cwd=cwd)) == descriptor['version'],
             'Candidate version does not match snapshot bytes')
+    if descriptor.get('schema_version') == 2:
+        require(descriptor['version']['versionName'] != '0.1.0' or descriptor['prerelease'] is True,
+                'The first 0.1.0 snapshot must be a prerelease')
     count = int(git('rev-list', '--count', source, cwd=cwd))
     require(type(descriptor['main_commit_count']) is int and descriptor['main_commit_count'] == count,
             'Frozen source history count mismatch')
@@ -59,8 +79,12 @@ def validate_snapshot(descriptor, cwd=ROOT):
     message = git('show', '-s', '--format=%B', snapshot, cwd=cwd)
     require(message == 'chore(release): v' + descriptor['version']['versionName'], 'Unexpected snapshot message')
     if descriptor.get('schema_version') == 2:
+        # Restoring a bundle may leave a newer checkout; fingerprint the frozen Git blobs, including final newlines.
+        for field, relative in SOURCE_FINGERPRINTS.items():
+            require(descriptor[field] == hashlib.sha256(git_bytes(cwd, source, relative)).hexdigest(),
+                    'Snapshot source fingerprint differs: ' + field)
         plan = project_plan(cwd, source)
-        require(type(descriptor['schema_version']) is int and exact_data({key: descriptor.get(key) for key in plan}, plan),
+        require(exact_data({key: descriptor.get(key) for key in plan}, plan),
                 'Snapshot package/protocol scope differs')
 
 
