@@ -371,8 +371,10 @@ def execute_stage(root, state, stage, before, legacy):
                 # Keep Kotlin's inherited 2 GiB limit; only the shared Gradle lint/D8 heap is on trial.
                 command += ['-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8',
                             '-Dkotlin.daemon.jvm.options=-Xmx2g']
-        # App modules own separate outputs; the existing worker cap still bounds parallel work.
-        if state['mode'] == 'debug' and state['collection'] is None:
+        # Honor main's committed serial-project setting for the contention trial;
+        # task workers and the Test task's measured forks keep their existing limits.
+        main_push = state['binding']['event'] == 'push' and state['binding']['ref'] == 'refs/heads/main'
+        if state['mode'] == 'debug' and state['collection'] is None and not main_push:
             command.append('--parallel')
         if stage == 'test-debug':
             # Keep independent application scopes in one invocation; its failure still gates later stages.

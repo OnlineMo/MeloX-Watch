@@ -531,6 +531,31 @@ class PackageStageTests(unittest.TestCase):
         self.assertEqual(self.legacy.run_gradle.call_count, 1)
         self.assertEqual(output.getvalue(), 'MELOX_CI_GRADLE_HEAP {"heap":"3g","reason":"measured-large-host","schema_version":1}\n')
 
+    def test_main_push_retains_serial_projects_and_the_full_debug_graph(self):
+        self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
+        self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
+        self.commit('fixture admitted package inputs')
+        self.heap_probe.return_value = ('3g', 'measured-large-host')
+        environment = self.environment()
+        environment.update(GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/main')
+        with patch.dict(os.environ, environment, clear=True), patch('sys.stdout', new_callable=io.StringIO):
+            state, digest = package_build.start('debug', self.root, self.legacy)
+            package_build.run_stage('test-debug', digest, self.root, self.legacy)
+        call = self.legacy.run_gradle.call_args
+        self.assertNotIn('--parallel', call.args[0])
+        self.assertEqual(call.args[0].count('--continue'), 1)
+        self.assertEqual([item for item in call.args[0] if item.startswith(':')],
+                         [':app:testWatchAndroidDebugUnitTest', ':companion:testPhoneAndroidDebugUnitTest',
+                          ':app:lintWatchAndroidDebug', ':app:assembleWatchAndroidDebug',
+                          ':companion:lintPhoneAndroidDebug', ':companion:assemblePhoneAndroidDebug'])
+        self.assertEqual(call.args[0].count('-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8'), 1)
+        self.assertEqual(call.args[0].count('-Dkotlin.daemon.jvm.options=-Xmx2g'), 1)
+        self.assertEqual(call.kwargs['overall_limit_seconds'], 1200)
+        self.assertEqual(call.kwargs['total_deadline'], state['deadline_monotonic_seconds'])
+        self.assertFalse(any(item.startswith(('--max-workers', '-Dorg.gradle.workers', '-XX:')) for item in call.args[0]))
+        self.assertEqual(self.legacy.run_gradle.call_count, 1)
+        self.heap_probe.assert_called_once_with(self.root)
+
     def test_single_graph_output_changes_block_later_receipts_without_a_second_process(self):
         self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
         self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
