@@ -49,6 +49,28 @@ class SnapshotTests(unittest.TestCase):
         self.command('add', '.')
         self.command('-c', 'commit.gpgsign=false', 'commit', '-m', message)
 
+    def paired_snapshot(self):
+        self.command('switch', '--detach', self.source)
+        sources = {'toolchain_sha256': ('.ci/toolchain.properties', b'java.major=17\n\n'),
+                   'upstream_lock_sha256': ('.ci/upstream-lock.json', b'{"sources": []}\n\n'),
+                   'certificate_pins_sha256': ('.ci/signing-certificates.json', b'{"release": "fixture"}\n\n')}
+        for relative, raw in sources.values():
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+        self.commit('chore: paired policy fixture')
+        source = self.command('rev-parse', 'HEAD')
+        self.write('version.properties', 'versionName=0.1.0\nversionCode=3\n')
+        self.commit('chore(release): v0.1.0')
+        plan = {'application_roles': ['watch', 'phone'], 'instrumentation_roles': [],
+                'protocol': {'schema': 3, 'source_hashes': {}}}
+        descriptor = {'schema_version': 2, 'repository': 'OnlineMo/MeloX-Watch', 'source_sha': source,
+                      'snapshot_sha': self.command('rev-parse', 'HEAD'), 'main_commit_count': 2, 'previous_max_code': 0,
+                      'version': {'versionName': '0.1.0', 'versionCode': '3'}, 'prerelease': True,
+                      'run_id': 123, 'run_attempt': 1, **plan,
+                      **{field: hashlib.sha256(raw).hexdigest() for field, (_, raw) in sources.items()}}
+        return descriptor, plan, sources
+
     def test_original_snapshot_and_complete_counts_are_checked(self):
         candidate.validate_snapshot(self.descriptor, self.root)
         for changes in [{'main_commit_count': 2}, {'previous_max_code': 7}, {'source_sha': self.snapshot},
@@ -85,6 +107,61 @@ class SnapshotTests(unittest.TestCase):
         self.commit('docs: other version fixture')
         with self.assertRaises(ValueError):
             validate_approval_history(self.source, self.command('rev-parse', 'HEAD'), '0.1.0', self.root)
+
+    def test_paired_snapshot_fingerprints_include_complete_source_blob_bytes(self):
+        descriptor, plan, sources = self.paired_snapshot()
+        with patch.object(candidate, 'project_plan', return_value=plan):
+            candidate.validate_snapshot(descriptor, self.root)
+            for field, (_, raw) in sources.items():
+                trimmed = hashlib.sha256(raw.rstrip()).hexdigest()
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'Snapshot source fingerprint differs: ' + field):
+                    candidate.validate_snapshot(descriptor | {field: trimmed}, self.root)
+
+    def test_paired_snapshot_rejects_missing_or_noncanonical_fingerprints_before_git(self):
+        descriptor, _, sources = self.paired_snapshot()
+        with patch.object(candidate, 'git', side_effect=AssertionError('Malformed descriptor reached Git')):
+            for field in sources:
+                missing = dict(descriptor)
+                missing.pop(field)
+                invalid = [None, True, 17, [], '', 'g' * 64, descriptor[field].upper(),
+                           descriptor[field][:-1], descriptor[field] + '\n']
+                for broken in [missing, *(descriptor | {field: value} for value in invalid)]:
+                    with self.subTest(field=field, value=broken.get(field)), self.assertRaisesRegex(
+                            ValueError, 'Invalid snapshot source fingerprint: ' + field):
+                        candidate.validate_snapshot(broken, self.root)
+
+    def test_paired_snapshot_fingerprints_remain_bound_to_source_after_checkout_changes(self):
+        descriptor, plan, sources = self.paired_snapshot()
+        for relative, _ in sources.values():
+            self.write(relative, 'later checkout fixture\n')
+        self.commit('chore: later policy fixture')
+        self.assertNotEqual(self.command('rev-parse', 'HEAD'), descriptor['snapshot_sha'])
+        with patch.object(candidate, 'project_plan', return_value=plan):
+            candidate.validate_snapshot(descriptor, self.root)
+            for field, (relative, _) in sources.items():
+                current = hashlib.sha256((self.root / relative).read_bytes()).hexdigest()
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'Snapshot source fingerprint differs: ' + field):
+                    candidate.validate_snapshot(descriptor | {field: current}, self.root)
+
+    def test_paired_snapshot_rejects_noncanonical_descriptor_context(self):
+        descriptor, _, _ = self.paired_snapshot()
+        invalid = {'schema_version': [2.0], 'repository': [None, 'Other/MeloX-Watch'],
+                   'prerelease': [None, 1, 'true'], 'run_id': [None, True, 0, -1, 123.0, '123'],
+                   'run_attempt': [None, True, 0, -1, 1.0, '1'],
+                   'previous_max_code': [None, False, -1, 0.0, '0', 2100000001]}
+        with patch.object(candidate, 'git', side_effect=AssertionError('Malformed descriptor reached Git')):
+            for field, values in invalid.items():
+                missing = dict(descriptor)
+                missing.pop(field)
+                # An absent schema is the retained legacy descriptor path, covered by the original fixtures.
+                cases = [*(descriptor | {field: value} for value in values)]
+                if field != 'schema_version':
+                    cases.insert(0, missing)
+                for broken in cases:
+                    with self.subTest(field=field, value=broken.get(field)), self.assertRaises(ValueError):
+                        candidate.validate_snapshot(broken, self.root)
+        with self.assertRaisesRegex(ValueError, 'first 0.1.0 snapshot must be a prerelease'):
+            candidate.validate_snapshot(descriptor | {'prerelease': False}, self.root)
 
 
 class AcceptanceTests(unittest.TestCase):
