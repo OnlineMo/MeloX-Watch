@@ -2,6 +2,8 @@
 
 **面向 Android 智能手表的本地与在线音乐 App。** 产品不绑定厂商或型号，不强制依赖 Google 服务或手机伴侣。根据实际系统能力、窗口尺寸、圆形/方形屏幕和输入方式适配；Wear OS 专属能力另行验证。
 
+[在线预览：手表界面与网页伴侣](https://onlinemo.github.io/MeloX-Watch/)
+
 OPPO Watch X2 作为首个真机测试基准。兼容性按实际 API/ABI、窗口形状与输入能力验证，清单分别记录设计目标、模拟验证和真机验收结果；其他设备的支持结论以对应测试为准。
 
 **当前阶段：公开开发中。** 已有内部云端Debug基线，完整本地播放器、在线功能和手机配套继续建设；首个完整预发布版及真机验收尚未完成。精确记录见[实际状态](docs/13-仓库状态.md)。
@@ -20,6 +22,14 @@ OPPO Watch X2 作为首个真机测试基准。兼容性按实际 API/ABI、窗�
 推荐路线：独立的轻量 Android 应用 + Kotlin/Compose 圆屏界面 + Media3 后台播放；先接入网易云，按依赖提取上游代码，不整体移植手机应用。详细依据见研究文档。
 
 **产品优先级：性能第一、界面美观第二，可读性必须达标。首个公开测试版包含在线音乐和完整本地音乐库。** 本地范围覆盖[匿名需求全部128项](docs/21-本地播放器全量需求整合.md)：完整音乐库/队列、双后端、格式/音效、歌词与字体、原文件管理、备份交换、主题设置、Wi-Fi传输和真实手机配套端。独立核心无需账号/网络/手机；联网辅助按明确操作启用。一个媒体会话、一个活动后端，切换先释放旧后端。在线下载管理仍在 P4，不把它当成本地文件库的替代品。
+
+## 友链
+
+MeloX 的其他平台项目：
+
+- [MeloX-Android](https://github.com/MeloX-Third/MeloX-Android)：Android 版。
+- [MeloX-Windows](https://github.com/MeloX-Third/MeloX-Windows)：Windows 版。
+- [MeloX-Linux](https://github.com/MeloX-Third/MeloX-Linux)：Linux 版。
 
 ## 文档导航
 
