@@ -82,6 +82,7 @@ class QueueViewModelTest {
             }
             assertEquals(original.queueRevision + 1L, changed.queueRevision)
             model.onVisible()
+            assertFalse(model.uiState.value.canSelect)
             model.submitEdit { requests += it }
             withMainPump { model.uiState.first { it.canSelect && it.snapshot?.queueRevision == changed.queueRevision } }
             val retained = checkNotNull(model.uiState.value.editor)
@@ -119,6 +120,22 @@ class QueueViewModelTest {
             assertSame(menuDraft, model.uiState.value.editor)
             assertFalse(model.uiState.value.editorConflict)
             assertTrue(requests.isEmpty())
+            model.onHidden()
+            val drawingRead = model.acquireDrawingRead()
+            try {
+                withMainPump { model.uiState.first { it.hasLoaded && it.entries.isNotEmpty() && !it.loading } }
+                val rows = model.uiState.value.rowsIdentity
+                model.beginQueueControls()
+                model.beginModeEdit()
+                model.locateCurrent()
+                model.retry()
+                model.setVisibleItemKeys(rows, listOf("queue:entry:${model.uiState.value.entries.first().queueEntryId}"))
+                assertNull(model.uiState.value.editor)
+                assertSame(rows, model.uiState.value.rowsIdentity)
+                assertTrue(requests.isEmpty())
+                assertTrue(model.uiState.value.visibleEntryIds.isEmpty())
+            } finally { drawingRead.close() }
+            assertNull(model.uiState.value.rowsIdentity)
         } finally {
             model.onHidden()
             store.clear()

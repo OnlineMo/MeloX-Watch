@@ -3,6 +3,7 @@ package io.github.onlinemo.meloxwatch.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -23,6 +24,7 @@ import io.github.onlinemo.meloxwatch.ui.themes.WatchThemePreview
 import io.github.onlinemo.meloxwatch.ui.themes.WatchThemeScope
 import io.github.onlinemo.meloxwatch.ui.themes.watchThemePreviewText
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackVisualMemory
 
 /** 页面先注册两阶段释放，再借用 Application 的唯一字体所有者。 */
 @Composable
@@ -84,7 +86,9 @@ internal fun ProbeThemeUiFonts(
         }
         rememberProbePageFontHost(app, page, request, onRetireText = onRetireText)
     } else null
-    val fonts = host?.fonts ?: LocalWatchThemeFonts.current
+    val memory = LocalWatchPlaybackVisualMemory.current
+    val fonts = host?.fonts ?: memory?.fontsForMotion() ?: LocalWatchThemeFonts.current
+    SideEffect { host?.fonts?.let { memory?.noteFonts(it) } }
     // State within the page stays at one call site while its hidden font host is disposed.
     CompositionLocalProvider(LocalWatchThemeFonts provides fonts) {
         ProbePageIcons(app, page, snapshot) { ProbeTheme(content) }

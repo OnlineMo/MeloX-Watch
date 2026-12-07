@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_global_haptics">Haptic feedback</string>
+    <string name="watch_global_haptics_help">Accepted taps and page changes use device feedback settings. Crown feedback has its own control.</string>
+    <string name="watch_always_on_display">Always-on display</string>
+    <string name="watch_always_on_display_scope">While this app is in the foreground, two minutes without input keeps a dimmed view. System screen-off, lock and background states stay under system control. Power saving and theater mode disable the dimmed view.</string>
+    <string name="watch_theater_mode">Theater mode</string>
+    <string name="watch_theater_mode_help">Mutes app playback and feedback sounds while keeping playback position moving and haptic feedback available. Idle display turns off.</string>
+</resources>

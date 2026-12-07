@@ -196,7 +196,7 @@ internal object PreferencesCodec {
             } ?: ProgressGestureMode.DRAG_TO_COMMIT
         }
         val controls = PlaybackControlsPreferences(
-            rotaryEnabled = controlsBoolean(rotaryEnabledKey, PreferencesField.ROTARY_CONTROL, false),
+            rotaryEnabled = controlsBoolean(rotaryEnabledKey, PreferencesField.ROTARY_CONTROL, true),
             rotaryAction = rotaryAction,
             rotaryOrientation = rotaryOrientation,
             rotaryHaptics = controlsBoolean(rotaryHapticsKey, PreferencesField.ROTARY_HAPTICS, false),

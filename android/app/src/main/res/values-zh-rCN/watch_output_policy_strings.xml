@@ -1,0 +1,3 @@
+<resources>
+    <string name="playback_output_policy_failed">无法更新音频输出，播放已暂停。请重试切换剧院模式。</string>
+</resources>

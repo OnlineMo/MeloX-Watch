@@ -12,12 +12,15 @@ import androidx.compose.ui.unit.IntSize
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkLease
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundViewport
 import io.github.onlinemo.meloxwatch.data.themes.ThemeBitmapLease
+import io.github.onlinemo.meloxwatch.data.themes.ThemeIconImage
+import io.github.onlinemo.meloxwatch.data.themes.ThemeIconRole
+import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsFonts
 import io.github.onlinemo.meloxwatch.ui.ProbePage
 import io.github.onlinemo.meloxwatch.ui.themes.PlaybackBackgroundDisplay
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** 只保留最后绘制的背景和一张播放封面；无读取、定时器、播放器或导航所有权。 */
+/** 只保留已绘制背景、播放封面与固定图标/字体；无读取、定时器、播放器或导航所有权。 */
 @MainThread
 internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) : AutoCloseable {
     private var closed = false
@@ -30,6 +33,8 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     private var artworkIdentity: Any? = null
     private var artworkPin: AutoCloseable? = null
     private var lyrics: WatchLyricsMotionDrawing? = null
+    private var fonts: LyricsFonts? = null
+    private val icons = mutableMapOf<ThemeIconRole, ThemeIconImage>()
 
     fun attachLyrics(drawing: WatchLyricsMotionDrawing) { lyrics = drawing }
     fun detachLyrics(drawing: WatchLyricsMotionDrawing) { if (lyrics === drawing) lyrics = null }
@@ -40,6 +45,15 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
         return false
     }
     fun canDraw(): Boolean = current()
+
+    fun noteFonts(value: LyricsFonts) { if (current() && !moving) fonts = value }
+    fun fontsForMotion(): LyricsFonts? = if (current() && (moving || awaitingBackground || awaitingArtwork)) fonts else null
+
+    fun noteIcon(role: ThemeIconRole, acquire: () -> ThemeIconImage?) {
+        if (current() && !moving && role !in icons) acquire()?.let { icons[role] = it }
+    }
+    fun iconForMotion(role: ThemeIconRole): ThemeIconImage? =
+        if (current() && (moving || awaitingBackground || awaitingArtwork)) icons[role] else null
 
     fun beginMotion() {
         if (current()) { lyrics?.beginMotion(); moving = true }
@@ -100,6 +114,9 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     fun hide() {
         lyrics?.clear()
         moving = false; awaitingBackground = false; awaitingArtwork = false
+        fonts = null
+        icons.values.forEach { it.close() }
+        icons.clear()
         val previous = backgroundPin
         backgroundPin = null; background = null
         try { previous?.close() } finally { clearArtwork() }

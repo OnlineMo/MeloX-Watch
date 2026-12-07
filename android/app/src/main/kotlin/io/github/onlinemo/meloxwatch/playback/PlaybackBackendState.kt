@@ -13,6 +13,7 @@ enum class PlaybackBackendIssue {
     SEEK_FAILED,
     SPEED_UNSUPPORTED,
     SWITCH_FAILED,
+    OUTPUT_POLICY_FAILED,
     CLOSED,
 }
 

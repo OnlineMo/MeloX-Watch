@@ -24,12 +24,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -690,8 +692,9 @@ class WatchPickedAudioFlowTest {
     }
 
     private fun browseOrdinaryActions() {
-        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(if (model.uiState.value.selectedAudio == null) 3 else 4)
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Ordinary action 0"))
         compose.waitForIdle()
+        compose.onNodeWithText("Ordinary action 0").assertIsDisplayed()
     }
 
     private fun heroTransport() = compose.onNodeWithContentDescription(app.getString(

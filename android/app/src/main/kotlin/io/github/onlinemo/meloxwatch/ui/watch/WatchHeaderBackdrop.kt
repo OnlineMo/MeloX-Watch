@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsContext
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -235,7 +236,7 @@ internal val LocalWatchHeaderBackdropHost = staticCompositionLocalOf<WatchHeader
 private val LocalHeaderSource = staticCompositionLocalOf<WatchHeaderBackdrop?> { null }
 
 @Composable
-internal fun rememberWatchHeaderBackdrop(topInset: Dp, list: WatchListState,
+internal fun rememberWatchHeaderBackdrop(topInset: Dp, list: Any,
     enabled: Boolean): WatchHeaderBackdrop? {
     val host = LocalWatchHeaderBackdropHost.current
     val powerSave = LocalWatchPowerSnapshot.current.powerSaveMode == true
@@ -410,7 +411,7 @@ private class BitmapHeaderStrip(private val lease: ThemeBitmapLease, private val
     private val originalHeight: Int) : HeaderStrip() {
     private val image = lease.bitmap.asImageBitmap()
     override fun draw(scope: DrawScope) { with(scope) {
-        drawImage(image, dstSize = IntSize(originalWidth, originalHeight))
+        drawImage(image, dstSize = IntSize(originalWidth, originalHeight), filterQuality = FilterQuality.Low)
     } }
     override fun dispose() { lease.close(); lease.owner.discardUnused(lease.key) }
 }
@@ -455,6 +456,7 @@ internal class WatchHeaderBackdrop(
     private var claimed = false
     private var dirty = true
     private var insideSource = false
+    private var insidePicture = false
     private var geometry: HeaderGeometry? = null
     private var generation = Any()
     private var current: HeaderStrip? = null
@@ -481,7 +483,10 @@ internal class WatchHeaderBackdrop(
         if (active()) { dirty = true; sourceInvalidate?.invoke() }
     }
     fun noteChildDraw() {
-        if (!native && !insideSource && active()) { dirty = true; sourceInvalidate?.invoke() }
+        if (!native && !insidePicture && active()) {
+            dirty = true
+            if (!insideSource) sourceInvalidate?.invoke()
+        }
     }
 
     fun drawSource(draw: ContentDrawScope) {
@@ -500,9 +505,8 @@ internal class WatchHeaderBackdrop(
         try {
             if (native) drawNativeSource(draw, next) else {
                 draw.drawContent()
-                dirty = true
                 // 新 CPU 结果必须真正替换显示条带，才允许下一次分配，避免第三张输出。
-                if (actualJob == null && idleWake == null && (current == null || host.isPresented(current))) capturePicture(draw, next)
+                if (dirty && actualJob == null && idleWake == null && (current == null || host.isPresented(current))) capturePicture(draw, next)
             }
         } finally { insideSource = false }
     }
@@ -568,7 +572,7 @@ internal class WatchHeaderBackdrop(
         val height = min(fullHeight, ceil(heightPx.toDouble()).toInt()).coerceAtLeast(1)
         val support = ceil(sigmaPx * 3.0).toInt() + 3
         val sampledHeight = min(fullHeight, height + support)
-        val scale = min(1f, 512f / max(width, sampledHeight))
+        val scale = watchBackdropSampleScale(width.toFloat(), sampledHeight.toFloat(), sigmaPx)
         val sw = max(1, (width * scale).toInt())
         val sh = max(1, (sampledHeight * scale).toInt())
         val outHeight = min(sh, max(1, (height * scale).toInt()))
@@ -598,8 +602,11 @@ internal class WatchHeaderBackdrop(
             try {
                 canvas.drawColor(background.toArgb())
                 canvas.scale(exact.scale, exact.scale)
-                draw.draw(exact.density, exact.direction, Canvas(canvas),
-                    Size(exact.size.width.toFloat(), exact.size.height.toFloat()), graphicsLayer = null) { draw.drawContent() }
+                insidePicture = true
+                try {
+                    draw.draw(exact.density, exact.direction, Canvas(canvas),
+                        Size(exact.size.width.toFloat(), exact.size.height.toFloat()), graphicsLayer = null) { draw.drawContent() }
+                } finally { insidePicture = false }
             } finally { picture.endRecording() }
             recorded = true
             if (picture.requiresHardwareAcceleration() || !active()) return

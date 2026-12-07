@@ -28,6 +28,7 @@ WORKFLOW = 'Owner test preview'
 WORKFLOW_PATH = '.github/workflows/test-preview.yml'
 VERSION = re.compile(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)')
 ASSET = re.compile(r'watch-preview-s[0-9a-f]{40}-r[1-9]\d*-a[1-9]\d*-h([0-9a-f]{64})\.(apk|json)')
+STAGED_ASSET = re.compile(r'watch-preview-s[0-9a-f]{40}-r[1-9]\d*-a[1-9]\d*-h([0-9a-f]{64})-publish-r[1-9]\d*-a[1-9]\d*\.apk')
 LATEST = re.compile(r'<!-- TEST-PREVIEW-01-LATEST source=([0-9a-f]{40}) run=([1-9]\d*) attempt=([1-9]\d*) sha256=([0-9a-f]{64}) -->')
 OBSERVATION_MARKER = '<!-- TEST-PREVIEW-01-PROTECTION-OBSERVATION-V2 -->'
 OBSERVATION_KIND = 'watch-preview-complete-protection-observation'
@@ -56,6 +57,7 @@ def policy():
     value = json.loads((ROOT / '.ci/preview/policy.json').read_text(encoding='utf-8'))
     require(value.get('schema_version') == 1 and value.get('kind') == 'watch-test-preview', 'Invalid preview policy')
     require(VERSION.fullmatch(value.get('first_preview_version', '')), 'Invalid first preview version')
+    require(value.get('first_release_asset_name') == 'MeloX-Watch-preview.apk', 'Invalid first preview download name')
     require(re.fullmatch(r'[0-9a-f]{40}', value.get('first_source_sha', '')), 'Invalid initial source')
     for key in ('first_watch_sha256', 'reference_verification_sha256'):
         require(re.fullmatch(r'[0-9a-f]{64}', value.get(key, '')), 'Invalid preview proof hash')
@@ -388,6 +390,110 @@ def immutable_asset_inventory(assets):
     return {entry['name']: entry for entry in assets}
 
 
+def rolling_asset_inventory(assets, fixed_name):
+    """Only the first preview owns these names; unrelated attachments remain outside cleanup."""
+    require(type(assets) is list and len(assets) <= 4096, 'Invalid or excessive preview inventory')
+    result = {}
+    ids = set()
+    for entry in assets:
+        require(type(entry) is dict and type(entry.get('name')) is str and type(entry.get('id')) is int and
+                entry['id'] > 0 and entry['name'] not in result and entry['id'] not in ids,
+                'Invalid or duplicate preview asset identity')
+        match = ASSET.fullmatch(entry['name'])
+        if match:
+            require(entry.get('state') == 'uploaded' and entry.get('digest') == 'sha256:' + match[1],
+                    'Existing preview asset hash or state differs')
+        elif entry['name'] == fixed_name:
+            require(entry.get('state') == 'uploaded' and type(entry.get('digest')) is str and
+                    re.fullmatch(r'sha256:[0-9a-f]{64}', entry['digest']), 'Invalid fixed preview asset')
+        # A failed temporary upload can leave a starter asset. It is never selected as verified
+        # bytes, and cleanup may remove it only after the new fixed APK has been verified.
+        result[entry['name']] = entry
+        ids.add(entry['id'])
+    return result
+
+
+def staged_asset_name(apk_name, run_id, attempt):
+    match = ASSET.fullmatch(apk_name)
+    require(match is not None and match[2] == 'apk' and type(run_id) is int and run_id > 0 and
+            type(attempt) is int and attempt > 0, 'Invalid staged Watch asset binding')
+    name = apk_name.removesuffix('.apk') + f'-publish-r{run_id}-a{attempt}.apk'
+    require(STAGED_ASSET.fullmatch(name), 'Invalid staged Watch asset name')
+    return name
+
+
+def check_preview_asset_metadata(asset, digest, byte_count):
+    require(asset.get('state') == 'uploaded' and asset.get('digest') == 'sha256:' + digest and
+            type(asset.get('size')) is int and asset['size'] == byte_count, 'Preview asset metadata differs')
+
+
+def verify_preview_asset(client, asset, digest, byte_count):
+    check_preview_asset_metadata(asset, digest, byte_count)
+    downloaded = client.download_release_asset(asset['id'])
+    require(len(downloaded) == byte_count and hashlib.sha256(downloaded).hexdigest() == digest,
+            'Uploaded preview bytes differ')
+
+
+def same_preview_asset(actual, expected):
+    # Download counters can change during our own byte verification; they are not asset identity.
+    return type(actual) is dict and exact_data({key: actual.get(key) for key in ('id', 'name', 'state', 'digest', 'size')},
+                                               {key: expected.get(key) for key in ('id', 'name', 'state', 'digest', 'size')})
+
+
+def replace_first_watch_asset(client, release, manifest, directory, apk_name, config, run_id, attempt, before_replace):
+    """Stage and verify before replacing; a failed write keeps a verified APK for explicit recovery."""
+    tag = preview_tag(config['first_preview_version'])
+    require(manifest['tag'] == tag and release['tag_name'] == tag and release.get('immutable') is False,
+            'Only the mutable first preview may replace Watch assets')
+    fixed_name = config['first_release_asset_name']
+    route = f'/repos/{REPOSITORY}/releases/assets/'
+    collection = f'/releases/{release["id"]}/assets'
+    expected = manifest['watch']['sha256']
+    data = (directory / apk_name).read_bytes()
+    require(hashlib.sha256(data).hexdigest() == expected, 'Selected Watch bytes changed before staging')
+    present = rolling_asset_inventory(client.pages(collection), fixed_name)
+    fixed = present.get(fixed_name)
+    if fixed:
+        previous = LATEST.findall(release.get('body') or '')
+        allowed = {'sha256:' + expected}
+        if len(previous) == 1:
+            allowed.add('sha256:' + previous[0][3])
+        require(fixed['digest'] in allowed, 'Fixed APK differs from the selected or latest recorded bytes')
+    if fixed is not None and fixed['digest'] == 'sha256:' + expected:
+        verify_preview_asset(client, fixed, expected, len(data))
+    else:
+        staged_name = staged_asset_name(apk_name, run_id, attempt)
+        if staged_name not in present:
+            client.request('POST', f'/repos/{REPOSITORY}/releases/{release["id"]}/assets?name=' +
+                           urllib.parse.quote(staged_name, safe=''), data, binary=True, upload=True)
+        uploaded = rolling_asset_inventory(client.pages(collection), fixed_name)
+        require(staged_name in uploaded, 'Staged Watch APK is missing')
+        staged = uploaded[staged_name]
+        verify_preview_asset(client, staged, expected, len(data))
+        before_replace()
+        if fixed is not None:
+            require(same_preview_asset(uploaded.get(fixed_name), fixed), 'Fixed Watch asset changed during staging')
+            client.request('DELETE', route + str(fixed['id']))
+        else:
+            require(fixed_name not in uploaded, 'A fixed Watch asset appeared during staging')
+        client.request('PATCH', route + str(staged['id']), {'name': fixed_name})
+        present = rolling_asset_inventory(client.pages(collection), fixed_name)
+        require(fixed_name in present and present[fixed_name]['id'] == staged['id'], 'Fixed Watch rename was not confirmed')
+        fixed = present[fixed_name]
+        verify_preview_asset(client, fixed, expected, len(data))
+    before_replace()
+    current = rolling_asset_inventory(client.pages(collection), fixed_name)
+    require(same_preview_asset(current.get(fixed_name), fixed), 'Verified fixed Watch asset changed before cleanup')
+    for name, entry in current.items():
+        if name != fixed_name and (ASSET.fullmatch(name) or STAGED_ASSET.fullmatch(name)):
+            client.request('DELETE', route + str(entry['id']))
+    after = rolling_asset_inventory(client.pages(collection), fixed_name)
+    require(same_preview_asset(after.get(fixed_name), fixed) and not any(ASSET.fullmatch(name) or STAGED_ASSET.fullmatch(name)
+            for name in after), 'First preview asset cleanup is incomplete')
+    check_preview_asset_metadata(after[fixed_name], expected, len(data))
+    return fixed_name
+
+
 def validate_update(first_tag, tag, release, selected_source, cwd=ROOT):
     require(release.get('immutable') is False, 'Immutable Release cannot accept the rolling preview update')
     previous = LATEST.findall(release.get('body') or '')
@@ -520,16 +626,27 @@ def release_body(manifest, manifest_name, web_url):
     require(web_url in ('', 'https://onlinemo.github.io/MeloX-Watch/'), 'Unexpected public Web preview URL')
     base = f'https://github.com/{REPOSITORY}/releases/download/{manifest["tag"]}/'
     watch = manifest['watch']
+    config = policy()
+    first = manifest['tag'] == preview_tag(config['first_preview_version'])
+    name = config['first_release_asset_name'] if first else watch['asset']
     text = ('实验测试预览，使用固定Debug证书的`.dev`手表包。设备、128项需求与256个原AC继续待验，'
             '正式候选和完整产品发布尚未获准。原生Android伴侣仍在开发，本次不含手机APK。\n\n'
-            f'[下载最新手表APK]({base}{watch["asset"]}) · [精确来源与SHA256]({base}{manifest_name})\n\n'
+            f'[下载最新手表APK]({base}{name})')
+    if not first:
+        text += f' · [精确来源与SHA256]({base}{manifest_name})'
+    text += ('\n\n'
             f'APK版本：`{watch["identity"]["version_name"]} / {watch["identity"]["version_code"]}`；'
             f'来源：`{manifest["source_sha"]}`；云端运行：`{manifest["run_id"]}/{manifest["run_attempt"]}`。\n'
-            f'原tag始终指向`{manifest["tag_source_sha"]}`，已有资产全部保留。\n')
+            f'APK SHA-256：`{watch["sha256"]}`。\n'
+            f'原tag始终指向`{manifest["tag_source_sha"]}`。\n')
     if web_url:
         text += '\n[浏览器伴侣与手表界面预览](' + web_url + ')；浏览器证据与Android设备验收分别记录。\n'
-    if manifest['tag'] == preview_tag(policy()['first_preview_version']):
-        text += '\n首预览在同一Release追加按来源/run/hash命名的新资产并更新上述链接，后续预览使用新版本。\n'
+    if first:
+        text += '\n首预览在同一Release覆盖更新，只保留上述最新手表APK；后续预览使用递增的新版本。\n'
+        public = {**manifest, 'watch': {**watch, 'asset': name}}
+        text += '\n<details><summary>完整来源与核验信息</summary>\n\n```json\n' + json_bytes(public).decode('utf-8') + '\n```\n</details>\n'
+    else:
+        text += '\n本预览的tag与已发布字节保持；更新另建递增的新预览版本。\n'
     return text + f'\n<!-- TEST-PREVIEW-01-LATEST source={manifest["source_sha"]} run={manifest["run_id"]} attempt={manifest["run_attempt"]} sha256={watch["sha256"]} -->\n'
 
 
@@ -582,7 +699,11 @@ def publish(artifact_id, manifest_name, apk_name, web_url):
     release = releases.get(tag)
     if release:
         validate_update(first_tag, tag, release, manifest['source_sha'])
-        immutable_asset_inventory(client.pages(f'/releases/{release["id"]}/assets'))
+        inventory = client.pages(f'/releases/{release["id"]}/assets')
+        if tag == first_tag:
+            rolling_asset_inventory(inventory, config['first_release_asset_name'])
+        else:
+            immutable_asset_inventory(inventory)
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'main changed during preview verification')
     if tag == first_tag:
         require_observation_seal(config, manifest, receipt, source, actions_app_id)
@@ -597,17 +718,24 @@ def publish(artifact_id, manifest_name, apk_name, web_url):
         release = client.request('POST', f'/repos/{REPOSITORY}/releases', {'tag_name': tag,
             'target_commitish': manifest['tag_source_sha'], 'name': 'MeloX Watch 测试预览 ' + manifest['preview_version'],
             'draft': True, 'prerelease': True, 'make_latest': 'false', 'body': ''})
-    present = immutable_asset_inventory(client.pages(f'/releases/{release["id"]}/assets'))
-    for name, digest in receipt['files'].items():
-        if name in present:
-            continue
-        client.request('POST', f'/repos/{REPOSITORY}/releases/{release["id"]}/assets?name=' + urllib.parse.quote(name, safe=''),
-                       (directory / name).read_bytes(), binary=True, upload=True)
-    after = immutable_asset_inventory(client.pages(f'/releases/{release["id"]}/assets'))
-    require(set(present) <= set(after) and set(receipt['files']) <= set(after), 'Preview asset inventory is incomplete')
-    for name, digest in receipt['files'].items():
-        require(hashlib.sha256(client.download_release_asset(after[name]['id'])).hexdigest() == digest,
-                'Uploaded preview bytes differ')
+    if tag == first_tag:
+        def before_replace():
+            require(tag_target(client, tag) == manifest['tag_source_sha'], 'Preview tag changed before asset replacement')
+            require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'main changed before asset replacement')
+            require_observation_seal(config, manifest, receipt, source, actions_app_id)
+        replace_first_watch_asset(client, release, manifest, directory, apk_name, config, run_id, attempt, before_replace)
+    else:
+        present = immutable_asset_inventory(client.pages(f'/releases/{release["id"]}/assets'))
+        for name, digest in receipt['files'].items():
+            if name in present:
+                continue
+            client.request('POST', f'/repos/{REPOSITORY}/releases/{release["id"]}/assets?name=' + urllib.parse.quote(name, safe=''),
+                           (directory / name).read_bytes(), binary=True, upload=True)
+        after = immutable_asset_inventory(client.pages(f'/releases/{release["id"]}/assets'))
+        require(set(present) <= set(after) and set(receipt['files']) <= set(after), 'Preview asset inventory is incomplete')
+        for name, digest in receipt['files'].items():
+            require(hashlib.sha256(client.download_release_asset(after[name]['id'])).hexdigest() == digest,
+                    'Uploaded preview bytes differ')
     require(tag_target(client, tag) == manifest['tag_source_sha'], 'Published preview tag changed')
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'main changed before preview body publication')
     if tag == first_tag:
@@ -622,7 +750,7 @@ def publish(artifact_id, manifest_name, apk_name, web_url):
         verify_protections(client, source, tag)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream:
         stream.write(f'Published Watch-only test preview `{tag}` from `{manifest["source_sha"]}` / '
-                     f'`{manifest["run_id"]}/{manifest["run_attempt"]}`. Existing tags/assets were preserved. '
+                     f'`{manifest["run_id"]}/{manifest["run_attempt"]}`. The original tag was preserved. '
                      'Device/full-scope/formal-candidate acceptance remains pending.\n')
 
 

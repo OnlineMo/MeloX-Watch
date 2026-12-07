@@ -15,13 +15,14 @@
 ## 唯一一次滚动首预览
 
 - 首个tag为 `preview-0.0.1`，第一次创建时指向上述初始source，后续永不移动或删除。版本文件和开发分支不因预览改写。
-- 初次公开只上传精确Watch APK和脱敏manifest。每个文件名含完整source、run、attempt和该文件SHA256。再次选择完全相同字节则核对已有资产并跳过，禁止覆盖或删除。
-- 该首个GitHub prerelease可以追加更新来源的Watch APK＋manifest。最新来源必须沿既有来源向前；旧资产与tag继续保持。Release body的latest链接指向新资产，并同时披露最新source、原tag source和实际APK版本。
+- 验证job仍封存包含完整source、run、attempt和SHA256文件名的精确Watch APK与脱敏manifest。首个公开Release只保留最新Watch APK，下载名固定为 `MeloX-Watch-preview.apk`；manifest不作为JSON附件公开，完整来源与核验信息放在正文的折叠区。正文直接披露最新source、run/attempt、APK SHA256、原tag source和实际APK版本。
+- `preview-0.0.1`在同一GitHub prerelease覆盖更新，最新来源必须沿既有来源向前。覆盖先上传带原producing tuple/hash及本次publication run/attempt的临时APK，再按GitHub元数据和重新下载的原字节核验；重新核对同一有效观察、当前main和原tag后，才删除旧固定名APK、将已核验临时APK重命名为固定下载名，并再次下载核验。
+- 新固定APK核验通过后，只清理严格识别的旧source/run/hash预览APK、JSON及临时预览资产；未知附件不在清理集合。每次写请求只执行一次。删除固定名与重命名是独立API操作，固定下载入口可能短暂不可用；失败时保留已核验临时或固定APK，由下一次精确同输入继续重命名、清理或正文发布。已完成的相同输入只核对固定字节并补齐缺失步骤，不重新上传或改tag。
 - 只有 `preview-0.0.1`获得这一滚动权限。其后预览使用严格递增的 `preview-x.y.z`，各自新建Release；已有后续预览不得用另一source继续滚动。
 - 预览版本与APK内开发版本分别记录。首预览中的新source不借重新签名或修改APK版本制造更新；需要新的开发版本时仍走所有者版本提案与云端构建。
 - 每次均为 `prerelease=true`、`make_latest=false`；项目稳定版本入口和正式 `vX.Y.Z`历史不被测试预览替代。现有政策拒绝非规范 `v*` tag，因此另用 `preview-*`，并为该范围新增禁更新/删除且无永久bypass的tag保护。
 
-仓库Release immutability与tag保护不同。启用前者后会限制已公开Release的资产变更，与首个滚动预览的追加要求冲突。若发布前读回已启用或目标Release为immutable，脚本停止并记录实际阻断，不自动关闭设置。保持不可变Release的替代只能另行明确决定资产托管/新版本策略；不能宣称已满足“同一Release追加资产”。
+仓库Release immutability与tag保护不同。启用前者后会限制已公开Release的资产变更，与首个滚动预览的覆盖更新契约冲突。若发布前读回已启用或目标Release为immutable，脚本停止并记录实际阻断，不自动关闭设置。保持不可变Release的替代只能另行明确决定资产托管/新版本策略；不能宣称已满足“同一Release覆盖更新”。
 
 ## 首预览的有界所有者完整保护观察
 
@@ -41,7 +42,7 @@ Issue作者/原body hash、完整有界评论清单与GitHub服务端作者身�
 
 只接纳完整当前清单中的最新仍存在的owner声明；较新的owner声明即使格式无效也阻断旧证据回退。非owner评论不授予许可。REST不能证明首次读取前是否存在已删除的较新撤销记录，因此所有者同时承诺在有效窗内保持immutability、两个分支完整保护、全部ruleset及publication main source不变，不编辑/删除该声明或后继撤销记录；撤销只能追加并保留。四项hold必须为实际布尔true。该证据明确是最多10分钟的可信owner-admin观察，不冒称workflow实时重读admin保护，也不隐瞒比直接API读回更宽的观察至写入窗口。
 
-verify在取APK前核观察与精确选择，并将comment ID/body SHA、publication SHA、producing tuple及完整canonical状态封入`verification.json`。公开实时repository visibility、当前main SHA、真实owner promotion、cloud-gate及trusted pr-policy来源校验继续执行；预览guards保留正式保护函数原有的有界metadata校验语义。该小段按独立测试预览范围保留，避免修改正式发布脚本或为CI分类器新增免构建规则。publish重新取得当前真实Actions App ID，在首次写请求前、body发布前分别重新读取最新声明，严格比较同一完整seal及其有效时间；写后再次核验。原声明消失、被编辑、被替换、latest变更、source/tuple不同、stale/future或未知保护均停止，不能用更新声明替换已封存的许可。目标Release的`immutable is False`、现有tag/资产原字节和签名核验仍独立执行。
+verify在取APK前核观察与精确选择，并将comment ID/body SHA、publication SHA、producing tuple及完整canonical状态封入`verification.json`。公开实时repository visibility、当前main SHA、真实owner promotion、cloud-gate及trusted pr-policy来源校验继续执行；预览guards保留正式保护函数原有的有界metadata校验语义。该小段按独立测试预览范围保留，避免修改正式发布脚本或为CI分类器新增免构建规则。publish重新取得当前真实Actions App ID，在首次写请求前、固定资产替换前、历史附件清理前及body发布前重新读取最新声明，严格比较同一完整seal及其有效时间；写后再次核验。原声明消失、被编辑、被替换、latest变更、source/tuple不同、stale/future或未知保护均停止，不能用更新声明替换已封存的许可。目标Release的`immutable is False`、原tag、已识别资产摘要及选定APK原字节与签名核验仍独立执行。
 
 后续不滚动的新预览不继承此例外，继续完整privileged保护路径；不借draft状态推定仓库设置，已有Release不可变时仍拒绝追加。正式`release_evidence`全文件和CI applicability分类器保持原字节；完整GraphQL/tag保护路径继续必需，没有skip/default/fallback。本修复不修复或验收正式链路的权限合同；正式实际publication/candidate链仍未验收。
 
@@ -51,9 +52,9 @@ verify在取APK前核观察与精确选择，并将comment ID/body SHA、publica
 
 [策略和发布脚本](../../.ci/preview/publish.py)置于已经要求所有者PR的`.ci/`路径。现有适用性分类对这类预览/静态Web变更执行政策检查并跳过Android；它不会放宽任何Android输入检查。正式candidate/release脚本、版本文件、证书pin和readiness保持原契约。
 
-`Owner test preview`仅OnlineMo/id143324986在main手动触发。只读verify job从成功的同仓库main/contribution Cloud build取原稳定Debug归档，复核run/attempt/actor数字ID、编译/签名/gate、GitHub归档摘要、签名前来源、完整测试归档、Watch包名/版本/证书/ABI/许可及选定hash。它只封存Watch APK和公开manifest，手机包不进入待发布集合。
+`Owner test preview`仅OnlineMo/id143324986在main手动触发。只读verify job从成功的同仓库main/contribution Cloud build取原稳定Debug归档，复核run/attempt/actor数字ID、编译/签名/gate、GitHub归档摘要、签名前来源、完整测试归档、Watch包名/版本/证书/ABI/许可及选定hash。它只封存Watch APK和脱敏manifest；首预览manifest供隔离publisher核验和正文披露，手机包不进入待发布集合。
 
-全新publish runner只checkout受控CI工具/配置/报告，不checkout应用或Web目录，不运行构建或签名脚本。只有这个job获得短期`GITHUB_TOKEN contents:write`；没有PAT、签名秘密或长期写凭据。它重新核验只读job的精确产物和当前main治理、实际保护、初始tag、已有资产摘要，上传新文件后下载复核本次原字节，再更新同一Release body。写请求不自动重试；失败由下一次精确来源恢复处理。
+全新publish runner只checkout受控CI工具/配置/报告，不checkout应用或Web目录，不运行构建或签名脚本。只有这个job获得短期`GITHUB_TOKEN contents:write`；没有PAT、签名秘密或长期写凭据。它重新核验只读job的精确产物和当前main治理、实际保护、初始tag、已有资产摘要。首预览按临时上传→原字节核验→固定名替换→原字节复核→已识别历史附件清理的顺序完成，然后更新同一Release body；后续新版本保留既有独立发布路径。写请求不自动重试；失败由下一次精确来源恢复处理。
 
 正式发布和测试预览共用`owner-release`并发锁，`cancel-in-progress=false`，不取消现有运行。发布脚本不会将测试预览转成正式candidate或补填完整产品验收。
 

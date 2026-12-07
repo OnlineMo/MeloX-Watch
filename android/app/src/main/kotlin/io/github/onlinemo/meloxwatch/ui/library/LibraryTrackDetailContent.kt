@@ -70,7 +70,7 @@ internal fun LazyListScope.libraryTrackDetailContent(state: LibraryUiState, mode
     lyricsSummary: String?, lyricsLoading: Boolean, onLyrics: (LibraryTrack) -> Unit,
     lyricsOffset: (@Composable () -> Unit)? = null,
     trackPlaylists: LibraryTrackPlaylistsUiState? = null, trackPlaylistsModel: LibraryTrackPlaylistsViewModel? = null,
-    lyricsTitle: String? = null) {
+    lyricsTitle: String? = null, hostOwnsHeader: Boolean = false) {
     val track = state.detail
     if (track == null) {
         item(key = "library:detail:missing", contentType = WatchStaticListItem) { WatchReferenceFoot(stringResource(R.string.library_detail_missing)) }
@@ -83,7 +83,7 @@ internal fun LazyListScope.libraryTrackDetailContent(state: LibraryUiState, mode
         return
     }
     if (trackPlaylists?.trackKey == track.trackKey && trackPlaylists.create != null && trackPlaylistsModel != null) {
-        libraryTrackPlaylistCreateContent(trackPlaylists, trackPlaylistsModel)
+        libraryTrackPlaylistCreateContent(trackPlaylists, trackPlaylistsModel, hostOwnsHeader)
         return
     }
     item(key = "library:detail:hero") {
@@ -245,7 +245,8 @@ internal fun LazyListScope.libraryTrackDetailContent(state: LibraryUiState, mode
     }
 }
 
-private fun LazyListScope.libraryTrackPlaylistCreateContent(state: LibraryTrackPlaylistsUiState, model: LibraryTrackPlaylistsViewModel) {
+private fun LazyListScope.libraryTrackPlaylistCreateContent(state: LibraryTrackPlaylistsUiState, model: LibraryTrackPlaylistsViewModel,
+    hostOwnsHeader: Boolean) {
     val draft = state.create ?: return
     val idle = !state.busy
     item(key = "library:playlist-create:name", contentType = WatchStaticListItem) {
@@ -265,7 +266,8 @@ private fun LazyListScope.libraryTrackPlaylistCreateContent(state: LibraryTrackP
         if (draft.created != null && state.issue == PlaylistIssue.CONFLICT) WatchActionRow(stringResource(R.string.watch_track_reload_created_playlist),
             idle, onClick = model::reloadCreatedTarget)
         if (state.busy) WatchReferenceFoot(stringResource(if (state.retiring) R.string.library_stopping else R.string.library_reading))
-        WatchActionRow(stringResource(R.string.probe_back), !state.retiring, onClick = { model.back() })
+        if (!hostOwnsHeader || state.busy) WatchActionRow(stringResource(if (state.busy) R.string.probe_cancel else R.string.probe_back),
+            !state.retiring, onClick = { model.back() })
     }
 }
 

@@ -61,6 +61,7 @@ fun WatchSettingSlider(
     val current by rememberUpdatedState(bounded)
     val change by rememberUpdatedState(onValueChange)
     val finish by rememberUpdatedState(onValueChangeFinished)
+    val actionFeedback = LocalWatchActionFeedback.current
     val colors = LocalWatchThemeColors.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -71,11 +72,18 @@ fun WatchSettingSlider(
         val finite = if (candidate.isFinite()) candidate.coerceIn(range) else current
         (range.start + ((finite - range.start) / step).roundToInt() * step).coerceIn(range)
     }
+    val updateValue: (Float) -> Unit = { candidate ->
+        val next = quantize(candidate)
+        if (next != current) {
+            actionFeedback(WatchActionFeedbackKind.TICK)
+            change(next)
+        }
+    }
     val atPosition: (Float) -> Unit = { x ->
         val available = width - radius * 2f
         if (enabled && available > 0f && x.isFinite()) {
-            change(quantize(range.start + ((x - radius) / available).coerceIn(0f, 1f) *
-                (range.endInclusive - range.start)))
+            updateValue(range.start + ((x - radius) / available).coerceIn(0f, 1f) *
+                (range.endInclusive - range.start))
         }
     }
     val rangeSteps = (((range.endInclusive - range.start) / step).roundToInt() - 1).coerceAtLeast(0)
@@ -102,7 +110,7 @@ fun WatchSettingSlider(
                     progressBarRangeInfo = ProgressBarRangeInfo(bounded, range, rangeSteps)
                     if (!enabled) disabled() else setProgress { requested ->
                         if (!requested.isFinite()) false else {
-                            change(quantize(requested))
+                            updateValue(requested)
                             finish()
                             true
                         }
@@ -116,7 +124,7 @@ fun WatchSettingSlider(
                             else -> 0
                         }
                         if (direction == 0) false else {
-                            change(quantize(current + direction * step))
+                            updateValue(current + direction * step)
                             finish()
                             true
                         }

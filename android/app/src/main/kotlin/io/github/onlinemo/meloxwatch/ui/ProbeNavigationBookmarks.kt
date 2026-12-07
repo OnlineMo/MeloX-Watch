@@ -10,7 +10,8 @@ internal fun ProbePage.showsPlaybackMetadata(): Boolean = when (this) {
 }
 
 internal fun ProbePage.isPreferencesEditorPage(): Boolean = this in setOf(ProbePage.SETTINGS_AUDIO,
-    ProbePage.SETTINGS_PLAYBACK, ProbePage.SETTINGS_CONTROLS, ProbePage.SETTINGS_WATCH, ProbePage.SETTINGS_LIBRARY)
+    ProbePage.SETTINGS_PLAYBACK, ProbePage.SETTINGS_CONTROLS, ProbePage.SETTINGS_WATCH, ProbePage.SETTINGS_LIBRARY,
+    ProbePage.SETTINGS_DATA)
 
 internal fun ProbePage.isSettingsRoute(): Boolean = this in setOf(ProbePage.SETTINGS,
     ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS_APPEARANCE, ProbePage.SETTINGS_LYRICS,

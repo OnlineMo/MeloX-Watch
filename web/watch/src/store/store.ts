@@ -1,3 +1,4 @@
+import { DEFAULT_NATIVE_SETTINGS, choices, type NativeSettings } from "../settings/nativeSettingsSpec";
 import { useSyncExternalStore } from "react";
 import { engine } from "../audio/engine";
 import { addEphemeral, albumById, LOCAL_PREFIX, TRACKS, trackById, trackOf, type Track } from "../data/catalog";
@@ -9,7 +10,7 @@ export type Repeat = "off" | "all" | "one";
 export type PlayMode = "seq" | "shuffle" | "all" | "one";
 
 /** 默认值与 MeloX watchOS 端 @AppStorage 的默认值保持一致（少数为演示调整）。 */
-export interface Settings {
+export interface Settings extends NativeSettings {
   // 歌词
   wordByWord: boolean;
   showTrans: boolean;
@@ -89,6 +90,7 @@ export interface State {
 const KEY = "mx-watch-v2";
 
 export const DEFAULT_SETTINGS: Settings = {
+  ...DEFAULT_NATIVE_SETTINGS,
   wordByWord: true,
   showTrans: true,
   showRoma: true,
@@ -160,6 +162,15 @@ function load(): State {
       for (const k of Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]) {
         if (typeof p.settings[k] === typeof DEFAULT_SETTINGS[k]) (settings as Record<string, unknown>)[k] = p.settings[k];
       }
+      for (const key of Object.keys(choices) as (keyof typeof choices)[]) {
+        if (!choices[key].options.some((option) => option.v === settings[key])) settings[key] = DEFAULT_NATIVE_SETTINGS[key];
+      }
+      for (const key of ["horizontalMargin", "verticalMargin"] as const) {
+        if (!Number.isInteger(settings[key]) || settings[key] < 0 || settings[key] > 24 || settings[key] % 2 !== 0)
+          settings[key] = DEFAULT_NATIVE_SETTINGS[key];
+      }
+      if (!Number.isInteger(settings.scalePercent) || settings.scalePercent < 85 || settings.scalePercent > 120 || settings.scalePercent % 5 !== 0)
+        settings.scalePercent = DEFAULT_NATIVE_SETTINGS.scalePercent;
     }
     return {
       ...defaults,

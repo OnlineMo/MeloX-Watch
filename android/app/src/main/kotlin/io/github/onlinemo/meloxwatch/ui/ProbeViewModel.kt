@@ -1636,7 +1636,7 @@ class ProbeViewModel(
     private fun updateProgressSampling() {
         progressJob?.cancel()
         progressJob = null
-        if (!isForeground || !windowFocused || pageMotionBlocked || controller == null) return
+        if (!isForeground || !windowFocused || !windowPresented || pageMotionBlocked || controller == null) return
         val page = _uiState.value.page
         if (page !in setOf(ProbePage.HOME, ProbePage.PLAYBACK, ProbePage.SEEK, ProbePage.VOLUME, ProbePage.SLEEP_TIMER)) return
         if (page == ProbePage.HOME && (!windowPresented || !playbackInputFocused)) return

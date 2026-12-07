@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 enum class PreferencesEditOperation {
     SAVE,
@@ -62,6 +63,7 @@ data class PreferencesEditorState(
     val conflict: UserPreferences? = null,
     val feedback: PreferencesEditFeedback? = null,
     val previewEnabled: Boolean = true,
+    val picker: PreferencesPickerTicket? = null,
 ) {
     /** Ready 是本次确认的值；Unavailable 只能提供最后确认值或临时安全默认。 */
     val effective: UserPreferences
@@ -106,6 +108,7 @@ class PreferencesViewModel(
     private val _uiState = MutableStateFlow(restoredEditor())
     val uiState = _uiState.asStateFlow()
     private var mutationJob: Job? = null
+    private var pickerReturnJob: Job? = null
     private var editorGeneration = Any()
 
     init {
@@ -139,6 +142,8 @@ class PreferencesViewModel(
      */
     @MainThread
     fun clearDraft() {
+        pickerReturnJob?.cancel()
+        pickerReturnJob = null
         editorGeneration = Any()
         updateEditor { current ->
             PreferencesEditorState(
@@ -147,6 +152,28 @@ class PreferencesViewModel(
                 previewEnabled = false,
             )
         }
+    }
+
+    fun openPicker(kind: PreferencesPicker) {
+        val current = _uiState.value
+        if (!current.canEdit || kind in setOf(PreferencesPicker.ROTARY_ACTION, PreferencesPicker.ROTARY_DIRECTION) &&
+            current.draft?.controls?.rotaryEnabled != true) return
+        pickerReturnJob?.cancel()
+        pickerReturnJob = null
+        updateEditor { it.copy(picker = PreferencesPickerTicket(kind), feedback = null) }
+    }
+
+    fun closePicker(expected: PreferencesPickerTicket? = _uiState.value.picker) {
+        if (expected == null || _uiState.value.picker !== expected) return
+        pickerReturnJob?.cancel()
+        pickerReturnJob = null
+        updateEditor { it.copy(picker = null) }
+    }
+
+    fun confirmPicker(ticket: PreferencesPickerTicket, change: () -> Unit) {
+        if (_uiState.value.picker !== ticket || !_uiState.value.canEdit) return
+        change()
+        saveDraft()
     }
 
     @MainThread
@@ -392,6 +419,15 @@ class PreferencesViewModel(
                     feedback = PreferencesEditFeedback.RESET_CANCELLED,
                     previewEnabled = false,
                 )
+            }
+        }
+        val current = _uiState.value
+        val picker = current.picker
+        if (picker != null && current.feedback in setOf(PreferencesEditFeedback.SAVED, PreferencesEditFeedback.UNCHANGED)) {
+            pickerReturnJob?.cancel()
+            pickerReturnJob = viewModelScope.launch {
+                delay(180)
+                closePicker(picker)
             }
         }
     }

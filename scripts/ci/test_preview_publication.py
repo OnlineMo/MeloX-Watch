@@ -26,6 +26,57 @@ publisher, guards, site = load('publish'), load('guards'), load('site')
 OLD, NEW, DIGEST = 'a' * 40, 'b' * 40, 'c' * 64
 
 
+class ReleaseAssetClient:
+    """Persistent fake REST state: deletes remove bytes, renames keep identity, downloads count."""
+    def __init__(self, release):
+        self.release = release
+        self.assets, self.contents, self.writes = {}, {}, []
+        self.next_id = 1
+        self.corrupt_upload = False
+        self.corrupt_download = False
+        self.fail_rename = False
+
+    def add(self, name, content):
+        asset_id = self.next_id
+        self.next_id += 1
+        self.contents[asset_id] = content
+        self.assets[asset_id] = {'id': asset_id, 'name': name, 'size': len(content), 'state': 'uploaded',
+            'digest': 'sha256:' + hashlib.sha256(content).hexdigest(), 'download_count': 0}
+        return asset_id
+
+    def pages(self, route):
+        if route != f'/releases/{self.release["id"]}/assets':
+            raise AssertionError(route)
+        return copy.deepcopy(list(self.assets.values()))
+
+    def request(self, method, route, data=None, **kwargs):
+        self.writes.append((method, route))
+        if method == 'POST' and '/assets?name=' in route:
+            name = route.split('?name=', 1)[1]
+            if any(asset['name'] == name for asset in self.assets.values()):
+                raise ValueError('Synthetic duplicate asset name')
+            asset_id = self.add(name, data + b'corrupt' if self.corrupt_upload else data)
+            return copy.deepcopy(self.assets[asset_id])
+        asset_id = int(route.rsplit('/', 1)[1])
+        if method == 'DELETE':
+            del self.assets[asset_id]
+            del self.contents[asset_id]
+            return None
+        if method == 'PATCH':
+            if self.fail_rename:
+                raise ValueError('Synthetic rename failure')
+            if any(asset['name'] == data['name'] for asset in self.assets.values()):
+                raise ValueError('Synthetic rename collision')
+            self.assets[asset_id].update(data)
+            return copy.deepcopy(self.assets[asset_id])
+        raise AssertionError((method, route))
+
+    def download_release_asset(self, asset_id):
+        self.assets[asset_id]['download_count'] += 1
+        content = self.contents[asset_id]
+        return content + b'corrupt' if self.corrupt_download and publisher.STAGED_ASSET.fullmatch(self.assets[asset_id]['name']) else content
+
+
 class PreviewPublicationTests(unittest.TestCase):
     def protection_fixture(self, config):
         rest = {**{key: {'enabled': enabled} for key, enabled in publisher.REST_FLAGS.items()},
@@ -350,6 +401,10 @@ class PreviewPublicationTests(unittest.TestCase):
         self.assertIn('下载最新手表APK', text)
         self.assertNotIn('phone-debug.apk', text)
         self.assertIn('256个原AC继续待验', text)
+        self.assertIn('/MeloX-Watch-preview.apk)', text)
+        self.assertNotIn('/provenance.json)', text)
+        self.assertIn('APK SHA-256：`' + DIGEST, text)
+        self.assertIn('<details><summary>', text)
         self.assertEqual(len(publisher.LATEST.findall(text)), 1)
         with self.assertRaises(ValueError):
             publisher.release_body(manifest, 'provenance.json', 'http://private.invalid/')
@@ -439,7 +494,8 @@ class PreviewPublicationTests(unittest.TestCase):
             writes, original = [], b'previous synthetic bytes'
             old_digest = hashlib.sha256(original).hexdigest()
             previous_name = publisher.asset_name(OLD, 10, 1, old_digest, 'apk')
-            assets = [{'name': previous_name, 'state': 'uploaded', 'digest': 'sha256:' + old_digest, 'id': 1}]
+            assets = [{'name': previous_name, 'state': 'uploaded', 'digest': 'sha256:' + old_digest,
+                       'id': 1, 'size': len(original)}]
             contents = {1: original}
             if collision:
                 assets.append({'name': apk_name, 'state': 'uploaded', 'digest': 'sha256:' + 'f' * 64, 'id': 2})
@@ -460,15 +516,24 @@ class PreviewPublicationTests(unittest.TestCase):
                         return list(assets)
                     raise AssertionError(route)
 
-                def request(self, method, route, data, **kwargs):
+                def request(self, method, route, data=None, **kwargs):
                     writes.append((method, route))
                     if method == 'POST' and '/assets?name=' in route:
                         name = route.split('?name=', 1)[1]
                         asset_id = len(contents) + 1
                         contents[asset_id] = data
                         assets.append({'name': name, 'state': 'uploaded',
-                                       'digest': 'sha256:' + hashlib.sha256(data).hexdigest(), 'id': asset_id})
+                                       'digest': 'sha256:' + hashlib.sha256(data).hexdigest(), 'id': asset_id, 'size': len(data)})
                         return assets[-1]
+                    if method in ('DELETE', 'PATCH') and '/releases/assets/' in route:
+                        asset_id = int(route.rsplit('/', 1)[1])
+                        asset = next(entry for entry in assets if entry['id'] == asset_id)
+                        if method == 'DELETE':
+                            assets.remove(asset)
+                            del contents[asset_id]
+                            return None
+                        asset.update(data)
+                        return asset
                     if method == 'PATCH' and route.endswith('/releases/1'):
                         release.update(data)
                         return release
@@ -483,7 +548,8 @@ class PreviewPublicationTests(unittest.TestCase):
             environment = {'GITHUB_SHA': OLD, 'GITHUB_RUN_ID': '900', 'GITHUB_RUN_ATTEMPT': '1',
                            'GITHUB_STEP_SUMMARY': str(root / 'summary.md')}
             with patch.object(publisher, 'ROOT', root), patch.object(publisher, 'owner_context'), \
-                 patch.object(publisher, 'policy', return_value={'first_preview_version': '0.0.1', 'first_source_sha': OLD}), \
+                 patch.object(publisher, 'policy', return_value={'first_preview_version': '0.0.1', 'first_source_sha': OLD,
+                     'first_release_asset_name': 'MeloX-Watch-preview.apk'}), \
                  patch.object(publisher, 'GitHub', return_value=Client()), patch.object(publisher, 'fetch_artifact', side_effect=fetch), \
                  patch.object(publisher, 'git', return_value=OLD), patch.object(publisher, 'verify_protections') as full_check, \
                  patch.object(publisher, 'verify_publication_origin', return_value=15368) as public_check, \
@@ -498,14 +564,16 @@ class PreviewPublicationTests(unittest.TestCase):
                     publisher.publish(55, manifest_name, apk_name, '')
                     self.assertEqual(full_check.call_count, 0 if version == '0.0.1' else 2)
                     self.assertEqual(public_check.call_count, 2 if version == '0.0.1' else 0)
-            self.assertEqual(contents[1], original)
-            return writes, release
+            if version != '0.0.1' or immutable or collision:
+                self.assertEqual(contents[1], original)
+            return writes, release | {'assets': copy.deepcopy(assets)}
 
-    def test_rolling_publish_adds_assets_updates_body_and_never_mutates_tag(self):
+    def test_rolling_publish_replaces_assets_updates_body_and_never_mutates_tag(self):
         writes, release = self.exercise_publish()
-        self.assertEqual([method for method, _ in writes], ['POST', 'POST', 'PATCH'])
-        self.assertTrue(all('/assets?name=' in route for _, route in writes[:2]))
-        self.assertFalse(any('/git/' in route or method in ('DELETE', 'PUT') for method, route in writes))
+        self.assertEqual([method for method, _ in writes], ['POST', 'PATCH', 'DELETE', 'PATCH'])
+        self.assertIn('/assets?name=', writes[0][1])
+        self.assertFalse(any('/git/' in route or method == 'PUT' for method, route in writes))
+        self.assertEqual([asset['name'] for asset in release['assets']], ['MeloX-Watch-preview.apk'])
         self.assertIn('source=' + NEW, release['body'])
         self.assertEqual(release['make_latest'], 'false')
 
@@ -518,6 +586,86 @@ class PreviewPublicationTests(unittest.TestCase):
             with self.subTest(values=values):
                 writes, _ = self.exercise_publish(**values)
                 self.assertEqual(writes, [])
+
+    def replacement_fixture(self, directory):
+        apk_bytes, old_bytes = b'new verified synthetic Watch bytes', b'old synthetic Watch bytes'
+        digest, old_digest = hashlib.sha256(apk_bytes).hexdigest(), hashlib.sha256(old_bytes).hexdigest()
+        apk_name = publisher.asset_name(NEW, 11, 1, digest, 'apk')
+        (directory / apk_name).write_bytes(apk_bytes)
+        config = {'first_preview_version': '0.0.1', 'first_release_asset_name': 'MeloX-Watch-preview.apk'}
+        manifest = {'tag': 'preview-0.0.1', 'watch': {'sha256': digest}}
+        release = {'id': 10, 'tag_name': manifest['tag'], 'immutable': False,
+                   'body': f'<!-- TEST-PREVIEW-01-LATEST source={OLD} run=10 attempt=1 sha256={old_digest} -->'}
+        client = ReleaseAssetClient(release)
+        client.add(config['first_release_asset_name'], old_bytes)
+        client.add(publisher.asset_name(OLD, 10, 1, old_digest, 'apk'), old_bytes)
+        original_json = b'{"kind":"synthetic-old-public-manifest"}'
+        client.add(publisher.asset_name(OLD, 10, 1, hashlib.sha256(original_json).hexdigest(), 'json'), original_json)
+        client.add('notes.txt', b'Unrelated attachment')
+        return client, manifest, apk_name, config, apk_bytes
+
+    def test_first_preview_verified_replacement_keeps_only_latest_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            client, manifest, apk_name, config, apk_bytes = self.replacement_fixture(directory)
+            guards = []
+            def guard():
+                self.assertIn(apk_bytes, client.contents.values())
+                guards.append(True)
+            publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 900, 1, guard)
+            self.assertEqual([method for method, _ in client.writes], ['POST', 'DELETE', 'PATCH', 'DELETE', 'DELETE'])
+            self.assertEqual({entry['name'] for entry in client.assets.values()}, {'MeloX-Watch-preview.apk', 'notes.txt'})
+            self.assertEqual(len(guards), 2)
+            fixed = next(entry for entry in client.assets.values() if entry['name'] == 'MeloX-Watch-preview.apk')
+            self.assertEqual(client.contents[fixed['id']], apk_bytes)
+            writes = list(client.writes)
+            publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 900, 1, guard)
+            self.assertEqual(client.writes, writes)
+
+    def test_first_preview_bad_staged_bytes_never_delete_and_same_input_recovers(self):
+        for failure in ('upload', 'download', 'guard'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                client, manifest, apk_name, config, apk_bytes = self.replacement_fixture(directory)
+                originals = copy.deepcopy(client.contents)
+                client.corrupt_upload = failure == 'upload'
+                client.corrupt_download = failure == 'download'
+                def guard():
+                    if failure == 'guard':
+                        raise ValueError('Synthetic expired protection seal')
+                with self.assertRaises(ValueError):
+                    publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 900, 1, guard)
+                self.assertEqual([method for method, _ in client.writes], ['POST'])
+                self.assertTrue(all(client.contents[asset_id] == data for asset_id, data in originals.items()))
+                client.corrupt_upload = client.corrupt_download = False
+                publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 900,
+                    2 if failure == 'upload' else 1, lambda: None)
+                self.assertEqual({entry['name'] for entry in client.assets.values()}, {'MeloX-Watch-preview.apk', 'notes.txt'})
+                self.assertIn(apk_bytes, client.contents.values())
+
+    def test_first_preview_rename_failure_retains_verified_copy_and_recovers_without_upload_retry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            client, manifest, apk_name, config, apk_bytes = self.replacement_fixture(directory)
+            client.fail_rename = True
+            with self.assertRaises(ValueError):
+                publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 900, 1, lambda: None)
+            self.assertEqual([method for method, _ in client.writes], ['POST', 'DELETE', 'PATCH'])
+            staged = next(entry for entry in client.assets.values() if publisher.STAGED_ASSET.fullmatch(entry['name']))
+            self.assertEqual(client.contents[staged['id']], apk_bytes)
+            client.fail_rename = False
+            publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 900, 1, lambda: None)
+            self.assertEqual(sum(method == 'POST' for method, _ in client.writes), 1)
+            self.assertEqual({entry['name'] for entry in client.assets.values()}, {'MeloX-Watch-preview.apk', 'notes.txt'})
+
+    def test_later_preview_cannot_enter_first_preview_replacement(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            client, manifest, apk_name, config, _ = self.replacement_fixture(directory)
+            client.release['tag_name'] = manifest['tag'] = 'preview-0.0.2'
+            with self.assertRaises(ValueError):
+                publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 900, 1, lambda: None)
+            self.assertEqual(client.writes, [])
 
 
 class PreviewWorkflowTests(unittest.TestCase):

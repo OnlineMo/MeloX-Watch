@@ -149,6 +149,7 @@ const ICONS: Record<string, ReactNode> = {
     </g>
   ),
   arrowRight: <path {...S} strokeWidth="2.6" d="M4.5 12h14M12.8 6.2 18.6 12l-5.8 5.8" />,
+  sequence: <path {...S} strokeWidth="2.3" d="M4.5 7H19M14.5 3L19 7l-4.5 4M4.5 17H19M14.5 13L19 17l-4.5 4" />,
   minus: <path {...S} strokeWidth="2.8" d="M6 12h12" />,
   plus: <path {...S} strokeWidth="2.8" d="M12 6v12M6 12h12" />,
   waveform: (

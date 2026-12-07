@@ -148,7 +148,7 @@ class AppearanceBackgroundCodecCompatibilityTest {
         }
         expectBackupIssue(BackupIssue.UNSUPPORTED_VERSION) {
             BackupPreferencesCodec.validate(BackupRecord(portable.kind, portable.key,
-                portable.values + ("appearanceVersion" to BackupCell.Integer(5L))))
+                portable.values + ("appearanceVersion" to BackupCell.Integer(7L))))
         }
     }
 
@@ -189,6 +189,79 @@ class AppearanceBackgroundCodecCompatibilityTest {
         val defaultsNative = AppearancePreferencesCodec.encode(defaultsOff)
         assertEquals(true, defaultsNative[booleanPreferencesKey("show_volume_button")])
         assertEquals(defaultsOff, AppearancePreferencesCodec.decode(defaultsNative).settings)
+    }
+
+    @Test fun appPowerChoicesUseCompleteVersionFiveWithoutChangingLegacyEnvelopes(): Unit = runBlocking {
+        for (options in listOf(
+            AppearanceOptions(lowPowerMode = true),
+            AppearanceOptions(autoLowPower = false, lowPowerThresholdPercent = 5),
+            AppearanceOptions(lowPowerMode = true, lowPowerThresholdPercent = 50, dynamicBlurEnabled = false),
+        )) {
+            val expected = AppearanceSettings(61L, options)
+            val stored = AppearancePreferencesCodec.encode(expected)
+            assertEquals(5, stored[intPreferencesKey("schema")])
+            val decoded = AppearancePreferencesCodec.decode(PreferencesSerializer.readFrom(Buffer().write(nativeBytes(stored))))
+            assertNull(decoded.issue)
+            assertEquals(expected, decoded.settings)
+            val portable = BackupPreferencesCodec.appearance(options)
+            assertEquals(BackupCell.Integer(5L), portable.values["appearanceVersion"])
+            val bytes = BackupJsonCodec.record(portable)
+            assertEquals(options, BackupPreferencesCodec.appearance(BackupJsonCodec.readRecord(bytes)))
+            assertArrayEquals(bytes, BackupJsonCodec.record(canonicalConfigPreference(portable)))
+        }
+        for (options in listOf(
+            AppearanceOptions(globalHapticsEnabled = false),
+            AppearanceOptions(alwaysOnDisplay = false),
+            AppearanceOptions(theaterMode = true, lowPowerMode = true, dynamicBlurEnabled = false),
+        )) {
+            val expected = AppearanceSettings(62L, options)
+            val stored = AppearancePreferencesCodec.encode(expected)
+            assertEquals(6, stored[intPreferencesKey("schema")])
+            val decoded = AppearancePreferencesCodec.decode(PreferencesSerializer.readFrom(Buffer().write(nativeBytes(stored))))
+            assertNull(decoded.issue)
+            assertEquals(expected, decoded.settings)
+            val portable = BackupPreferencesCodec.appearance(options)
+            assertEquals(BackupCell.Integer(6L), portable.values["appearanceVersion"])
+            val bytes = BackupJsonCodec.record(portable)
+            assertEquals(options, BackupPreferencesCodec.appearance(BackupJsonCodec.readRecord(bytes)))
+            assertArrayEquals(bytes, BackupJsonCodec.record(canonicalConfigPreference(portable)))
+        }
+    }
+
+    @Test fun appPowerExtensionsRejectMissingWrongTypedAndOutOfRangeValues(): Unit = runBlocking {
+        val stored = AppearancePreferencesCodec.encode(AppearanceSettings(options = AppearanceOptions(lowPowerMode = true)))
+        for (key in listOf(booleanPreferencesKey("low_power_mode"), booleanPreferencesKey("auto_low_power"))) {
+            assertEquals(AppearanceIssue.INVALID_SETTINGS, AppearancePreferencesCodec.decode(stored.toMutablePreferences().apply {
+                remove(key)
+            }).issue)
+        }
+        assertEquals(AppearanceIssue.INVALID_SETTINGS, AppearancePreferencesCodec.decode(stored.toMutablePreferences().apply {
+            this[intPreferencesKey("low_power_threshold_percent")] = 21
+        }).issue)
+        val portable = BackupPreferencesCodec.appearance(AppearanceOptions(lowPowerMode = true))
+        for (values in listOf(
+            portable.values - "lowPowerMode",
+            portable.values + ("autoLowPower" to BackupCell.Integer(1L)),
+            portable.values + ("lowPowerThresholdPercent" to BackupCell.Integer(55L)),
+        )) expectBackupIssue(BackupIssue.INVALID_INPUT) {
+            BackupPreferencesCodec.validate(BackupRecord(portable.kind, portable.key, values))
+        }
+        expectBackupIssue(BackupIssue.INVALID_INPUT) {
+            BackupPreferencesCodec.validate(BackupRecord(portable.kind, portable.key,
+                portable.values + ("lowPowerMode" to BackupCell.Flag(false))))
+        }
+        val displayStored = AppearancePreferencesCodec.encode(AppearanceSettings(options = AppearanceOptions(theaterMode = true)))
+        for (key in listOf(booleanPreferencesKey("global_haptics_enabled"), booleanPreferencesKey("always_on_display"), booleanPreferencesKey("theater_mode"))) {
+            assertEquals(AppearanceIssue.INVALID_SETTINGS, AppearancePreferencesCodec.decode(displayStored.toMutablePreferences().apply { remove(key) }).issue)
+        }
+        val displayPortable = BackupPreferencesCodec.appearance(AppearanceOptions(theaterMode = true))
+        for (values in listOf(
+            displayPortable.values - "globalHapticsEnabled",
+            displayPortable.values + ("alwaysOnDisplay" to BackupCell.Integer(1L)),
+            displayPortable.values + ("theaterMode" to BackupCell.Flag(false)),
+        )) expectBackupIssue(BackupIssue.INVALID_INPUT) {
+            BackupPreferencesCodec.validate(BackupRecord(displayPortable.kind, displayPortable.key, values))
+        }
     }
 
     private suspend fun nativeBytes(value: Preferences): ByteArray = Buffer().let {

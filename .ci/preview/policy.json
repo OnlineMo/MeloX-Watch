@@ -2,6 +2,7 @@
   "schema_version": 1,
   "kind": "watch-test-preview",
   "first_preview_version": "0.0.1",
+  "first_release_asset_name": "MeloX-Watch-preview.apk",
   "first_source_sha": "6d82c51e3e537e4d5626104bc0bf8c68c1b2d271",
   "first_run_id": 47643885658,
   "first_run_attempt": 1,
