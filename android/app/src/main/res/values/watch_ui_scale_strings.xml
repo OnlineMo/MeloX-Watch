@@ -2,7 +2,5 @@
 <resources>
     <string name="watch_appearance_ui_scale_title">Whole app interface scale</string>
     <string name="watch_appearance_ui_scale_saved">Saved: %1$d%%</string>
-    <string name="watch_appearance_ui_scale_decrease">Decrease interface scale</string>
-    <string name="watch_appearance_ui_scale_increase">Increase interface scale</string>
     <string name="watch_appearance_ui_scale_defaults">Restore scale to 100%</string>
 </resources>

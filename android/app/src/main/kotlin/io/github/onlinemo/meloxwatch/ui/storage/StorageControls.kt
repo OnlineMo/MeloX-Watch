@@ -3,14 +3,19 @@ package io.github.onlinemo.meloxwatch.ui.storage
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.storage.StorageCategory
 import io.github.onlinemo.meloxwatch.data.storage.StorageClearPhase
@@ -26,11 +31,16 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchStaticListItem
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchViewModel
 import java.util.Locale
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.collect
 
 /** One model remains authoritative; a departing layer keeps its last displayed values. */
 data class StorageControlsBinding(val state: StorageUiState, val recovery: StorageClearRecovery, val model: StorageViewModel)
+
+/** The outgoing snapshot remains drawable without observing background cleanup progress. */
+private object RetiredStorageControlsLifecycle : Lifecycle() {
+    override val currentState = Lifecycle.State.DESTROYED
+    override fun addObserver(observer: LifecycleObserver) = Unit
+    override fun removeObserver(observer: LifecycleObserver) = Unit
+}
 
 @Composable
 fun rememberStorageControls(visible: Boolean,
@@ -49,14 +59,15 @@ fun rememberStorageControls(visible: Boolean,
         reconcile()
         onDispose { lifecycle.removeObserver(observer); model.onHidden() }
     }
-    val binding by produceState(StorageControlsBinding(model.state.value, model.clearRecovery.value, model),
-        model, lifecycle, visible) {
-        if (visible) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            combine(model.state, model.clearRecovery) { state, recovery -> StorageControlsBinding(state, recovery, model) }
-                .collect { value = it }
-        }
+    val observationLifecycle = if (visible) lifecycle else RetiredStorageControlsLifecycle
+    val observed = key(model, lifecycle, visible) {
+        val state by model.state.collectAsStateWithLifecycle(lifecycle = observationLifecycle)
+        val recovery by model.clearRecovery.collectAsStateWithLifecycle(lifecycle = observationLifecycle)
+        StorageControlsBinding(state, recovery, model)
     }
-    return binding
+    var displayed by remember(model, lifecycle) { mutableStateOf(observed) }
+    SideEffect { if (visible) displayed = observed }
+    return if (visible) observed else displayed
 }
 
 /** Each reference row owns one lazy item; the screen never nests a second vertical list. */

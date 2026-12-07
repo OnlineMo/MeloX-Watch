@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import androidx.annotation.MainThread
+import androidx.core.graphics.createBitmap
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -39,7 +40,7 @@ internal class WatchIdleViewport(private val view: View) : AutoCloseable {
             val scale = minOf(1f, 1024f / maxOf(view.width, view.height).toFloat())
             val width = (view.width * scale).roundToInt().coerceAtLeast(1)
             val height = (view.height * scale).roundToInt().coerceAtLeast(1)
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val bitmap = createBitmap(width, height, Bitmap.Config.ARGB_8888)
             pending = bitmap
             val canvas = Canvas(bitmap)
             canvas.scale(scale, scale)

@@ -3,15 +3,19 @@ package io.github.onlinemo.meloxwatch.ui.library
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkIssue
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkRefreshPhase
@@ -26,6 +30,13 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchStaticListItem
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 
 internal data class LibraryArtworkSettingsBinding(val state: LibraryUiState, val model: LibraryViewModel)
+
+/** A retiring layer may seed the cached snapshot, but cannot start a source collector. */
+private object RetiredArtworkSettingsLifecycle : Lifecycle() {
+    override val currentState = Lifecycle.State.DESTROYED
+    override fun addObserver(observer: LifecycleObserver) = Unit
+    override fun removeObserver(observer: LifecycleObserver) = Unit
+}
 
 /** Settings observes only refresh; opening this pane never scans or reloads the browsing window. */
 @Composable
@@ -42,12 +53,13 @@ internal fun rememberLibraryArtworkSettings(visible: Boolean, model: LibraryView
         reconcile()
         onDispose { lifecycle.removeObserver(observer); model.onArtworkSettingsHidden(owner) }
     }
-    val state by produceState(model.uiState.value, model, lifecycle, visible) {
-        if (visible) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            model.uiState.collect { value = it }
-        }
+    val observationLifecycle = if (visible) lifecycle else RetiredArtworkSettingsLifecycle
+    val observed by key(model, lifecycle, visible) {
+        model.uiState.collectAsStateWithLifecycle(lifecycle = observationLifecycle)
     }
-    return LibraryArtworkSettingsBinding(state, model)
+    var displayed by remember(model, lifecycle) { mutableStateOf(observed) }
+    SideEffect { if (visible) displayed = observed }
+    return LibraryArtworkSettingsBinding(if (visible) observed else displayed, model)
 }
 
 internal fun LazyListScope.libraryArtworkSettingsContent(binding: LibraryArtworkSettingsBinding) {
