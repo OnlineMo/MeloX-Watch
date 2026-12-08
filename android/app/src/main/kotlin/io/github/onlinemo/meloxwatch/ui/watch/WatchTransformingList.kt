@@ -32,6 +32,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
@@ -61,7 +63,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
-/** Preview is a drawing state; it cannot authorize a smaller or stale control. */
+/** Input belongs to a current visible control with a usable touch area. */
 internal class WatchItemInteraction(val enabled: Boolean, private val readCurrent: () -> Boolean) {
     fun allowsInput(): Boolean = enabled && readCurrent()
 }
@@ -282,8 +284,20 @@ private data class WatchListGeometry(
         if (!card || !scales(measuredHeight)) 1f
         else watchReferenceRowAlpha(rawAt(origin.y + offset + presentedHeight / 2.0, measuredHeight))
 
-    fun fullSizeAt(measuredHeight: Int, offset: Int, card: Boolean): Boolean =
-        !card || !scales(measuredHeight) || rawAt(origin.y + offset + measuredHeight / 2.0, measuredHeight) > 0.985
+    fun hasTouchArea(bounds: Rect, minimum: Float): Boolean {
+        val left = maxOf(bounds.left, origin.x)
+        val right = minOf(bounds.right, origin.x + width)
+        val top = maxOf(bounds.top, origin.y)
+        val bottom = minOf(bounds.bottom, origin.y + height)
+        if (right - left < minimum || bottom - top < minimum) return false
+        // A square nearest the physical circle center gives the widest usable clipped area.
+        val touchTop = (circle.centerY - minimum / 2f).coerceIn(top, bottom - minimum)
+        val distance = maxOf(kotlin.math.abs(touchTop - circle.centerY),
+            kotlin.math.abs(touchTop + minimum - circle.centerY))
+        if (distance >= circle.radius) return false
+        val halfChord = sqrt(circle.radius * circle.radius - distance * distance)
+        return minOf(right, circle.centerX + halfChord) - maxOf(left, circle.centerX - halfChord) >= minimum
+    }
 }
 
 private class WatchRowDrawFrame {
@@ -433,16 +447,26 @@ private fun WatchTransformingItem(
     content: @Composable () -> Unit,
 ) {
     val frame = remember(state, index, key, geometry, card) { WatchRowDrawFrame() }
-    fun currentFullSize(): Boolean {
+    var coordinates by remember(state, index, key, geometry, card) { mutableStateOf<LayoutCoordinates?>(null) }
+    var placedBounds by remember(state, index, key, geometry, card) { mutableStateOf<Rect?>(null) }
+    val minimumTouchTarget = with(LocalDensity.current) { 48.dp.toPx() }
+    fun liveBounds(): Rect? {
+        val placed = coordinates?.takeIf { it.isAttached } ?: return null
+        return try { placed.boundsInWindow() } catch (_: IllegalStateException) { null }
+    }
+    fun currentVisibleControl(bounds: Rect?): Boolean {
         if (!state.transforms || !state.matchesGeometry(geometry) || !isPresentedNow()) return false
         val current = state.transformed.layoutInfo.visibleItems.firstOrNull { it.index == index } ?: return false
-        return (key == null || key == current.key) && current.measuredHeight > 0 &&
-            (current.contentType !== WatchStaticListItem) == card && current.transformedHeight == current.measuredHeight &&
-            geometry.fullSizeAt(current.measuredHeight, current.offset, card)
+        if ((key != null && key != current.key) || current.measuredHeight <= 0 ||
+            (current.contentType !== WatchStaticListItem) != card) return false
+        if (coordinates?.isAttached != true || bounds == null || !state.itemVisible(current.key, bounds)) return false
+        return !card || (current.transformedHeight >= minimumTouchTarget && geometry.hasTouchArea(bounds, minimumTouchTarget))
     }
-    val enabled by remember(state, index, key, geometry, isPresentedNow, card) { derivedStateOf { currentFullSize() } }
-    val interaction = remember(enabled, state, index, key, geometry, isPresentedNow, card) {
-        WatchItemInteraction(enabled, ::currentFullSize)
+    val enabled by remember(state, index, key, geometry, isPresentedNow, card, minimumTouchTarget) {
+        derivedStateOf { currentVisibleControl(placedBounds) }
+    }
+    val interaction = remember(enabled, state, index, key, geometry, isPresentedNow, card, minimumTouchTarget) {
+        WatchItemInteraction(enabled) { currentVisibleControl(liveBounds()) }
     }
     val transformed = with(itemScope) {
         Modifier.transformedHeight { measured, progress -> geometry.height(measured, progress, card) }
@@ -470,7 +494,13 @@ private fun WatchTransformingItem(
         val center = (geometry.circle.centerX - geometry.origin.x).coerceIn(half, size.width - half)
         translationX = center - size.width / 2f
     }
-    Column(Modifier.fillMaxWidth().then(transformed)
+    Column(Modifier.fillMaxWidth().then(transformed).onGloballyPositioned { placed ->
+        if (placed.isAttached) {
+            if (coordinates !== placed) coordinates = placed
+            val bounds = liveBounds()
+            if (placedBounds != bounds) placedBounds = bounds
+        }
+    }
         .then(if (enabled) Modifier else Modifier.clearAndSetSemantics { })) {
         CompositionLocalProvider(LocalWatchItemInteraction provides interaction, content = content)
     }
