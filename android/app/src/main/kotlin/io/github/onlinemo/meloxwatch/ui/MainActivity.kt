@@ -2196,10 +2196,10 @@ private fun ProbeApp(
                             }
                             ProbePage.ONLINE -> onlineContent(online, onlineViewModel, visiblePage, visibleKeys = visibleKeys,
                                 onMetingSettings = { viewModel.showPage(ProbePage.METING) })
-                            ProbePage.METING -> item(key = "meting:settings") {
+                            ProbePage.METING -> item(key = "meting:settings", contentType = WatchStaticListItem) {
                                 WatchMetingSettings(meting, visiblePage, metingSettingsViewModel, onBack = back, hostOwnsHeader = true)
                             }
-                            ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP -> item(key = "local-metadata:lookup") {
+                            ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP -> item(key = "local-metadata:lookup", contentType = WatchStaticListItem) {
                                 WatchLocalMetadataLookup(metadataLookup, app.themeBitmaps, visiblePage,
                                     metadataLookupViewModel::setEnabled, metadataLookupViewModel::setTitle, metadataLookupViewModel::setArtist,
                                     metadataLookupViewModel::setSendTitle, metadataLookupViewModel::setSendArtist,
@@ -2209,16 +2209,16 @@ private fun ProbeApp(
                             }
                             ProbePage.MEDIA -> mediaContent(state, viewModel, openMedia, openSettings)
                             ProbePage.TREE -> treeContent(state, viewModel, openTree)
-                            ProbePage.INPUT -> item { InputCheck() }
+                            ProbePage.INPUT -> item(contentType = WatchStaticListItem) { InputCheck() }
                             ProbePage.PLAYBACK_ACTIONS -> Unit // The dedicated page presents a new selection before ordinary actions.
-                            ProbePage.PLAYBACK_DETAILS -> item(key = "playback:details") {
+                            ProbePage.PLAYBACK_DETAILS -> item(key = "playback:details", contentType = WatchStaticListItem) {
                                 PlaybackDetails(state, playbackMetadataLabels(state, playlistEntry), playlistEntry.playingTrack,
                                     viewModel, visiblePage, visibleNow = { exactPage?.visibleNow == true })
                             }
                             ProbePage.PLAYBACK -> Unit // Dedicated viewport above; business actions keep the same owners.
                             ProbePage.LYRICS -> Unit
                             ProbePage.BACKUP -> Unit
-                            ProbePage.LYRICS_OPTIONS -> item {
+                            ProbePage.LYRICS_OPTIONS -> item(contentType = WatchStaticListItem) {
                                 ProbeButton(stringResource(R.string.watch_open_menu), onClick = openMenu)
                                 var encodingName by rememberSaveable { mutableStateOf(LyricsEncodingChoice.AUTO_BOM_OR_UTF8.name) }
                                 val encoding = LyricsEncodingChoice.entries.firstOrNull { it.name == encodingName }
@@ -2249,7 +2249,7 @@ private fun ProbeApp(
                                         onBack = back)
                                 }
                             }
-                            ProbePage.LYRICS_ASSOCIATION -> item {
+                            ProbePage.LYRICS_ASSOCIATION -> item(contentType = WatchStaticListItem) {
                                 WatchSystemFontControls {
                                     WatchLyricsAssociationConfirmation(entryState, visiblePage,
                                         onConfirm = { if (exactPage?.visibleNow == true) lyricsEntryViewModel.confirmAssociation(it) },
@@ -2266,7 +2266,7 @@ private fun ProbeApp(
                                     }
                                 }
                             }
-                            ProbePage.LYRICS_OFFSET -> item {
+                            ProbePage.LYRICS_OFFSET -> item(contentType = WatchStaticListItem) {
                                 WatchSystemFontControls {
                                     WatchLyricsOffsetSettings(entryState, visiblePage,
                                         onAdjust = { if (exactPage?.visibleNow == true) lyricsEntryViewModel.adjustOffset(it) },
@@ -2277,7 +2277,7 @@ private fun ProbeApp(
                                         onCancel = back, preview = { ProbeLyricsExcerpt(entryState) })
                                 }
                             }
-                            ProbePage.LYRICS_SETTINGS -> item {
+                            ProbePage.LYRICS_SETTINGS -> item(contentType = WatchStaticListItem) {
                                 val events = rememberCoroutineScope()
                                 WatchSystemFontControls {
                                     WatchLyricsDisplaySettings(displayState, displaySettings, visiblePage,
@@ -2298,7 +2298,7 @@ private fun ProbeApp(
                                         hostOwnsHeader = true)
                                 }
                             }
-                            ProbePage.LYRICS_FONTS -> item {
+                            ProbePage.LYRICS_FONTS -> item(contentType = WatchStaticListItem) {
                                 if (exactPage != null) ProbeLyricsFontPage(app, exactPage, fontPickerViewModel, launchFontPicker,
                                     onBack = back, hostOwnsHeader = true)
                             }
@@ -2360,13 +2360,13 @@ private fun ProbeApp(
                             ProbePage.SETTINGS_BATTERY -> item(contentType = WatchStaticListItem) {
                                 io.github.onlinemo.meloxwatch.ui.watch.WatchPowerSettings(appearance, appearanceViewModel, visiblePage)
                             }
-                            ProbePage.SEEK -> item { SeekControls(state, viewModel) }
-                            ProbePage.VOLUME -> item { MediaVolumeControls(viewModel) }
+                            ProbePage.SEEK -> item(contentType = WatchStaticListItem) { SeekControls(state, viewModel) }
+                            ProbePage.VOLUME -> item(contentType = WatchStaticListItem) { MediaVolumeControls(viewModel) }
                             ProbePage.OUTPUT -> outputSelectionContent(outputs, viewModel.mediaOutput, visiblePage) { exactPage?.visibleNow == true }
-                            ProbePage.SLEEP_TIMER -> item {
+                            ProbePage.SLEEP_TIMER -> item(contentType = WatchStaticListItem) {
                                 SleepTimerControls(state, viewModel) { viewModel.showPage(ProbePage.SLEEP_TIMER_NOTIFICATIONS) }
                             }
-                            ProbePage.SLEEP_TIMER_NOTIFICATIONS -> item {
+                            ProbePage.SLEEP_TIMER_NOTIFICATIONS -> item(contentType = WatchStaticListItem) {
                                 SleepTimerSummaryPreferences(preferencesViewModel) { viewModel.showPage(ProbePage.SLEEP_TIMER) }
                             }
                             ProbePage.SETTINGS -> {
@@ -2484,7 +2484,7 @@ private fun ProbeApp(
                                     ProbePage.HELP, viewModel, visiblePage, origin = page)
                                 watchPreferencesResetControls(preferences, preferencesViewModel)
                             }
-                            ProbePage.DSP -> item(key = "dsp:settings") {
+                            ProbePage.DSP -> item(key = "dsp:settings", contentType = WatchStaticListItem) {
                                 WatchDspSettings(dsp, dspActual, dspViewModel, visiblePage, fontText = dspFontText,
                                     onBack = back, hostOwnsHeader = true)
                             }

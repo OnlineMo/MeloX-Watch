@@ -26,6 +26,8 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -34,8 +36,10 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.wear.compose.foundation.LocalReduceMotion
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -65,6 +69,8 @@ class WatchTransformingListTest {
     private val actions = mutableListOf<Int>()
     private var allowTransform by mutableStateOf(true)
     private var visible by mutableStateOf(true)
+    private var presented by mutableStateOf(true)
+    private var rowKeyVersion by mutableStateOf(0)
 
     @Before
     fun createHost() {
@@ -102,10 +108,11 @@ class WatchTransformingListTest {
                         CompositionLocalProvider(LocalWatchRowEdgeContext provides edge) {
                             WatchTransformingList(listState, Modifier.width(160.dp).fillMaxHeight(),
                                 allowTransform = allowTransform, visible = visible, ownerKey = "round-gap-test",
+                                isPresentedNow = { visible && presented },
                                 contentPadding = PaddingValues(vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                items(12, key = { "row:$it" }) { index ->
-                                    WatchContentRow(Modifier.onGloballyPositioned { rows[index] = it },
+                                items(12, key = { if (it == 4 && rowKeyVersion != 0) "row:$it:$rowKeyVersion" else "row:$it" }) { index ->
+                                    WatchContentRow(Modifier.testTag("row-action:$index").onGloballyPositioned { rows[index] = it },
                                         onClick = { actions += index }) { WatchText("Row $index") }
                                 }
                             }
@@ -138,6 +145,56 @@ class WatchTransformingListTest {
         }
         clickVisualCenter(4)
         compose.runOnIdle { assertEquals(listOf(4), actions) }
+
+        placeScaledControl()
+        compose.runOnIdle {
+            val item = state.transformed.layoutInfo.visibleItems.single { it.index == 4 }
+            assertTrue(item.transformedHeight >= 48)
+            assertTrue(item.transformedHeight.toFloat() / item.measuredHeight < 0.985f)
+            assertTrue(bounds(4).height >= 48f && bounds(4).height < 52f)
+            assertVisibleGaps(viewport.boundsInWindow())
+        }
+        compose.onNodeWithTag("row-action:4").assertIsEnabled().assertHasClickAction()
+        clickVisualCenter(4)
+        compose.runOnIdle { assertEquals(listOf(4, 4), actions) }
+
+        val scaledPoint = visualCenter(4)
+        compose.onNodeWithTag("viewport").performTouchInput {
+            down(scaledPoint)
+            moveTo(scaledPoint - Offset(0f, 40f))
+            up()
+        }
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(listOf(4, 4), actions) }
+
+        placeScaledControl()
+        val hiddenPoint = visualCenter(4)
+        compose.onNodeWithTag("viewport").performTouchInput { down(hiddenPoint) }
+        compose.runOnIdle { presented = false }
+        compose.waitForIdle()
+        compose.onNodeWithTag("row-action:4").assertDoesNotExist()
+        compose.onNodeWithTag("viewport").performTouchInput { up() }
+        compose.runOnIdle { assertEquals(listOf(4, 4), actions); presented = true }
+        compose.waitForIdle()
+
+        placeScaledControl()
+        val replacedPoint = visualCenter(4)
+        compose.onNodeWithTag("viewport").performTouchInput { down(replacedPoint) }
+        compose.runOnIdle { rowKeyVersion = 1 }
+        compose.waitForIdle()
+        compose.onNodeWithTag("viewport").performTouchInput { up() }
+        compose.runOnIdle { assertEquals(listOf(4, 4), actions) }
+
+        placeScaledControl()
+        val clippedPoint = visualCenter(4)
+        compose.onNodeWithTag("viewport").performTouchInput { down(clippedPoint) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(9)
+        compose.waitForIdle()
+        compose.onNodeWithTag("row-action:4").assertDoesNotExist()
+        compose.onNodeWithTag("viewport").performTouchInput { up() }
+        compose.runOnIdle { assertEquals(listOf(4, 4), actions); rowKeyVersion = 0 }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
+        compose.waitForIdle()
 
         var handoffIndex = 0
         compose.runOnIdle {
@@ -187,8 +244,20 @@ class WatchTransformingListTest {
     }
 
     private fun clickVisualCenter(index: Int) {
+        val point = visualCenter(index)
+        compose.onNodeWithTag("viewport").performTouchInput { click(point) }
+    }
+
+    private fun visualCenter(index: Int): Offset {
         var point = Offset.Zero
         compose.runOnIdle { point = bounds(index).center - viewport.positionInWindow() }
-        compose.onNodeWithTag("viewport").performTouchInput { click(point) }
+        return point
+    }
+
+    private fun placeScaledControl() {
+        compose.runOnUiThread {
+            checkNotNull(controller).get().lifecycleScope.launch { state.transformed.scrollToItem(4, 30) }
+        }
+        compose.waitForIdle()
     }
 }
