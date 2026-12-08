@@ -17,7 +17,6 @@
     <string name="prefs_rotary_direction">表冠方向</string>
     <string name="prefs_rotary_volume">媒体音量</string>
     <string name="prefs_rotary_seek">播放位置</string>
-    <string name="prefs_rotary_track">上一首 / 下一首</string>
     <string name="prefs_rotary_normal">正常方向</string>
     <string name="prefs_rotary_reversed">反向</string>
     <string name="prefs_rotary_haptics">表冠振动反馈</string>

@@ -225,6 +225,59 @@ class AppearanceVolumeButtonPersistenceTest {
         assertEquals(background, fixture.background.read())
     }
 
+    @Test(timeout = 60_000L)
+    fun queuePlacementSurvivesDraftRecreationRealSaveAndPortableRestoreWithDisplayPolicy() = runBlocking {
+        val original = AppearanceBackgroundLegacyFixtures.appearance.options.copy(globalHapticsEnabled = false,
+            alwaysOnDisplay = false, theaterMode = true, dynamicBlurEnabled = false)
+        val initial = checkNotNull(fixture.appearance.read().settings)
+        val seeded = fixture.appearance.compareAndSet(initial.revision, original) as AppearanceSaveResult.Saved
+        val revision = checkNotNull(seeded.snapshot.settings).revision
+        val originalBytes = appearanceFile.readBytes()
+        val background = fixture.background.read()
+        var saved = SavedStateHandle()
+        var model = createModel(saved)
+        activate(model)
+        val reordered = original.copy(queueAfterLyrics = true)
+        assertTrue(model.changeAppearance(reordered))
+        val draft = checkNotNull(saved.get<List<String>>(DRAFT_KEY))
+        assertEquals(19, draft.size)
+        assertEquals("7", draft[0])
+        assertEquals("true", draft[18])
+        assertArrayEquals(originalBytes, appearanceFile.readBytes())
+        saved = SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) })
+        models.clear()
+        model = createModel(saved)
+        activate(model)
+        assertEquals(reordered, model.state.value.draftAppearance)
+        assertEquals(revision, model.state.value.appearanceBaseRevision)
+        assertFalse(model.state.value.appearance.effective.queueAfterLyrics)
+        assertArrayEquals(originalBytes, appearanceFile.readBytes())
+        assertTrue(model.saveAppearance())
+        withTimeout(10_000L) { model.state.first { !it.busy && it.savedFeedback == AppearanceOperation.SAVE_APPEARANCE } }
+        assertEquals(reordered, fixture.appearance.read().effective)
+        assertEquals(7, nativePreferences()[intPreferencesKey("schema")])
+        assertNull(saved.get<Any>(DRAFT_KEY))
+        models.clear()
+        reopenFixture()
+        assertEquals(reordered, fixture.appearance.read().effective)
+        withNative { fonts ->
+            val before = fixture.configurations.read("appearance", fonts)
+            val originalRecord = BackupPreferencesCodec.appearance(original)
+            val restoredOriginal = fixture.configurations.compareAndSet(before, originalRecord, fonts)
+            assertTrue(restoredOriginal.record.sameContent(originalRecord))
+            assertEquals(6, nativePreferences()[intPreferencesKey("schema")])
+            val reorderedRecord = BackupPreferencesCodec.appearance(reordered)
+            val restored = fixture.configurations.compareAndSet(restoredOriginal, reorderedRecord, fonts)
+            assertTrue(restored.record.sameContent(reorderedRecord))
+            val bytes = appearanceFile.readBytes()
+            assertEquals(restored.revision, fixture.configurations.compareAndSet(restored, reorderedRecord, fonts).revision)
+            assertArrayEquals(bytes, appearanceFile.readBytes())
+        }
+        reopenFixture()
+        assertEquals(reordered, fixture.appearance.read().effective)
+        assertEquals(background, fixture.background.read())
+    }
+
     private fun createModel(saved: SavedStateHandle): AppearanceViewModel = ViewModelProvider(models, viewModelFactory {
         initializer { AppearanceViewModel(fixture.appearance, fixture.themes, fixture.background, fixture.io, saved) }
     })[AppearanceViewModel::class.java]

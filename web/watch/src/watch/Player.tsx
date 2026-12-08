@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { haptic } from "../audio/haptics";
 import { Icon } from "../components/Icon";
-import { Glass, Header, Row, ScrollView, Waveform, gesture, smoothScroll, useWatch, type Shape } from "../components/ui";
+import { Glass, Header, Row, ScrollView, Waveform, cancelScroll, gesture, smoothScroll, useWatch, type Shape } from "../components/ui";
 import { coverFor, coverOf, fmtTime, trackOf } from "../data/catalog";
 import { getPosition, playMode, player, useCurrentTrack, useStore } from "../store/store";
 import { local, useLocal } from "../local/store";
@@ -66,14 +66,39 @@ function Background({ cover, seed }: { cover: string; seed: string }) {
 
 // ───────────────────────── 横向翻页（TabView .page，不显示页码） ─────────────────────────
 
-function Pager({ page, count, onPage, children }: { page: number; count: number; onPage: (p: number) => void; children: ReactNode }) {
+function Pager({ page, count, order, onPage, children }: { page: number; count: number; order: boolean; onPage: (p: number) => void; children: ReactNode }) {
   const { scale } = useWatch();
   const root = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
-  const d = useRef({ on: false, decided: false, x: 0, y: 0, dx: 0, t: 0 });
+  const d = useRef({ on: false, decided: false, x: 0, y: 0, dx: 0, t: 0, pointer: -1 });
   const suppress = useRef(false);
   const pageRef = useRef(page);
   pageRef.current = page;
+  const placedOrder = useRef(order);
+  const currentOrder = useRef(order);
+  currentOrder.current = order;
+  const routeScroll = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    if (placedOrder.current === order) return;
+    const drag = d.current;
+    drag.on = false;
+    if (drag.pointer >= 0 && root.current?.hasPointerCapture(drag.pointer)) root.current.releasePointerCapture(drag.pointer);
+    if (gesture.owner === "pager") gesture.owner = null;
+    const el = track.current;
+    if (!el) return;
+    // Routes retain their keyed DOM and scroll position; physical reordering has no page animation.
+    el.style.transition = "none";
+    el.style.transform = `translateX(${-page * 100}%)`;
+    // Moving a keyed section can reset its native nested scroll offset even though its node survives.
+    for (const [route, top] of routeScroll.current) {
+      const scroll = el.querySelector<HTMLElement>(`[data-np-page="${route}"] [data-scroll]`);
+      if (scroll) scroll.scrollTop = Math.min(top, Math.max(0, scroll.scrollHeight - scroll.clientHeight));
+    }
+    placedOrder.current = order;
+    el.getBoundingClientRect();
+    const frame = window.requestAnimationFrame(() => { el.style.transition = ""; });
+    return () => { window.cancelAnimationFrame(frame); el.style.transition = ""; };
+  }, [order, page]);
 
   useEffect(() => {
     const el = root.current;
@@ -124,9 +149,16 @@ function Pager({ page, count, onPage, children }: { page: number; count: number;
     <div
       ref={root}
       className="mx-pager"
+      onScrollCapture={(event) => {
+        if (placedOrder.current !== currentOrder.current) return;
+        const scroll = event.target;
+        if (!(scroll instanceof HTMLElement) || !scroll.hasAttribute("data-scroll")) return;
+        const route = scroll.closest<HTMLElement>("[data-np-page]")?.dataset.npPage;
+        if (route && ["0", "1", "2"].includes(route)) routeScroll.current.set(route, scroll.scrollTop);
+      }}
       onPointerDown={(e) => {
         if (e.pointerType === "mouse" && e.button !== 0) return;
-        d.current = { on: true, decided: false, x: e.clientX, y: e.clientY, dx: 0, t: performance.now() };
+        d.current = { on: true, decided: false, x: e.clientX, y: e.clientY, dx: 0, t: performance.now(), pointer: e.pointerId };
       }}
       onPointerMove={(e) => {
         const s = d.current;
@@ -179,7 +211,7 @@ function Pager({ page, count, onPage, children }: { page: number; count: number;
 // ───────────────────────── 队列（WatchQueueView） ─────────────────────────
 
 const MODE = {
-  seq: { icon: "arrowRight", name: "顺序播放" },
+  seq: { icon: "sequence", name: "顺序播放" },
   shuffle: { icon: "shuffle", name: "随机播放" },
   all: { icon: "repeat", name: "列表循环" },
   one: { icon: "repeat1", name: "单曲循环" },
@@ -195,6 +227,8 @@ function QueuePage({ active }: { active: boolean }) {
   );
   const ref = useRef<HTMLDivElement>(null);
   const first = useRef(true);
+  const activeNow = useRef(active);
+  activeNow.current = active;
 
   // 当前歌曲滚动到中间（proxy.scrollTo(anchor: .center)，0.25s）
   useEffect(() => {
@@ -202,10 +236,11 @@ function QueuePage({ active }: { active: boolean }) {
     const row = el?.querySelector<HTMLElement>("[data-cur]");
     if (!el || !row) return;
     const top = row.offsetTop - el.clientHeight / 2 + row.offsetHeight / 2;
-    if (!active || first.current) el.scrollTop = Math.max(0, top);
+    if (!activeNow.current || first.current) el.scrollTop = Math.max(0, top);
     else smoothScroll(el, top, 250);
     first.current = false;
-  }, [active, index, queue]);
+    // Returning to the same queue keeps its browse position; only its source or current instance locates again.
+  }, [index, queue]);
 
   return (
     <>
@@ -487,6 +522,10 @@ function LyricsPage({ active }: { active: boolean }) {
   const lineRefs = useRef<(HTMLElement | null)[]>([]);
   const browsing = useRef(false);
   const idleTimer = useRef(0);
+  const idleDeadline = useRef<number | null>(null);
+  const idleRemaining = useRef(2600);
+  const activeNow = useRef(active);
+  activeNow.current = active;
   const hiRef = useRef(-1);
 
   // 几何：与 WatchLyricsView 一致
@@ -516,18 +555,49 @@ function LyricsPage({ active }: { active: boolean }) {
   const followRef = useRef(follow);
   followRef.current = follow;
 
-  // 浏览态：手动滚动后 2.6 秒恢复跟随
-  const scheduleIdle = () => {
+  // 浏览态保留 2.6 秒前台空闲时间；菜单或相邻隐藏页不消耗浏览期限。
+  const pauseIdle = () => {
+    if (idleDeadline.current !== null) idleRemaining.current = Math.max(0, idleDeadline.current - performance.now());
+    idleDeadline.current = null;
     window.clearTimeout(idleTimer.current);
+  };
+  const armIdle = () => {
+    window.clearTimeout(idleTimer.current);
+    idleDeadline.current = performance.now() + idleRemaining.current;
     idleTimer.current = window.setTimeout(() => {
+      idleDeadline.current = null;
+      if (!activeNow.current) { idleRemaining.current = 0; return; }
       browsing.current = false;
       followRef.current(hiRef.current, true);
-    }, 2600);
+    }, idleRemaining.current);
+  };
+  const scheduleIdle = () => {
+    if (!activeNow.current) return;
+    idleRemaining.current = 2600;
+    armIdle();
   };
   const onUser = () => {
+    if (!activeNow.current) return;
     browsing.current = true;
     scheduleIdle();
   };
+  useEffect(() => {
+    window.clearTimeout(idleTimer.current);
+    idleDeadline.current = null;
+    idleRemaining.current = 2600;
+    browsing.current = false;
+    const sc = scroller.current;
+    if (sc) { cancelScroll(sc); sc.scrollTop = 0; }
+  }, [track.id, lines]);
+  useEffect(() => {
+    if (active && browsing.current) armIdle();
+    return () => {
+      pauseIdle();
+      const sc = scroller.current;
+      if (sc) cancelScroll(sc);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, track.id, lines]);
   useEffect(() => {
     const sc = scroller.current;
     if (!sc) return;
@@ -535,7 +605,6 @@ function LyricsPage({ active }: { active: boolean }) {
     sc.addEventListener("scroll", on, { passive: true });
     return () => {
       sc.removeEventListener("scroll", on);
-      window.clearTimeout(idleTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lines]);
@@ -544,7 +613,6 @@ function LyricsPage({ active }: { active: boolean }) {
     if (!active || !lines) return;
     const sc = scroller.current;
     if (!sc) return;
-    browsing.current = false;
     let raf = 0;
     let last = 0;
     let curHi = -2;
@@ -713,7 +781,7 @@ function LyricsPage({ active }: { active: boolean }) {
       clearToks();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, lines, shape, st, sh, sw]);
+  }, [active, track.id, lines, shape, st, sh, sw]);
 
   if (!lines) {
     return (
@@ -764,6 +832,7 @@ function LyricsPage({ active }: { active: boolean }) {
             onClick={() => {
               browsing.current = false;
               window.clearTimeout(idleTimer.current);
+              idleDeadline.current = null;
               setSel(i);
               window.setTimeout(() => setSel((s) => (s === i ? -1 : s)), 520);
               haptic("click");
@@ -826,22 +895,20 @@ export function Player({ page, setPage, active }: { page: number; setPage: (p: n
   const { nav, volMode } = useWatch();
   const track = useCurrentTrack();
   const volBtn = useStore((s) => s.settings.volButton);
+  const queueAfterLyrics = useStore((s) => s.settings.queueAfterLyrics);
+  const pages = useMemo(() => queueAfterLyrics ? [1, 2, 0] : [0, 1, 2], [queueAfterLyrics]);
   const cover = coverFor(track);
   return (
     <>
       {/* 三页共用一层固定背景：翻页时只有内容移动，页面之间不再有接缝；歌词页仅略微压暗 */}
       <Background cover={cover} seed={track?.title ?? "melox"} />
       <div className="mx-lydim" data-on={page === 2} />
-      <Pager page={page} count={3} onPage={setPage}>
-        <section data-np-page="0" aria-label="播放队列">
-          <QueuePage active={active && page === 0} />
-        </section>
-        <section data-np-page="1" aria-label="正在播放">
-          <NowPlayingPage active={active && page === 1} />
-        </section>
-        <section data-np-page="2" aria-label="歌词">
-          <LyricsPage active={active && page === 2} />
-        </section>
+      <Pager page={pages.indexOf(page)} count={3} order={queueAfterLyrics} onPage={(index) => setPage(pages[index])}>
+        {pages.map((route) => <section key={route} data-np-page={route} aria-label={route === 0 ? "播放队列" : route === 1 ? "正在播放" : "歌词"}>
+          {route === 0 ? <QueuePage active={active && page === 0} />
+            : route === 1 ? <NowPlayingPage active={active && page === 1} />
+              : <LyricsPage active={active && page === 2} />}
+        </section>)}
       </Pager>
       <Header
         center={page === 0 || (page === 1 && (volBtn || volMode))}

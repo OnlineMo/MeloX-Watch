@@ -12,14 +12,19 @@ import androidx.compose.ui.unit.IntSize
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkLease
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundViewport
 import io.github.onlinemo.meloxwatch.data.themes.ThemeBitmapLease
+import io.github.onlinemo.meloxwatch.data.themes.ThemeIconImage
+import io.github.onlinemo.meloxwatch.data.themes.ThemeIconRole
+import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsFonts
 import io.github.onlinemo.meloxwatch.ui.ProbePage
+import io.github.onlinemo.meloxwatch.ui.ProbeEdgeBackRecordedProvider
+import io.github.onlinemo.meloxwatch.ui.ProbeEdgeBackRecordedHold
 import io.github.onlinemo.meloxwatch.ui.themes.PlaybackBackgroundDisplay
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** 只保留最后绘制的背景和一张播放封面；无读取、定时器、播放器或导航所有权。 */
+/** 只保留已绘制背景、播放封面与固定图标/字体；无读取、定时器、播放器或导航所有权。 */
 @MainThread
-internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) : AutoCloseable {
+internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) : AutoCloseable, ProbeEdgeBackRecordedProvider {
     private var closed = false
     private var moving = false
     private var awaitingBackground = false
@@ -30,6 +35,9 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     private var artworkIdentity: Any? = null
     private var artworkPin: AutoCloseable? = null
     private var lyrics: WatchLyricsMotionDrawing? = null
+    private var fonts: LyricsFonts? = null
+    private val icons = mutableMapOf<ThemeIconRole, ThemeIconImage>()
+    private var edgeHold: EdgeHold? = null
 
     fun attachLyrics(drawing: WatchLyricsMotionDrawing) { lyrics = drawing }
     fun detachLyrics(drawing: WatchLyricsMotionDrawing) { if (lyrics === drawing) lyrics = null }
@@ -40,6 +48,15 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
         return false
     }
     fun canDraw(): Boolean = current()
+
+    fun noteFonts(value: LyricsFonts) { if (current() && !moving) fonts = value }
+    fun fontsForMotion(): LyricsFonts? = if (current() && (moving || awaitingBackground || awaitingArtwork)) fonts else null
+
+    fun noteIcon(role: ThemeIconRole, acquire: () -> ThemeIconImage?) {
+        if (current() && !moving && role !in icons) acquire()?.let { icons[role] = it }
+    }
+    fun iconForMotion(role: ThemeIconRole): ThemeIconImage? =
+        if (current() && (moving || awaitingBackground || awaitingArtwork)) icons[role] else null
 
     fun beginMotion() {
         if (current()) { lyrics?.beginMotion(); moving = true }
@@ -91,6 +108,67 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
 
     fun artworkForMotion(): Bitmap? = if (current() && (moving || awaitingArtwork)) artwork else null
 
+    /** Existing pins transfer before page retirement; no image, font or lyrics work starts here. */
+    override fun pin(): ProbeEdgeBackRecordedHold? {
+        if (!current() || edgeHold != null || moving) return null
+        val recordedLyrics = lyrics?.hasRecordedFrameForEdgeBack == true
+        val lyricsHold = lyrics?.pinForEdgeBack()
+        if (recordedLyrics && lyricsHold == null) return null
+        val hold = EdgeHold(background, backgroundPin, artwork, artworkIdentity, artworkPin, fonts,
+            icons.toMap(), awaitingBackground, awaitingArtwork, lyricsHold)
+        background = null; backgroundPin = null; artwork = null; artworkIdentity = null; artworkPin = null
+        fonts = null; icons.clear(); awaitingBackground = false; awaitingArtwork = false
+        edgeHold = hold
+        return hold
+    }
+
+    private inner class EdgeHold(
+        private val savedBackground: PlaybackBackgroundDisplay?, private var savedBackgroundPin: AutoCloseable?,
+        private val savedArtwork: Bitmap?, private val savedArtworkIdentity: Any?, private var savedArtworkPin: AutoCloseable?,
+        private var savedFonts: LyricsFonts?, private val savedIcons: Map<ThemeIconRole, ThemeIconImage>,
+        private val savedAwaitingBackground: Boolean, private val savedAwaitingArtwork: Boolean,
+        private var savedLyrics: ProbeEdgeBackRecordedHold?,
+    ) : ProbeEdgeBackRecordedHold {
+        private var open = true
+        private var restored = false
+        override val valid: Boolean get() = open && !closed && edgeHold === this &&
+            savedArtwork?.isRecycled != true && savedBackground?.frame?.image?.bitmap?.isRecycled != true &&
+            savedIcons.values.none { it.bitmap.isRecycled } && savedLyrics?.valid != false
+
+        override fun releaseUnadmitted() {
+            if (!open || restored || closed || edgeHold !== this || !canPresent()) return
+            savedLyrics?.releaseUnadmitted()
+            background = savedBackground; backgroundPin = savedBackgroundPin; savedBackgroundPin = null
+            artwork = savedArtwork; artworkIdentity = savedArtworkIdentity; artworkPin = savedArtworkPin; savedArtworkPin = null
+            fonts = savedFonts; savedFonts = null; icons.putAll(savedIcons)
+            awaitingBackground = savedAwaitingBackground || savedBackground != null
+            awaitingArtwork = savedAwaitingArtwork || savedArtwork != null
+            restored = true
+            edgeHold = null
+        }
+
+        override fun retainAfterParentClearFailure() { if (open) WatchHeaderBackdropFailure.retain(this) }
+
+        override fun close() {
+            if (!open) return
+            var failure: Throwable? = null
+            // The parent has retired its commands. Reuse the unchanged source while visible
+            // owners reacquire, so a canceled edge drag preserves its first returned frame.
+            try { if (!restored && valid) releaseUnadmitted() } catch (closing: Throwable) { failure = closing }
+            open = false
+            if (edgeHold === this) edgeHold = null
+            fun release(resource: AutoCloseable?) { try { resource?.close() } catch (closing: Throwable) {
+                if (failure == null) failure = closing else if (failure !== closing) failure?.addSuppressed(closing)
+            } }
+            release(savedLyrics); savedLyrics = null
+            release(savedBackgroundPin); savedBackgroundPin = null
+            release(savedArtworkPin); savedArtworkPin = null
+            if (!restored) savedIcons.values.forEach(::release)
+            savedFonts = null
+            failure?.let { throw it }
+        }
+    }
+
     private fun clearArtwork() {
         val previous = artworkPin
         artworkPin = null; artwork = null; artworkIdentity = null; awaitingArtwork = false
@@ -100,6 +178,9 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     fun hide() {
         lyrics?.clear()
         moving = false; awaitingBackground = false; awaitingArtwork = false
+        fonts = null
+        icons.values.forEach { it.close() }
+        icons.clear()
         val previous = backgroundPin
         backgroundPin = null; background = null
         try { previous?.close() } finally { clearArtwork() }

@@ -17,7 +17,7 @@ import kotlinx.coroutines.currentCoroutineContext
 /**
  * begin 在第一次 consume 前同步领取唯一外部 token、置 busy 并退休原 selection。
  * isCurrent 核对原 route/Window/Activity/selection 身份，不读取被 begin 退休的 PageBinding。
- * cancel/complete 各自同步结清传入的精确 token；只有 complete 可调用现有返回 dispatcher。
+ * cancel 同步结清原 token；complete 交还返回或由同一 token 等待根退出的真实窗口确认。
  * begin 拒绝或抛错须自行撤回未交付的 token；所有回调均在当前 UI 线程调用。
  * settle 只接正常 UP，true 表示原 token 由视觉收尾持有；取消事件继续直接 cancel。
  */
@@ -30,6 +30,9 @@ internal class WatchEdgeBackCallbacks(
     val settle: ((Any, Boolean, () -> Boolean) -> Boolean)? = null,
 )
 
+/** Pager content arbitrates after its controls and before its ancestor scrollable. */
+internal enum class WatchEdgeBackInputMode { OUTER, PAGER_CONTENT }
+
 /**
  * 仅识别当前 surface 的返回意图，不挂前页、不建导航栈或第二份 busy 状态。
  * epoch 是 route/Window/selection 身份；不能传 begin 主动更换的 selection.currentEpoch。
@@ -41,16 +44,17 @@ internal fun Modifier.watchEdgeBackInput(
     epoch: Any?,
     geometry: WatchEdgeBackGeometry?,
     callbacks: WatchEdgeBackCallbacks,
+    mode: WatchEdgeBackInputMode = WatchEdgeBackInputMode.OUTER,
 ): Modifier {
     val currentEnabled by rememberUpdatedState(enabled)
     val currentEpoch by rememberUpdatedState(epoch)
     val currentGeometry by rememberUpdatedState(geometry)
     val currentCallbacks by rememberUpdatedState(callbacks)
-    return pointerInput(enabled, epoch, geometry) {
+    return pointerInput(enabled, epoch, geometry, mode) {
         if (!enabled || epoch == null || geometry == null) return@pointerInput
         val pointerJob = currentCoroutineContext()[Job]
         awaitEachGesture {
-            awaitWatchEdgeBackGesture(geometry,
+            awaitWatchEdgeBackGesture(geometry, mode,
                 eligible = { pointerJob?.isActive != false && currentEnabled && currentEpoch === epoch && currentGeometry == geometry },
                 currentCallbacks = { currentCallbacks })
         }
@@ -60,12 +64,14 @@ internal fun Modifier.watchEdgeBackInput(
 /** 首触点捕获回调及几何；替换后的回调不能接管已开始的 pointer sequence。 */
 internal suspend fun AwaitPointerEventScope.awaitWatchEdgeBackGesture(
     geometry: WatchEdgeBackGeometry,
+    mode: WatchEdgeBackInputMode = WatchEdgeBackInputMode.OUTER,
     eligible: () -> Boolean,
     currentCallbacks: () -> WatchEdgeBackCallbacks,
 ) {
-    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+    val pass = if (mode == WatchEdgeBackInputMode.PAGER_CONTENT) PointerEventPass.Main else PointerEventPass.Initial
+    val down = awaitFirstDown(requireUnconsumed = false, pass = pass)
     val gestureSize = size
-    if (!eligible() || down.isConsumed || currentEvent.changes.size != 1 ||
+    if (!eligible() || down.isConsumed && mode == WatchEdgeBackInputMode.OUTER || currentEvent.changes.size != 1 ||
         geometry.widthPx != gestureSize.width.toDouble() || geometry.heightPx != gestureSize.height.toDouble() ||
         !geometry.acceptsStart(down.position.x.toDouble(), down.position.y.toDouble())) return
     val policy = WatchEdgeBackPointerPolicy(geometry, viewConfiguration.touchSlop.toDouble(),
@@ -74,19 +80,22 @@ internal suspend fun AwaitPointerEventScope.awaitWatchEdgeBackGesture(
     var owner: Any? = null
     try {
         // DOWN 的 Main 消费只是点击候选；后续位置消费才表明控件已接管运动。
-        if (!awaitUnconsumedEdgeBackEvent(down.id, gestureSize, eligible, firstDown = true)) return
+        if (mode == WatchEdgeBackInputMode.OUTER &&
+            !awaitUnconsumedEdgeBackEvent(down.id, gestureSize, eligible, firstDown = true)) return
         while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val event = awaitPointerEvent(pass)
             val change = event.changes.firstOrNull { it.id == down.id } ?: break
             val captured = owner
             if (!eligible() || size != gestureSize || captured != null && !handlers.isCurrent(captured) ||
                 !change.pressed && !change.previousPressed) break
             when (policy.update(change.position.x.toDouble(), change.position.y.toDouble(), change.pressed,
                 change.isConsumed, event.changes.size != 1)) {
-                WatchEdgeBackAction.WAIT -> if (!awaitUnconsumedEdgeBackEvent(down.id, gestureSize, eligible)) break
+                WatchEdgeBackAction.WAIT -> if (mode == WatchEdgeBackInputMode.OUTER &&
+                    !awaitUnconsumedEdgeBackEvent(down.id, gestureSize, eligible)) break
                 WatchEdgeBackAction.CLAIM -> {
-                    // 子级 slider、滚动和已触发长按先处理 Main；未消费的同帧 Final 才领取返回。
-                    if (!awaitUnconsumedEdgeBackEvent(down.id, gestureSize, eligible)) break
+                    // 内层 Main 已经过子控件；外层仍等 Final，避免抢走其运动。
+                    if (mode == WatchEdgeBackInputMode.OUTER &&
+                        !awaitUnconsumedEdgeBackEvent(down.id, gestureSize, eligible)) break
                     val claimChange = currentEvent.changes.single()
                     val admitted = handlers.begin() ?: break
                     owner = admitted

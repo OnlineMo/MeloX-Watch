@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +52,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.res.pluralStringResource
@@ -101,6 +103,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchStaticListItem
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackDrawing
 import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsControls
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileSelectionTrackChoice
@@ -155,6 +158,7 @@ internal fun LazyListScope.libraryContent(
     trackLyricsOffset: (@Composable () -> Unit)? = null,
     trackPlaylists: LibraryTrackPlaylistsUiState? = null,
     trackPlaylistsModel: LibraryTrackPlaylistsViewModel? = null,
+    hostOwnsHeader: Boolean = false,
 ) {
     if (fileOperations?.batch != null && fileOperationsModel != null) {
         libraryBatchContent(fileOperations, fileOperationsModel)
@@ -170,7 +174,7 @@ internal fun LazyListScope.libraryContent(
     }
     val compactBrowse = state.screen in setOf(LibraryScreen.ALL, LibraryScreen.RECENT, LibraryScreen.SEARCH)
     if (fileOperations?.single != null && fileOperationsModel != null && !isInlineTrackDeletion(state, fileOperations)) {
-        fileTrackOperationContent(fileOperations, fileOperationsModel)
+        fileTrackOperationContent(fileOperations, fileOperationsModel, hostOwnsHeader)
         return
     }
     if (state.screen == LibraryScreen.DETAIL) {
@@ -181,11 +185,11 @@ internal fun LazyListScope.libraryContent(
         if (state.detailPanel == LibraryDetailPanel.LYRICS && trackLyricsContent != null) trackLyricsContent()
         else libraryTrackDetailContent(state, model, sourceModel, commandPending, onPlay, playlistEntry,
             playlistEntryModel, fileOperations, fileOperationsModel,
-            trackLyricsSummary, trackLyricsLoading, onTrackLyrics, trackLyricsOffset, trackPlaylists, trackPlaylistsModel, trackLyricsTitle)
+            trackLyricsSummary, trackLyricsLoading, onTrackLyrics, trackLyricsOffset, trackPlaylists, trackPlaylistsModel, trackLyricsTitle, hostOwnsHeader)
         return
     }
-    if (!compactBrowse) item(key = "library:navigation") {
-        LibraryNavigation(state, model)
+    if (!compactBrowse && state.screen !in setOf(LibraryScreen.SOURCES, LibraryScreen.HISTORY, LibraryScreen.STATISTICS)) item(key = "library:navigation") {
+        LibraryNavigation(state, model, hostOwnsHeader)
         WatchNavigationRow(stringResource(R.string.playlist_entry_browse), WatchGlyph.QUEUE, onClick = onPlaylists)
         PlaylistEntryStatus(playlistEntry, playlistEntryModel)
         FileOperationsControls(if (state.canPlay && state.screen !in setOf(LibraryScreen.SOURCES, LibraryScreen.HISTORY,
@@ -295,7 +299,7 @@ internal fun LazyListScope.libraryContent(
                         onClick = { fileOperationsModel?.beginBatchFiles(page.view, FileOperationKind.DELETE_ORIGINAL) })
                 }
                 item(key = "library:batch-library", contentType = WatchStaticListItem) {
-                    LibraryNavigation(state, model)
+                    LibraryNavigation(state, model, hostOwnsHeader)
                     WatchNavigationRow(stringResource(R.string.playlist_entry_browse), WatchGlyph.QUEUE, onClick = onPlaylists)
                     PlaylistEntryStatus(playlistEntry, playlistEntryModel)
                 }
@@ -503,11 +507,13 @@ private fun LazyListScope.libraryRootContent(
 @Composable
 private fun LibraryLocalRootRow(state: LibraryUiState, onClick: () -> Unit) {
     val colors = LocalWatchThemeColors.current
+    val fonts = LocalWatchThemeFonts.current
     val compactText = LocalDensity.current.fontScale <= 1f
     val overview = state.overview
     val connect = overview?.visibleTracks == 0L
     val connectLabel = if (connect) stringResource(R.string.library_hub_connect) else null
-    val connectStyle = MaterialTheme.typography.bodyMedium
+    val connectStyle = TextStyle(fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight,
+        fontSynthesis = FontSynthesis.None, fontSize = 14.sp, lineHeight = 17.sp)
     val measurer = rememberTextMeasurer()
     val connectWidth = connectLabel?.let { text ->
         with(LocalDensity.current) { measurer.measure(AnnotatedString(text), style = connectStyle, maxLines = 1).size.width.toDp() }
@@ -531,9 +537,9 @@ private fun LibraryLocalRootRow(state: LibraryUiState, onClick: () -> Unit) {
         }
     }
     val label: @Composable (Modifier) -> Unit = { modifier ->
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(watchSpacing(2.dp))) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(watchSpacing(1.dp))) {
             Text(stringResource(R.string.library_title), color = colors.text,
-                style = MaterialTheme.typography.bodyLarge,
+                style = connectStyle.copy(fontSize = 16.sp, lineHeight = 20.sp),
                 maxLines = if (compactText) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
             val subtitle = when {
                 state.loading -> stringResource(R.string.library_loading)
@@ -542,7 +548,7 @@ private fun LibraryLocalRootRow(state: LibraryUiState, onClick: () -> Unit) {
                 else -> null
             }
             if (subtitle != null) Text(subtitle, color = colors.secondary,
-                style = MaterialTheme.typography.bodyMedium,
+                style = connectStyle,
                 maxLines = if (compactText) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -795,12 +801,14 @@ private fun LibraryPlayConfirmation(
 }
 
 @Composable
-internal fun LibraryNavigation(state: LibraryUiState, model: LibraryViewModel) {
+internal fun LibraryNavigation(state: LibraryUiState, model: LibraryViewModel, hostOwnsHeader: Boolean = false) {
     val keyboard = LocalSoftwareKeyboardController.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        WatchNavigationRow(stringResource(if (state.browseParent == LibraryLevel.ROOT)
-            R.string.watch_settings_library else R.string.library_hub_back), WatchGlyph.LIBRARY, onClick = model::showBrowseHome)
-        WatchSectionTitle(stringResource(libraryScreenTitle(state.screen)))
+        if (!hostOwnsHeader) {
+            WatchNavigationRow(stringResource(if (state.browseParent == LibraryLevel.ROOT)
+                R.string.watch_settings_library else R.string.library_hub_back), WatchGlyph.LIBRARY, onClick = model::showBrowseHome)
+            WatchSectionTitle(stringResource(libraryScreenTitle(state.screen)))
+        }
         if (state.screen == LibraryScreen.SEARCH) {
             OutlinedTextField(
                 value = state.searchDraft, onValueChange = model::updateSearch,
@@ -1058,8 +1066,21 @@ internal fun TrackArtwork(track: LibraryTrack, path: ArtworkReadPath, modifier: 
     val app = LocalContext.current.applicationContext as MeloXApplication
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var lease by remember(track.trackKey, track.location, path, revision) { mutableStateOf<ArtworkLease?>(null) }
-    LaunchedEffect(track.trackKey, track.location, path, revision, lifecycle, visible) {
-        if (!visible) return@LaunchedEffect
+    val retained = remember(track.trackKey, track.location, path, revision) { TrackArtworkDrawingPin() }
+    val drawing = LocalWatchPlaybackDrawing.current
+    val workVisible = visible && !drawing
+    // The composition pins existing pixels before cancelling their issuing coroutine.
+    if (visible && drawing && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) retained.capture(lease)
+    else if (!visible || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || lease != null && lease !== retained.lease) retained.close()
+    DisposableEffect(retained, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_DESTROY) retained.close()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); retained.close() }
+    }
+    LaunchedEffect(track.trackKey, track.location, path, revision, lifecycle, workVisible) {
+        if (!workVisible) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var acquired: ArtworkLease? = null
             try {
@@ -1074,14 +1095,34 @@ internal fun TrackArtwork(track: LibraryTrack, path: ArtworkReadPath, modifier: 
             finally { if (lease === acquired) lease = null; acquired?.close() }
         }
     }
+    val display = lease ?: retained.lease
     val description = stringResource(R.string.library_artwork, track.title)
-    Box(modifier.size(size).clip(RoundedCornerShape(cornerRadius)).watchPlaybackArtwork(lease, visible)
+    Box(modifier.size(size).clip(RoundedCornerShape(cornerRadius)).watchPlaybackArtwork(display, workVisible)
         .watchHeaderBackdropChanges().background(LocalWatchThemeColors.current.raised)
         .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
-        val image = lease?.bitmap
+        val image = display?.bitmap
         if (image == null) io.github.onlinemo.meloxwatch.ui.watch.WatchSymbol(WatchGlyph.MUSIC,
             LocalWatchThemeColors.current.text, Modifier.size(size * 0.42f))
         else Image(image.asImageBitmap(), contentDescription = null, modifier = Modifier.size(size), contentScale = ContentScale.Crop)
+    }
+}
+
+/** One additional pin retains decoded pixels; it never owns a reader, decoder or second bitmap. */
+private class TrackArtworkDrawingPin : AutoCloseable {
+    var lease by mutableStateOf<ArtworkLease?>(null)
+        private set
+    private var pin: AutoCloseable? = null
+    fun capture(current: ArtworkLease?) {
+        if (current == null || current === lease) return
+        val next = current.retain() ?: return
+        close()
+        lease = current
+        pin = next
+    }
+    override fun close() {
+        lease = null
+        pin?.close()
+        pin = null
     }
 }
 
@@ -1093,7 +1134,7 @@ private fun ArtworkRefreshControls(state: LibraryUiState, model: LibraryViewMode
         state.artworkSourceIssue?.let { LibraryText(stringResource(sourceIssueText(it)), error = true) }
         state.artworkRefreshPreview?.let { preview ->
             LibraryText(pluralStringResource(R.plurals.library_artwork_refresh_confirmation,
-                preview.targets.size, preview.targets.size))
+                libraryPluralQuantity(preview.total), preview.total))
             LibraryButton(stringResource(R.string.library_artwork_refresh_confirm), true, model::confirmArtworkRefresh)
             LibraryButton(stringResource(R.string.probe_cancel), true, model::cancelArtworkPreview)
         }
@@ -1116,9 +1157,7 @@ private fun ArtworkRefreshControls(state: LibraryUiState, model: LibraryViewMode
 
 @Composable
 internal fun LibraryText(text: String, primary: Boolean = false, error: Boolean = false) {
-    Text(text, modifier = Modifier.fillMaxWidth(),
-        style = if (primary) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
-        color = if (error) MaterialTheme.colorScheme.error else if (primary) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+    WatchText(text, primary = primary, error = error)
 }
 
 // Android selects plurals with Int. Saturation preserves en/zh categories; formatting keeps the full Long.

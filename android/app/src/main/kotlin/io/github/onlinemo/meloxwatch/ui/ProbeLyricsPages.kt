@@ -39,6 +39,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.lyricsDisplayOptions
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchLyricsPage
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchLyricsMotionDrawing
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackDrawing
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.themes.watchThemePreviewText
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -99,13 +100,14 @@ internal fun ProbeLyricsScreen(
     confirmation: @Composable (LyricsPlayState, () -> Unit) -> Unit,
 ) {
     val drawing = LocalWatchLyricsMotionDrawing.current
+    val staticDrawing = LocalWatchPlaybackDrawing.current
     Box(Modifier.fillMaxSize().drawWithContent {
         val actual = entry.uiState.value
         val play = entry.playConfirmation.state.value
         val normalReady = presented && page?.visibleNow == true && presentation?.isCurrent == true &&
-            actual.content is LyricsPageContent.Ready && !actual.loading && !actual.saving &&
+            actual.content != LyricsPageContent.Loading && !actual.loading && !actual.saving &&
             play.phase == LyricsPlayPhase.IDLE && play.issue == null
-        if (drawing == null) drawContent() else drawing.draw(this, page, normalReady)
+        if (drawing == null) drawContent() else drawing.draw(this, page, normalReady, staticDrawing)
     }) {
         ProbeLyricsScreenBody(app, page, presentation, entry, state, shape, presented,
             onBack, onOptions, onMenu, confirmation)

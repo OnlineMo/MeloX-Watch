@@ -80,11 +80,13 @@ fun LazyListScope.queueContent(
     onMutation: (QueueMutationRequest) -> Unit,
     isPlaying: Boolean = false,
     artworkPath: ArtworkReadPath = ArtworkReadPath.SYSTEM_THUMBNAIL,
+    modeFeedbackInToast: Boolean = false,
 ) {
+    val editMessage = state.editMessage.takeUnless { modeFeedbackInToast && it == QueueEditMessage.MODE_SAVED }
     // Saver 保存索引/偏移，状态有无不能改变歌曲行前的固定 item 数量。
     item(key = "queue:status") {
         if (state.loading || !state.hasLoaded || state.failure != null || state.showingPreviousData ||
-            state.editMessage != null || playbackCommandPending || state.artistPhase == QueueArtistPhase.FAILED
+            editMessage != null || playbackCommandPending || state.artistPhase == QueueArtistPhase.FAILED
         ) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.showingPreviousData) {
                 QueueText(stringResource(R.string.queue_previous_data), primary = true)
@@ -103,7 +105,7 @@ fun LazyListScope.queueContent(
                 QueueButton(stringResource(R.string.queue_reload), !state.loading, model::retry)
             }
             if (playbackCommandPending) QueueText(stringResource(R.string.queue_command_pending))
-            state.editMessage?.let { QueueText(stringResource(editMessageText(it)), primary = true) }
+            editMessage?.let { QueueText(stringResource(editMessageText(it)), primary = true) }
         }
     }
     val snapshot = state.snapshot

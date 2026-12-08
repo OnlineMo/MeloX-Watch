@@ -21,7 +21,7 @@ internal data class WatchEdgeBackGeometry(
     val heightPx: Double,
     val edgeWidthPx: Double,
     val circle: WatchEdgeBackCircle? = null,
-    val completionDistancePx: Double = widthPx * 0.3,
+    val completionDistancePx: Double = widthPx * 0.5,
 ) {
     val isValid: Boolean get() = widthPx.isFinite() && heightPx.isFinite() && edgeWidthPx.isFinite() &&
         completionDistancePx.isFinite() && widthPx > 0.0 && heightPx > 0.0 && edgeWidthPx > 0.0 &&
@@ -81,8 +81,8 @@ internal class WatchEdgeBackPointerPolicy(
                 val heldDistance = lastPressedDistance
                 // A release may retreat, but its position jump cannot extend the held visual drag.
                 lastPressedDistance = minOf(heldDistance, horizontal.coerceAtLeast(0.0))
-                return if (heldDistance >= geometry.completionDistancePx &&
-                    horizontal >= geometry.completionDistancePx) WatchEdgeBackAction.COMPLETE else WatchEdgeBackAction.CANCEL
+                return if (heldDistance > geometry.completionDistancePx &&
+                    horizontal > geometry.completionDistancePx) WatchEdgeBackAction.COMPLETE else WatchEdgeBackAction.CANCEL
             }
             lastPressedDistance = horizontal.coerceAtLeast(0.0)
             return WatchEdgeBackAction.DRAG

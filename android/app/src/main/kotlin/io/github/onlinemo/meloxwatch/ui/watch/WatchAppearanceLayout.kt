@@ -12,12 +12,18 @@ import kotlin.math.sqrt
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
-/** Only application layout changes. System density/fontScale and minimum hit areas stay authoritative. */
+/** 应用尺度调整视觉尺寸和间距；系统 density、fontScale 与最小触控区保持权威。 */
 @Composable
 fun watchSpacing(value: Dp): Dp = value * LocalWatchAppearance.current.scale
 
 @Composable
-fun watchRowMinimum(): Dp = maxOf(48.dp, watchSpacing(52.dp))
+fun watchIconSize(value: Dp): Dp = value * LocalWatchAppearance.current.scale
+
+@Composable
+fun watchControlSize(value: Dp): Dp = maxOf(48.dp, value * LocalWatchAppearance.current.scale)
+
+@Composable
+fun watchRowMinimum(): Dp = watchControlSize(52.dp)
 
 /**
  * 完整窗口圆几何使用窗口像素，不能由 IME 缩小后的可视区重建。

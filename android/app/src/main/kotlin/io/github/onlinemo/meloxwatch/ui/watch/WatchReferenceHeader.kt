@@ -98,6 +98,7 @@ internal fun WatchReferenceHeader(
     rightLabel: String? = null,
     rightGlyph: WatchGlyph = WatchGlyph.VOLUME,
     rightEnabled: Boolean = true,
+    rightIconColor: Color? = null,
     onRight: (() -> Unit)? = null,
     centeredClock: Boolean = onRight != null,
 ) {
@@ -126,7 +127,8 @@ internal fun WatchReferenceHeader(
             visualSize = disc, visualOffset = DpOffset(-inward, upward), onClick = { if (visible) onLeft() })
         if (rightLabel != null && onRight != null) WatchCircleButton(rightLabel, rightGlyph,
             modifier = Modifier.absoluteOffset(screenWidth - left - disc - targetInset - inward, top - targetInset - upward),
-            enabled = rightEnabled, visualSize = disc, visualOffset = DpOffset(inward, upward), onClick = { if (visible) onRight() })
+            enabled = rightEnabled, iconColor = rightIconColor, visualSize = disc,
+            visualOffset = DpOffset(inward, upward), onClick = { if (visible) onRight() })
 
         val clockWidth = maxOf(48.dp, minOf(48.dp * maxOf(1f, LocalDensity.current.fontScale), screenWidth * 0.45f))
         val clockLeft = if (round || centeredClock) (screenWidth - clockWidth) / 2f else screenWidth - 16.dp - clockWidth

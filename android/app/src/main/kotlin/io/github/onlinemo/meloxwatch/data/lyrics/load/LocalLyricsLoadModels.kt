@@ -8,6 +8,7 @@ import io.github.onlinemo.meloxwatch.data.local.ObservedCandidate
 import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
 import io.github.onlinemo.meloxwatch.data.lyrics.EmbeddedLyricsCandidate
 import io.github.onlinemo.meloxwatch.data.lyrics.EmbeddedLyricsDiagnostic
+import io.github.onlinemo.meloxwatch.data.lyrics.EmbeddedLyricsIssue
 import io.github.onlinemo.meloxwatch.data.lyrics.EmbeddedLyricsLimits
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsDocument
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsEncodingChoice
@@ -132,6 +133,7 @@ data class LyricsLoadFailure(
     val sourceIssue: SourceReadIssue? = null,
     val libraryIssue: LibraryIssue? = null,
     val parseIssue: LyricsParseIssue? = null,
+    val embeddedIssue: EmbeddedLyricsIssue? = null,
 )
 
 sealed interface LocalLyricsLoadResult {

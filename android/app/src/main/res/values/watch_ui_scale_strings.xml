@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_appearance_ui_scale_title">Whole app interface scale</string>
+    <string name="watch_appearance_ui_scale_saved">Saved: %1$d%%</string>
+    <string name="watch_appearance_ui_scale_defaults">Restore scale to 100%</string>
+</resources>

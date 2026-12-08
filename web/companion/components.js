@@ -120,7 +120,9 @@ export function companionShell(page, tabs, current, { configured, connected, tra
       icon(item.glyph, 21), element('span', {}, item.title),
       (item.id === 'connect' && connected || item.id === 'transfer' && transferring) && element('span', { className: `tab-dot ${item.id === 'connect' ? 'connected' : ''}`, 'aria-hidden': true })))),
     element('button', { type: 'button', className: 'tabsearch', 'aria-label': '搜索手表曲库', onclick: search, disabled: searchDisabled }, icon('search', 22)));
-  return [element('header', { className: 'desktop-header' }, element('div', { className: 'brand' }, element('span', { className: 'brand-mark' }, icon('watch', 22)), 'MeloX 手机伴侣'), element('span', { className: 'preview-label' }, configured ? '本地连接' : '界面预览')),
+  return [element('header', { className: 'desktop-header' }, element('div', { className: 'brand' }, element('span', { className: 'brand-mark' }, icon('watch', 22)), 'MeloX 手机伴侣'),
+    element('nav', { className: 'preview-links', 'aria-label': '预览外框' }, element('span', { className: 'preview-label' }, configured ? '本地连接' : '界面预览'),
+      element('a', { className: 'repository-link', href: 'https://github.com/OnlineMo/MeloX-Watch', target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer' }, 'GitHub'))),
     element('div', { className: 'app-shell' }, element('span', { className: 'phone-notch', 'aria-hidden': true }), element('div', { className: 'phone-screen' }, page, navigation))];
 }
 

@@ -17,7 +17,6 @@
     <string name="prefs_rotary_direction">Crown direction</string>
     <string name="prefs_rotary_volume">Media volume</string>
     <string name="prefs_rotary_seek">Playback position</string>
-    <string name="prefs_rotary_track">Previous / next track</string>
     <string name="prefs_rotary_normal">Normal direction</string>
     <string name="prefs_rotary_reversed">Reverse direction</string>
     <string name="prefs_rotary_haptics">Crown vibration</string>

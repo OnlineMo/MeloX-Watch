@@ -5,6 +5,8 @@ package io.github.onlinemo.meloxwatch.playback.resources.metadata
  * moov 可扩大搜索范围；generic peek 上限在 reset 之后才触发，因此另在 header 返回前准入。
  */
 internal class Mp4SniffAdmission(start: Long) : ContainerAdmission {
+    var matchesInput = true
+        private set
     private var expectedHeader = start
     private var largeStart = -1L
     private var largeType: String? = null
@@ -39,7 +41,9 @@ internal class Mp4SniffAdmission(start: Long) : ContainerAdmission {
     private fun atom(start: Long, type: String, size: Long, header: Int, length: Long) {
         admit(size >= header)
         val end = boundedAdd(start, size)
-        admit(length < 0 || end <= length)
+        // Sniffing tries MP4 before other containers. A non-MP4 prefix can describe an
+        // impossible atom extent; keep that trial false while still guarding later allocations.
+        if (length >= 0 && end > length) matchesInput = false
         admit(++atoms <= MetadataLimits.ATOMS, MetadataAdmissionIssue.RESOURCE_LIMIT)
         if (type == "ftyp") {
             admit(size <= 4096, MetadataAdmissionIssue.RESOURCE_LIMIT)

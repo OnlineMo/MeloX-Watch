@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_ui_version">Version</string>
+    <string name="watch_ui_available_space">Available space</string>
+    <string name="watch_ui_last_cache_clear">Last cache cleanup</string>
+    <string name="watch_ui_cleanup">Cleanup</string>
+    <plurals name="watch_ui_storage_files">
+        <item quantity="one">%1$d file</item>
+        <item quantity="other">%1$d files</item>
+    </plurals>
+</resources>

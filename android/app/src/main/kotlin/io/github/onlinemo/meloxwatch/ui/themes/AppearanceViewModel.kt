@@ -289,7 +289,48 @@ class AppearanceViewModel(
     }
     fun showPreview(value: Boolean): Boolean = edit { it.copy(previewing = value) }
 
+    fun setLowPowerMode(enabled: Boolean): Boolean = edit {
+        it.copy(draftAppearance = it.draftAppearance.copy(lowPowerMode = enabled), appearanceIssue = null)
+    }
+
+    fun setAutoLowPower(enabled: Boolean): Boolean = edit {
+        it.copy(draftAppearance = it.draftAppearance.copy(autoLowPower = enabled), appearanceIssue = null)
+    }
+
+    fun setLowPowerThresholdPercent(value: Int): Boolean {
+        if (value !in 5..50 || value % 5 != 0) return false
+        return edit {
+            it.copy(draftAppearance = it.draftAppearance.copy(lowPowerThresholdPercent = value), appearanceIssue = null)
+        }
+    }
+
+    fun setGlobalHapticsEnabled(enabled: Boolean): Boolean = edit {
+        it.copy(draftAppearance = it.draftAppearance.copy(globalHapticsEnabled = enabled), appearanceIssue = null)
+    }
+
+    fun setAlwaysOnDisplay(enabled: Boolean): Boolean = edit {
+        it.copy(draftAppearance = it.draftAppearance.copy(alwaysOnDisplay = enabled), appearanceIssue = null)
+    }
+
+    fun setTheaterMode(enabled: Boolean): Boolean = edit {
+        it.copy(draftAppearance = it.draftAppearance.copy(theaterMode = enabled), appearanceIssue = null)
+    }
+
     fun resetAppearanceDraft(): Boolean = changeAppearance(AppearanceOptions())
+
+    fun decreaseInterfaceScaleDraft(): Boolean = adjustInterfaceScaleDraft(-5)
+    fun increaseInterfaceScaleDraft(): Boolean = adjustInterfaceScaleDraft(5)
+
+    /** 缩放恢复只修改尺度，保留同一草稿中的语言、边距和播放显示选项。 */
+    fun resetInterfaceScaleDraft(): Boolean = edit {
+        it.copy(draftAppearance = it.draftAppearance.copy(scalePercent = 100), appearanceIssue = null)
+    }
+
+    private fun adjustInterfaceScaleDraft(delta: Int): Boolean = edit {
+        it.copy(draftAppearance = it.draftAppearance.copy(
+            scalePercent = (it.draftAppearance.scalePercent + delta).coerceIn(85, 120)), appearanceIssue = null)
+    }
+
     fun resetBackgroundDraft(): Boolean {
         val token = withEditorLock {
             if (!canEdit()) return false
@@ -825,7 +866,17 @@ class AppearanceViewModel(
             val options = current.draftAppearance
             val legacy = arrayListOf(revision.toString(), options.scalePercent.toString(), options.horizontalMarginDp.toString(),
                 options.verticalMarginDp.toString(), options.compactPlaybackTitle.toString(), options.lyricsKeepBright.toString(), options.language.name)
-            if (!options.dynamicBlurEnabled) arrayListOf("4").apply {
+            if (!options.hasLegacyDisplayPolicy || options.queueAfterLyrics) arrayListOf(if (options.queueAfterLyrics) "7" else "6").apply {
+                addAll(legacy); add(options.shrinkPaused.toString()); add(options.showArtist.toString())
+                add(options.showVolumeButton.toString()); add(options.dynamicBlurEnabled.toString())
+                add(options.lowPowerMode.toString()); add(options.autoLowPower.toString()); add(options.lowPowerThresholdPercent.toString())
+                add(options.globalHapticsEnabled.toString()); add(options.alwaysOnDisplay.toString()); add(options.theaterMode.toString())
+                if (options.queueAfterLyrics) add("true")
+            } else if (!options.hasLegacyPowerMode) arrayListOf("5").apply {
+                addAll(legacy); add(options.shrinkPaused.toString()); add(options.showArtist.toString())
+                add(options.showVolumeButton.toString()); add(options.dynamicBlurEnabled.toString())
+                add(options.lowPowerMode.toString()); add(options.autoLowPower.toString()); add(options.lowPowerThresholdPercent.toString())
+            } else if (!options.dynamicBlurEnabled) arrayListOf("4").apply {
                 addAll(legacy); add(options.shrinkPaused.toString()); add(options.showArtist.toString())
                 add(options.showVolumeButton.toString()); add("false")
             } else if (options.hasLegacyPlaybackDisplay) legacy else arrayListOf(if (options.showVolumeButton) "2" else "3").apply {
@@ -859,9 +910,9 @@ class AppearanceViewModel(
 
     private fun restoredAppearance(): Pair<Long, AppearanceOptions>? {
         return try {
-            val stored = restoredValues(KEY_APPEARANCE, 7, 10, 11, 12) ?: return null
+            val stored = restoredValues(KEY_APPEARANCE, 7, 10, 11, 12, 15, 18, 19) ?: return null
             val extended = stored.size != 7
-            val version = when (stored.size) { 12 -> "4"; 11 -> "3"; else -> "2" }
+            val version = when (stored.size) { 19 -> "7"; 18 -> "6"; 15 -> "5"; 12 -> "4"; 11 -> "3"; else -> "2" }
             if (extended && stored[0] != version) return null
             val values = if (extended) stored.subList(1, 8) else stored
             val revision = values[0].toLong().takeIf { it >= 0L } ?: return null
@@ -869,7 +920,14 @@ class AppearanceViewModel(
                 values[4].toBooleanStrict(), values[5].toBooleanStrict(), AppLanguage.valueOf(values[6]),
                 if (extended) stored[8].toBooleanStrict() else false, if (extended) stored[9].toBooleanStrict() else true,
                 if (stored.size >= 11) stored[10].toBooleanStrict() else true,
-                if (stored.size == 12) stored[11].toBooleanStrict() else true)
+                if (stored.size >= 12) stored[11].toBooleanStrict() else true,
+                if (stored.size >= 15) stored[12].toBooleanStrict() else false,
+                if (stored.size >= 15) stored[13].toBooleanStrict() else true,
+                if (stored.size >= 15) stored[14].toInt() else 20,
+                if (stored.size >= 18) stored[15].toBooleanStrict() else true,
+                if (stored.size >= 18) stored[16].toBooleanStrict() else true,
+                if (stored.size >= 18) stored[17].toBooleanStrict() else false,
+                if (stored.size == 19) stored[18].toBooleanStrict() else false)
         } catch (_: IllegalArgumentException) { null }
     }
 

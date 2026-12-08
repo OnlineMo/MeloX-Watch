@@ -18,6 +18,7 @@ import io.github.onlinemo.meloxwatch.data.local.SourceReadException
 import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
 import io.github.onlinemo.meloxwatch.data.lyrics.EmbeddedLyricsCandidate
 import io.github.onlinemo.meloxwatch.data.lyrics.EmbeddedLyricsDiagnostic
+import io.github.onlinemo.meloxwatch.data.lyrics.EmbeddedLyricsIssue
 import io.github.onlinemo.meloxwatch.data.lyrics.EmbeddedLyricsReader
 import io.github.onlinemo.meloxwatch.data.lyrics.LocalLyricsParser
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsDocument
@@ -87,7 +88,7 @@ class LocalLyricsLoader internal constructor(
                                 candidate = match,
                                 requirePersistedRead = audio.source.grant.persistedRead == ObservedCapability.AVAILABLE,
                             ), LyricsSourceOrigin.SAME_NAME_LRC)
-                        } else readEmbedded(request, audio, null)
+                        } else readEmbedded(request, audio, null, automaticFallback = true)
                     }
                 }
             }
@@ -256,7 +257,12 @@ class LocalLyricsLoader internal constructor(
         ), document, emptyList(), emptyList(), accounted)
     }
 
-    private suspend fun readEmbedded(request: LyricsLoadRequest, audio: LocalReadDescriptor, candidateId: String?): Acquisition {
+    private suspend fun readEmbedded(
+        request: LyricsLoadRequest,
+        audio: LocalReadDescriptor,
+        candidateId: String?,
+        automaticFallback: Boolean = false,
+    ): Acquisition {
         val limits = requestLimits(request)
         checkCurrent(request)
         if (candidateId != null && request.binding.documentIdentity != null && request.binding.documentIdentity != candidateId) {
@@ -279,11 +285,21 @@ class LocalLyricsLoader internal constructor(
         }
         checkCurrent(request)
         if (!result.metadataComplete || result.accountedBytes == null) {
+            // An automatic probe of an audio container without a supported tag header is absence;
+            // an explicit embedded selection and malformed supported metadata still report failure.
+            if (automaticFallback && result.diagnostics.singleOrNull()?.issue == EmbeddedLyricsIssue.UNSUPPORTED_CONTAINER) {
+                throw EmbeddedLoadException(result.diagnostics, LyricsLoadIssue.NO_LYRICS)
+            }
             throw EmbeddedLoadException(result.diagnostics)
         }
         val candidate = if (candidateId == null) result.defaultCandidate else result.candidates.firstOrNull { it.source.candidateId == candidateId }
         if (candidate == null) {
-            throw EmbeddedLoadException(result.diagnostics, if (candidateId == null) LyricsLoadIssue.NO_LYRICS else LyricsLoadIssue.DOCUMENT_MISMATCH)
+            val issue = when {
+                candidateId != null -> LyricsLoadIssue.DOCUMENT_MISMATCH
+                result.diagnostics.isNotEmpty() -> LyricsLoadIssue.EMBEDDED_FAILED
+                else -> LyricsLoadIssue.NO_LYRICS
+            }
+            throw EmbeddedLoadException(result.diagnostics, issue)
         }
         val origin = if (candidate.document.kind == LyricsKind.SYNCHRONIZED) LyricsSourceOrigin.EMBEDDED_SYNCHRONIZED
             else LyricsSourceOrigin.EMBEDDED_PLAIN_TEXT
@@ -370,7 +386,7 @@ class LocalLyricsLoader internal constructor(
     ): LocalLyricsLoadResult.Unavailable = LocalLyricsLoadResult.Unavailable(request.binding, failure, siblingStatus, diagnostics)
 
     private class EmbeddedLoadException(val diagnostics: List<EmbeddedLyricsDiagnostic>, issue: LyricsLoadIssue = LyricsLoadIssue.EMBEDDED_FAILED) :
-        Exception(issue.name) { val failure = LyricsLoadFailure(issue) }
+        Exception(issue.name) { val failure = LyricsLoadFailure(issue, embeddedIssue = diagnostics.lastOrNull()?.issue) }
 
     companion object {
         /** Reuse the app's provider IO/sources instance; do not create a second acquisition channel. */

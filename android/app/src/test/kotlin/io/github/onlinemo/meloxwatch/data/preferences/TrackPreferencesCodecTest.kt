@@ -1,6 +1,7 @@
 package io.github.onlinemo.meloxwatch.data.preferences
 
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import io.github.onlinemo.meloxwatch.model.PlaybackControlsPreferences
 import io.github.onlinemo.meloxwatch.model.RotaryAction
 import io.github.onlinemo.meloxwatch.model.UserPreferences
@@ -19,6 +20,12 @@ class TrackPreferencesCodecTest {
         assertNull(decoded.recovery)
         assertTrue(decoded.canWrite)
         assertTrue(decoded.isCanonical)
+        val disabled = stored.toMutablePreferences().apply {
+            this[booleanPreferencesKey("rotary_enabled")] = false
+        }
+        assertEquals(false, PreferencesCodec.decode(disabled).preferences.controls.rotaryEnabled)
+        assertEquals(disabled.asMap(), PreferencesCodec.encode(PreferencesCodec.decode(disabled).preferences)
+            .toMutablePreferences().apply { this[intPreferencesKey("schema_version")] = 7 }.asMap())
     }
 
     @Test fun oldNativeSchemasRecoverAPrematureTrackValueWithoutDiscardingOtherValidFields() {
@@ -44,6 +51,7 @@ class TrackPreferencesCodecTest {
 
     @Test fun trackWritesSchemaEightUsingTheOriginalFieldSet() {
         val original = UserPreferences()
+        assertTrue(original.controls.rotaryEnabled)
         val track = original.copy(controls = original.controls.copy(rotaryAction = RotaryAction.TRACK))
         val stored = PreferencesCodec.encode(track)
         assertEquals(8, stored[intPreferencesKey("schema_version")])

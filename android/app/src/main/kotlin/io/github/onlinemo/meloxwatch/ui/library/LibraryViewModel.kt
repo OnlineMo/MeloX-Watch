@@ -38,6 +38,7 @@ import io.github.onlinemo.meloxwatch.data.preferences.PreferencesWriteResult
 import io.github.onlinemo.meloxwatch.data.queue.QueueStoreException
 import io.github.onlinemo.meloxwatch.data.queue.QueueStoreIssue
 import io.github.onlinemo.meloxwatch.model.LibraryLayout
+import io.github.onlinemo.meloxwatch.model.CoverRefreshScope
 import io.github.onlinemo.meloxwatch.model.LibraryListContext
 import io.github.onlinemo.meloxwatch.model.LibrarySort
 import io.github.onlinemo.meloxwatch.model.LibrarySortField
@@ -52,6 +53,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -158,6 +160,7 @@ data class LibraryUiState(
     val artworkRevision: Long = 0L,
     val visibleArtworkCount: Int = 0,
     val artworkSourceIssue: SourceReadIssue? = null,
+    val coverRefreshScope: CoverRefreshScope = CoverRefreshScope.CURRENT,
     val playPreparing: Boolean = false,
     val playDraft: LibraryPlayDraft? = null,
     val playIssue: LibraryIssue? = null,
@@ -195,7 +198,8 @@ class LibraryViewModel internal constructor(
     constructor(application: Application, saved: SavedStateHandle) : this(application, saved, (application as MeloXApplication).library)
 
     private val app = application as MeloXApplication
-    private val mutableState = MutableStateFlow(restoredState())
+    private val mutableState = MutableStateFlow(restoredState().copy(coverRefreshScope = CoverRefreshScope.entries
+        .firstOrNull { it.name == saved.get<String>("library.artwork.scope") } ?: CoverRefreshScope.CURRENT))
     val uiState = mutableState.asStateFlow()
     private val mutableNavigation = MutableStateFlow(LibraryNavigationOwner())
     internal val navigation = mutableNavigation.asStateFlow()
@@ -217,10 +221,14 @@ class LibraryViewModel internal constructor(
     private var playJob: Job? = null
     private var displayNameJob: Job? = null
     private var detailFactsJob: Job? = null
-    private val refreshOwner = lazy { ArtworkRefreshController(app.artworks, app.localProviderIo, viewModelScope) }
+    private val refreshOwner = lazy { ArtworkRefreshController(app.artworks, app.localProviderIo, viewModelScope,
+        library, app.localSources::validateRead) }
     private val refresh get() = refreshOwner.value
     private var visibleArtwork = emptyList<LibraryTrack>()
     private var lastArtworkCompletion: String? = null
+    private var artworkSettingsVisible = false
+    private var artworkSettingsOwner: Any? = null
+    private var artworkSettingsObserver: Job? = null
     private var view: LibraryViewToken? = null
     private var searchOrigin: LibrarySearchOrigin? = null
     private val groupOrigins = restoredGroupOrigins()
@@ -265,12 +273,7 @@ class LibraryViewModel internal constructor(
                 launch {
                     observeVisible(visibilityToken) { refresh.state.collect { result ->
                         if (!isVisible(visibilityToken)) return@collect
-                        val terminal = result?.phase in setOf(ArtworkRefreshPhase.COMPLETED, ArtworkRefreshPhase.CANCELLED,
-                            ArtworkRefreshPhase.PAUSED_BACKGROUND, ArtworkRefreshPhase.FAILED)
-                        val changed = terminal && result?.refreshId != lastArtworkCompletion
-                        if (changed) lastArtworkCompletion = result?.refreshId
-                        mutableState.update { it.copy(artworkRefresh = result,
-                            artworkRevision = it.artworkRevision + if (changed) 1L else 0L) }
+                        acceptArtworkResult(result)
                     } }
                 }
                 launch {
@@ -337,7 +340,10 @@ class LibraryViewModel internal constructor(
         view = null
         artworkJob?.cancel(); artworkJob = null
         visibleArtwork = emptyList()
-        if (refreshOwner.isInitialized()) refresh.onBackground()
+        if (refreshOwner.isInitialized() && !artworkSettingsVisible) {
+            cancelArtworkPreview()
+            refresh.onBackground()
+        }
         mutableState.update { it.copy(loading = false, showingPreviousData = it.page != null, sortEdit = null,
             displayNameEdit = null, displayNameIssue = null,
             artworkPreparing = false, artworkRefreshPreview = null, visibleArtworkCount = 0) }
@@ -715,6 +721,8 @@ class LibraryViewModel internal constructor(
 
     override fun onCleared() {
         mutableNavigation.value.retire()
+        cancelArtworkPreview()
+        if (refreshOwner.isInitialized()) refresh.onBackground()
         super.onCleared()
     }
 
@@ -951,7 +959,7 @@ class LibraryViewModel internal constructor(
     }
 
     fun prepareArtworkRefresh() {
-        if (!visible || artworkJob?.isActive == true) return
+        if (!visible || artworkJob?.isCompleted == false || mutableState.value.artworkRefreshPreview != null) return
         val targets = visibleArtwork.toList()
         if (targets.isEmpty() || targets.size > 32) {
             mutableState.update { it.copy(issue = LibraryIssue.INVALID_INPUT) }
@@ -979,10 +987,102 @@ class LibraryViewModel internal constructor(
         }
     }
 
-    fun cancelArtworkPreview() { mutableState.update { it.copy(artworkRefreshPreview = null) } }
+    private fun acceptArtworkResult(result: ArtworkRefreshState?) {
+        val terminal = result?.phase in setOf(ArtworkRefreshPhase.COMPLETED, ArtworkRefreshPhase.CANCELLED,
+            ArtworkRefreshPhase.PAUSED_BACKGROUND, ArtworkRefreshPhase.FAILED)
+        val changed = terminal && result?.refreshId != lastArtworkCompletion
+        if (changed) lastArtworkCompletion = result?.refreshId
+        mutableState.update { it.copy(artworkRefresh = result,
+            artworkRevision = it.artworkRevision + if (changed) 1L else 0L) }
+    }
+
+    fun onArtworkSettingsVisible(owner: Any) {
+        if (artworkSettingsVisible && artworkSettingsOwner === owner) return
+        artworkSettingsObserver?.cancel()
+        artworkSettingsOwner = owner
+        artworkSettingsVisible = true
+        refresh.onForeground()
+        artworkSettingsObserver = viewModelScope.launch {
+            refresh.state.collect { if (artworkSettingsVisible && artworkSettingsOwner === owner) acceptArtworkResult(it) }
+        }
+    }
+
+    fun onArtworkSettingsHidden(owner: Any) {
+        if (!artworkSettingsVisible || artworkSettingsOwner !== owner) return
+        artworkSettingsOwner = null
+        artworkSettingsVisible = false
+        artworkSettingsObserver?.cancel(); artworkSettingsObserver = null
+        if (!visible) {
+            cancelArtworkPreview()
+            refresh.onBackground()
+        }
+    }
+
+    /** Only the scope survives Activity recreation; confirmation and work never replay. */
+    fun chooseCoverRefreshScope(value: CoverRefreshScope) {
+        if (!artworkSettingsVisible || mutableState.value.artworkPreparing || mutableState.value.artworkRefreshPreview != null ||
+            mutableState.value.artworkRefresh?.phase in setOf(ArtworkRefreshPhase.RUNNING, ArtworkRefreshPhase.STOPPING)) return
+        saved["library.artwork.scope"] = value.name
+        mutableState.update { it.copy(coverRefreshScope = value) }
+    }
+
+    fun prepareArtworkRange() {
+        if ((!visible && !artworkSettingsVisible) || artworkJob?.isCompleted == false ||
+            mutableState.value.artworkRefreshPreview != null) return
+        val state = mutableState.value
+        if (state.coverRefreshScope == CoverRefreshScope.CURRENT && state.searchIdle) {
+            mutableState.update { it.copy(issue = LibraryIssue.INVALID_INPUT) }
+            return
+        }
+        val token = generation
+        val query = if (state.coverRefreshScope == CoverRefreshScope.ALL) LibraryQuery() else state.query
+        mutableState.update { it.copy(artworkPreparing = true, issue = null, artworkSourceIssue = null) }
+        artworkJob = viewModelScope.launch {
+            var prepared: ArtworkRefreshRequest? = null
+            var presented = false
+            try {
+                app.requireBackupStorageReady()
+                library.initialize()
+                val current = when (val stored = app.preferences.state.first { it !is PreferencesState.Loading }) {
+                    is PreferencesState.Ready -> stored.preferences
+                    is PreferencesState.Unavailable -> stored.lastKnown ?: state.preferences
+                    PreferencesState.Loading -> state.preferences
+                }
+                prepared = refresh.prepareRange(query, current.librarySorts.getValue(state.context), state.coverRefreshScope,
+                    current.artworkReadPath)
+                currentCoroutineContext().ensureActive()
+                if ((visible || artworkSettingsVisible) && token == generation) {
+                    mutableState.update { it.copy(artworkRefreshPreview = prepared, preferences = current) }
+                    presented = true
+                }
+            } catch (error: CancellationException) { throw error }
+            catch (error: SourceReadException) {
+                if ((visible || artworkSettingsVisible) && token == generation) mutableState.update { it.copy(artworkSourceIssue = error.issue) }
+            } catch (error: ArtworkException) {
+                if ((visible || artworkSettingsVisible) && token == generation) mutableState.update { it.copy(issue =
+                    if (error.issue == ArtworkIssue.BUSY) LibraryIssue.BUSY else LibraryIssue.SOURCE_UNAVAILABLE) }
+            } catch (error: Exception) {
+                if ((visible || artworkSettingsVisible) && token == generation) fail(error)
+            } finally {
+                try { if (!presented) prepared?.let { withContext(NonCancellable) { refresh.discardPreview(it.refreshId) } } }
+                catch (error: Exception) { if (visible || artworkSettingsVisible) fail(error) }
+                finally { if (token == generation) mutableState.update { it.copy(artworkPreparing = false) } }
+            }
+        }
+    }
+
+    fun cancelArtworkPreview() {
+        artworkJob?.cancel()
+        val preview = mutableState.value.artworkRefreshPreview
+        mutableState.update { it.copy(artworkRefreshPreview = null, artworkPreparing = false) }
+        if (preview != null && refreshOwner.isInitialized()) viewModelScope.launch(NonCancellable) {
+            try { refresh.discardPreview(preview.refreshId) }
+            catch (error: Exception) { if (visible || artworkSettingsVisible) fail(error) }
+        }
+    }
     fun confirmArtworkRefresh() {
         val preview = mutableState.value.artworkRefreshPreview ?: return
-        if (!visible || artworkJob?.isActive == true) return
+        if ((!visible && !artworkSettingsVisible) || artworkJob?.isCompleted == false) return
         artworkJob = viewModelScope.launch {
             try { refresh.start(preview); mutableState.update { it.copy(artworkRefreshPreview = null) } }
             catch (error: CancellationException) { throw error }
@@ -996,6 +1096,7 @@ class LibraryViewModel internal constructor(
 
     private fun stopArtworkForNavigation() {
         cancelPlay()
+        cancelArtworkPreview()
         artworkJob?.cancel(); artworkJob = null
         visibleArtwork = emptyList()
         if (refreshOwner.isInitialized()) { refresh.onBackground(); if (visible) refresh.onForeground() }

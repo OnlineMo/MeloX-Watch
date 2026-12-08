@@ -32,6 +32,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
@@ -61,7 +63,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
-/** Preview is a drawing state; it cannot authorize a smaller or stale control. */
+/** Input belongs to a current visible control with a usable touch area. */
 internal class WatchItemInteraction(val enabled: Boolean, private val readCurrent: () -> Boolean) {
     fun allowsInput(): Boolean = enabled && readCurrent()
 }
@@ -282,8 +284,20 @@ private data class WatchListGeometry(
         if (!card || !scales(measuredHeight)) 1f
         else watchReferenceRowAlpha(rawAt(origin.y + offset + presentedHeight / 2.0, measuredHeight))
 
-    fun fullSizeAt(measuredHeight: Int, offset: Int, card: Boolean): Boolean =
-        !card || !scales(measuredHeight) || rawAt(origin.y + offset + measuredHeight / 2.0, measuredHeight) > 0.985
+    fun hasTouchArea(bounds: Rect, minimum: Float): Boolean {
+        val left = maxOf(bounds.left, origin.x)
+        val right = minOf(bounds.right, origin.x + width)
+        val top = maxOf(bounds.top, origin.y)
+        val bottom = minOf(bounds.bottom, origin.y + height)
+        if (right - left < minimum || bottom - top < minimum) return false
+        // A square nearest the physical circle center gives the widest usable clipped area.
+        val touchTop = (circle.centerY - minimum / 2f).coerceIn(top, bottom - minimum)
+        val distance = maxOf(kotlin.math.abs(touchTop - circle.centerY),
+            kotlin.math.abs(touchTop + minimum - circle.centerY))
+        if (distance >= circle.radius) return false
+        val halfChord = sqrt(circle.radius * circle.radius - distance * distance)
+        return minOf(right, circle.centerX + halfChord) - maxOf(left, circle.centerX - halfChord) >= minimum
+    }
 }
 
 private class WatchRowDrawFrame {
@@ -318,17 +332,33 @@ internal fun WatchTransformingList(
     val after = with(density) { contentPadding.calculateBottomPadding().roundToPx().toFloat() }
     val minimumRowHeight = with(density) { watchRowMinimum().roundToPx() }
     var origin by remember { mutableStateOf<Offset?>(null) }
+    val window = LocalWindowInfo.current.containerSize
+    var savedOrigin by rememberSaveable { mutableStateOf<FloatArray?>(null) }
     val owner = remember(state, ownerKey) { Any() }
     DisposableEffect(state, owner, visible) {
         onDispose { state.detach(owner) }
     }
     BoxWithConstraints(modifier.onGloballyPositioned { coordinates ->
         val next = coordinates.positionInWindow()
-        if (coordinates.isAttached && next.x.isFinite() && next.y.isFinite() && origin != next) origin = next
+        if (coordinates.isAttached && next.x.isFinite() && next.y.isFinite()) {
+            if ((visible || origin == null) && origin != next) origin = next
+            if (visible && isPresentedNow() && next.x >= 0f && next.y >= 0f &&
+                next.x + coordinates.size.width <= window.width + 1f &&
+                next.y + coordinates.size.height <= window.height + 1f) {
+                val recorded = floatArrayOf(next.x, next.y, coordinates.size.width.toFloat(), coordinates.size.height.toFloat(),
+                    window.width.toFloat(), window.height.toFloat(), density.density, density.fontScale, direction.ordinal.toFloat())
+                if (savedOrigin?.contentEquals(recorded) != true) savedOrigin = recorded
+            }
+        }
     }) {
         val width = constraints.maxWidth.toFloat()
         val height = constraints.maxHeight.toFloat()
-        val actualOrigin = origin
+        // A returning page uses its measured geometry immediately, with the same saved list anchor.
+        val restoredOrigin = savedOrigin?.takeIf { record -> record.size == 9 && record.all { it.isFinite() } &&
+            record[2] == width && record[3] == height && record[4] == window.width.toFloat() && record[5] == window.height.toFloat() &&
+            record[6] == density.density && record[7] == density.fontScale && record[8] == direction.ordinal.toFloat()
+        }?.let { Offset(it[0], it[1]) }
+        val actualOrigin = origin ?: restoredOrigin
         val leftPadding = with(density) { contentPadding.calculateLeftPadding(direction).roundToPx().toFloat() }
         val rightPadding = with(density) { contentPadding.calculateRightPadding(direction).roundToPx().toFloat() }
         val itemWidth = (width - leftPadding - rightPadding).coerceAtLeast(0f)
@@ -340,7 +370,7 @@ internal fun WatchTransformingList(
         }
         val viewport = remember(actualOrigin, constraints, contentPadding, density, direction) { Any() }
         val needsGeometry = allowTransform && !reduceMotion && density.fontScale <= 1f
-        val transform = visible && needsGeometry && geometry != null
+        val transform = needsGeometry && geometry != null
         val sourceContent = watchHeaderBackdropListContent(state, visible,
             if (transform) Alignment.Start else horizontalAlignment,
             watchToastBackdropListContent(state, visible, content))
@@ -417,16 +447,26 @@ private fun WatchTransformingItem(
     content: @Composable () -> Unit,
 ) {
     val frame = remember(state, index, key, geometry, card) { WatchRowDrawFrame() }
-    fun currentFullSize(): Boolean {
+    var coordinates by remember(state, index, key, geometry, card) { mutableStateOf<LayoutCoordinates?>(null) }
+    var placedBounds by remember(state, index, key, geometry, card) { mutableStateOf<Rect?>(null) }
+    val minimumTouchTarget = with(LocalDensity.current) { 48.dp.toPx() }
+    fun liveBounds(): Rect? {
+        val placed = coordinates?.takeIf { it.isAttached } ?: return null
+        return try { placed.boundsInWindow() } catch (_: IllegalStateException) { null }
+    }
+    fun currentVisibleControl(bounds: Rect?): Boolean {
         if (!state.transforms || !state.matchesGeometry(geometry) || !isPresentedNow()) return false
         val current = state.transformed.layoutInfo.visibleItems.firstOrNull { it.index == index } ?: return false
-        return (key == null || key == current.key) && current.measuredHeight > 0 &&
-            (current.contentType !== WatchStaticListItem) == card && current.transformedHeight == current.measuredHeight &&
-            geometry.fullSizeAt(current.measuredHeight, current.offset, card)
+        if ((key != null && key != current.key) || current.measuredHeight <= 0 ||
+            (current.contentType !== WatchStaticListItem) != card) return false
+        if (coordinates?.isAttached != true || bounds == null || !state.itemVisible(current.key, bounds)) return false
+        return !card || (current.transformedHeight >= minimumTouchTarget && geometry.hasTouchArea(bounds, minimumTouchTarget))
     }
-    val enabled by remember(state, index, key, geometry, isPresentedNow, card) { derivedStateOf { currentFullSize() } }
-    val interaction = remember(enabled, state, index, key, geometry, isPresentedNow, card) {
-        WatchItemInteraction(enabled, ::currentFullSize)
+    val enabled by remember(state, index, key, geometry, isPresentedNow, card, minimumTouchTarget) {
+        derivedStateOf { currentVisibleControl(placedBounds) }
+    }
+    val interaction = remember(enabled, state, index, key, geometry, isPresentedNow, card, minimumTouchTarget) {
+        WatchItemInteraction(enabled) { currentVisibleControl(liveBounds()) }
     }
     val transformed = with(itemScope) {
         Modifier.transformedHeight { measured, progress -> geometry.height(measured, progress, card) }
@@ -454,7 +494,13 @@ private fun WatchTransformingItem(
         val center = (geometry.circle.centerX - geometry.origin.x).coerceIn(half, size.width - half)
         translationX = center - size.width / 2f
     }
-    Column(Modifier.fillMaxWidth().then(transformed)
+    Column(Modifier.fillMaxWidth().then(transformed).onGloballyPositioned { placed ->
+        if (placed.isAttached) {
+            if (coordinates !== placed) coordinates = placed
+            val bounds = liveBounds()
+            if (placedBounds != bounds) placedBounds = bounds
+        }
+    }
         .then(if (enabled) Modifier else Modifier.clearAndSetSemantics { })) {
         CompositionLocalProvider(LocalWatchItemInteraction provides interaction, content = content)
     }

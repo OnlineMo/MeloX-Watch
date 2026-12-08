@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_settings_local_files">Local files</string>
+    <string name="watch_settings_local_list">Local list</string>
+    <string name="watch_settings_volume">Volume</string>
+    <string name="watch_controls_volume_help_round">Tap the volume button to show the volume arc on the watch bezel. If the crown is assigned to another action, it temporarily adjusts volume and returns after 3 seconds without input.</string>
+    <string name="watch_controls_volume_help_square">Tap the volume button to open the draggable volume track. If the crown is assigned to another action, it temporarily adjusts volume and returns after 3 seconds without input.</string>
+    <string name="watch_controls_compact_title_help">Hiding brackets only changes the player title. The full name remains available in track details.</string>
+    <string name="watch_settings_speed_format">%1$.2f×</string>
+    <string name="watch_power_auto_active">Enabled automatically for low battery</string>
+    <string name="watch_power_effects_help">Disables glass and background blur, uses a black player background, removes lyrics blur and glow, limits lyrics to 30 frames per second, and stops always-on display.</string>
+    <string name="watch_power_auto">Enable automatically at low battery</string>
+    <string name="watch_power_threshold">Enable threshold</string>
+    <string name="watch_power_auto_help">Turns on when the battery reaches the threshold. A mode enabled automatically turns off when the battery rises above it.</string>
+</resources>

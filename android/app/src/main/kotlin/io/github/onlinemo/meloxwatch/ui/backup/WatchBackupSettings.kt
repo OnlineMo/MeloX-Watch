@@ -49,6 +49,8 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchCheckRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPreferenceFoot
 import io.github.onlinemo.meloxwatch.ui.watch.WatchReferenceHeader
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPageTopFade
 import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdropSource
@@ -196,15 +198,16 @@ private fun LazyListScope.backupStatus(state: BackupUiState, actions: BackupUiAc
 }
 
 private fun LazyListScope.backupHome(state: BackupUiState, actions: BackupUiActions, left: Dp, width: Dp) {
-    backupItem("home-intro", left, width) { WatchText(stringResource(R.string.backup_ui_home_intro)) }
+    backupItem("home-intro", left, width) { WatchPreferenceFoot(stringResource(R.string.backup_ui_home_intro)) }
     backupItem("export", left, width) {
-        WatchActionRow(stringResource(R.string.backup_ui_export), enabled = state.canEdit, primary = true, onClick = actions.beginExport)
+        WatchNavigationRow(stringResource(R.string.backup_ui_export), WatchGlyph.BACKUP, enabled = state.canEdit, onClick = actions.beginExport)
     }
     backupItem("restore", left, width) {
-        WatchActionRow(stringResource(R.string.backup_ui_restore), enabled = state.canEdit, onClick = actions.beginRestore)
+        WatchNavigationRow(stringResource(R.string.backup_ui_restore), WatchGlyph.DOWNLOAD,
+            enabled = state.canEdit, disclosure = false, onClick = actions.beginRestore)
     }
     backupItem("missing", left, width) {
-        WatchActionRow(stringResource(R.string.backup_ui_missing), enabled = state.canEdit, onClick = actions.showMissing)
+        WatchNavigationRow(stringResource(R.string.backup_ui_missing), WatchGlyph.SEARCH, enabled = state.canEdit, onClick = actions.showMissing)
     }
 }
 

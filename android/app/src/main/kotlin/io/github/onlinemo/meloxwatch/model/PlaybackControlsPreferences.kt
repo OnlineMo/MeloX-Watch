@@ -6,7 +6,7 @@ enum class ProgressGestureMode { DRAG_TO_COMMIT, TAP_TO_SEEK }
 
 /** Saved controls never start playback or a timer; those require a separate current-session command. */
 data class PlaybackControlsPreferences(
-    val rotaryEnabled: Boolean = false,
+    val rotaryEnabled: Boolean = true,
     val rotaryAction: RotaryAction = RotaryAction.MEDIA_VOLUME,
     val rotaryOrientation: RotaryOrientation = RotaryOrientation.NORMAL,
     val rotaryHaptics: Boolean = false,

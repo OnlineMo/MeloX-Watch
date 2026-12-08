@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.AbsoluteAlignment
@@ -67,6 +68,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
@@ -93,6 +95,7 @@ import io.github.onlinemo.meloxwatch.R
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
+import kotlin.math.abs
 
 private data class WatchPagerPosition(val settled: Int, val current: Int, val scrolling: Boolean)
 
@@ -103,6 +106,9 @@ internal fun WatchPlaybackPages(
     enabled: Boolean,
     onPage: (ProbePage) -> Unit,
     presented: Boolean = true,
+    selected: Boolean = true,
+    queueAfterLyrics: Boolean = false,
+    onQueueDrawing: (Boolean) -> Unit = {},
     presentationOwner: Any? = null,
     bindPresentation: ((() -> ProbePageSelectionSnapshot) -> ProbePageRuntime.SelectionBinding?)? = null,
     onPresentationBound: (ProbePageRuntime.SelectionBinding) -> Unit = {},
@@ -112,10 +118,14 @@ internal fun WatchPlaybackPages(
     onMotionSettled: (ProbePage) -> Unit = {},
     content: @Composable (ProbePage, Boolean) -> Unit,
 ) {
-    val pages = remember { listOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS) }
+    val pages = remember(queueAfterLyrics) {
+        if (queueAfterLyrics) listOf(ProbePage.PLAYBACK, ProbePage.LYRICS, ProbePage.QUEUE)
+        else listOf(ProbePage.QUEUE, ProbePage.PLAYBACK, ProbePage.LYRICS)
+    }
+    val currentPages by rememberUpdatedState(pages)
     val currentOnPage by rememberUpdatedState(onPage)
     val currentRoute by rememberUpdatedState(page)
-    val currentPresented by rememberUpdatedState(presented)
+    val currentPresented by rememberUpdatedState(presented && selected)
     val currentEnabled by rememberUpdatedState(enabled)
     val currentExternalMotion by rememberUpdatedState(isExternalMotion)
     val currentMotionStarted by rememberUpdatedState(onMotionStarted)
@@ -123,24 +133,28 @@ internal fun WatchPlaybackPages(
     val currentBindPresentation by rememberUpdatedState(bindPresentation)
     val currentOnBound by rememberUpdatedState(onPresentationBound)
     val currentOnRetired by rememberUpdatedState(onPresentationRetired)
+    val pageStates = rememberSaveableStateHolder()
     val pager = rememberPagerState(initialPage = pages.indexOf(page).coerceAtLeast(0), pageCount = { pages.size })
-    var synchronizedRoute by remember { mutableStateOf<ProbePage?>(null) }
+    var synchronizedRoute by remember(pages) { mutableStateOf<ProbePage?>(null) }
+    var placedOrder by remember(pager) { mutableStateOf(pages) }
     var selectionBinding by remember(pager) { mutableStateOf<ProbePageRuntime.SelectionBinding?>(null) }
     if (!presented || page !in pages) {
         // Retain pager position, but remove observers, adjacent layouts and accessibility nodes.
         Box(Modifier.fillMaxSize().clearAndSetSemantics { })
         return
     }
-    DisposableEffect(pager, presentationOwner) {
-        val exact = currentBindPresentation?.invoke {
+    DisposableEffect(pager, presentationOwner, selected, pages) {
+        val exact = if (selected) currentBindPresentation?.invoke {
             val currentIndex = pager.currentPage
             ProbePageSelectionSnapshot(
                 route = pages.getOrNull(currentIndex) ?: ProbePage.HOME,
-                current = currentIndex in pages.indices && currentPresented,
+                current = currentIndex in pages.indices && currentPresented && currentPages == pages && placedOrder == pages &&
+                    synchronizedRoute == currentRoute && pages.getOrNull(currentIndex) == currentRoute,
                 settled = pager.settledPage == currentIndex,
-                scrolling = pager.isScrollInProgress || currentExternalMotion(),
+                scrolling = pager.isScrollInProgress && (pager.currentPageOffsetFraction != 0f ||
+                    pager.currentPage != pager.settledPage) || currentExternalMotion(),
             )
-        }
+        } else null
         val retiredCallback = currentOnRetired
         selectionBinding = exact
         exact?.let(currentOnBound)
@@ -153,17 +167,28 @@ internal fun WatchPlaybackPages(
             synchronizedRoute = null
         }
     }
-    val motion = remember(pager, selectionBinding) {
+    SideEffect {
+        if (selected && placedOrder != pages) {
+            // Dataset reordering keeps the route key and its saved scroll state. Reposition in
+            // the next measure, before any old physical index can publish another route.
+            currentMotionStarted()
+            selectionBinding?.invalidate()
+            pager.requestScrollToPage(pages.indexOf(page).coerceAtLeast(0))
+            placedOrder = pages
+        }
+    }
+    val motion = remember(pager, selectionBinding, pages) {
         WatchPagerMotionRetirement(selectionBinding,
-            canSwipe = { currentPresented && currentEnabled && !currentExternalMotion() },
+            canSwipe = { currentPresented && currentEnabled && currentPages == pages && placedOrder == pages && !currentExternalMotion() },
             onMotionStarted = { currentMotionStarted() },
             onMotionFinished = {
-                if (!pager.isScrollInProgress && !currentExternalMotion()) {
+                if (currentPages == pages && placedOrder == pages && !pager.isScrollInProgress && !currentExternalMotion()) {
                     pages.getOrNull(pager.settledPage)?.let(currentMotionSettled)
                 }
             })
     }
-    LaunchedEffect(page, pager, selectionBinding) {
+    LaunchedEffect(page, pager, selectionBinding, selected, pages) {
+        if (!selected) return@LaunchedEffect
         val exactSelection = selectionBinding
         val target = pages.indexOf(page)
         if (target < 0) return@LaunchedEffect
@@ -181,10 +206,11 @@ internal fun WatchPlaybackPages(
             // A real user gesture can cancel a programmatic scroll. Its later settlement remains
             // navigable; a route/window replacement cannot acknowledge this abandoned request.
             if (currentCoroutineContext().isActive && currentPresented && currentRoute == page &&
-                selectionBinding === exactSelection) synchronizedRoute = page
+                selectionBinding === exactSelection && currentPages == pages && placedOrder == pages) synchronizedRoute = page
         }
     }
-    LaunchedEffect(pager, selectionBinding) {
+    LaunchedEffect(pager, selectionBinding, selected, pages) {
+        if (!selected) return@LaunchedEffect
         val exactSelection = selectionBinding
         snapshotFlow { synchronizedRoute to WatchPagerPosition(pager.settledPage, pager.currentPage, pager.isScrollInProgress || currentExternalMotion()) }
             .distinctUntilChanged().collect { (acknowledgedRoute, position) ->
@@ -193,7 +219,7 @@ internal fun WatchPlaybackPages(
                 motion.recheckIdle(pager.isScrollInProgress)
                 // A queued observation may predate external navigation. Recheck current intent
                 // and actual pager state before publishing a route, rather than undo that request.
-                if (!currentPresented || currentExternalMotion() || currentRoute !in pages || acknowledgedRoute != synchronizedRoute ||
+                if (!currentPresented || currentExternalMotion() || currentPages != pages || placedOrder != pages || currentRoute !in pages || acknowledgedRoute != synchronizedRoute ||
                     synchronizedRoute != currentRoute ||
                     position.scrolling || position.current != position.settled ||
                     pager.isScrollInProgress || pager.currentPage != position.current || pager.settledPage != position.settled) {
@@ -204,13 +230,33 @@ internal fun WatchPlaybackPages(
                 if (settled != currentRoute) currentOnPage(settled)
             }
     }
-    HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().nestedScroll(motion), userScrollEnabled = enabled && !currentExternalMotion(),
-        beyondViewportPageCount = 0) { index ->
+    val currentQueueDrawing by rememberUpdatedState(onQueueDrawing)
+    LaunchedEffect(pager, selectionBinding, selected, pages) {
+        if (!selected) return@LaunchedEffect
+        try {
+            snapshotFlow {
+                currentPresented && currentPages == pages && placedOrder == pages && !currentExternalMotion() && pager.isScrollInProgress &&
+                    abs(pages.indexOf(ProbePage.QUEUE) - pager.currentPage - pager.currentPageOffsetFraction) < 1f
+            }.distinctUntilChanged().collect { currentQueueDrawing(it) }
+        } finally { currentQueueDrawing(false) }
+    }
+    HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().nestedScroll(motion), userScrollEnabled = selected && enabled && !currentExternalMotion(),
+        beyondViewportPageCount = 0, key = { pages[it] }) { index ->
         val current = pages[index]
-        val active = presented && current == page && pager.settledPage == index && pager.currentPage == index &&
-            !pager.isScrollInProgress && !currentExternalMotion()
-        val drawing = presented && !currentExternalMotion()
-        CompositionLocalProvider(LocalWatchPlaybackDrawing provides drawing) { content(current, active) }
+        val moving = pager.isScrollInProgress && (pager.currentPageOffsetFraction != 0f || pager.currentPage != pager.settledPage)
+        val active = presented && selected && current == page && pager.settledPage == index && pager.currentPage == index &&
+            !moving && !currentExternalMotion()
+        val drawing = presented && !currentExternalMotion() &&
+            abs(index - pager.currentPage - pager.currentPageOffsetFraction) < 1f
+        // The selected input host survives its own edge claim. Its owners are inactive while
+        // the parent replays the pinned graph, so this declares no additional reads or ticks.
+        if (drawing || current == page && currentExternalMotion()) {
+            // Conditional drawing can retire a child before its pager key moves. Preserve only
+            // its saveable UI values under the semantic route; hidden owners remain disposed.
+            pageStates.SaveableStateProvider(current.name) {
+                CompositionLocalProvider(LocalWatchPlaybackDrawing provides true) { content(current, active) }
+            }
+        } else Box(Modifier.fillMaxSize().clearAndSetSemantics { })
     }
 }
 
@@ -319,11 +365,13 @@ internal fun WatchNowPlayingPage(
     val statusActive = statusText != null
     val titleStyle = TextStyle(color = colors.text, fontSize = 15.5.sp, lineHeight = 19.5.sp,
         fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight, fontSynthesis = FontSynthesis.None)
-    val artistStyle = TextStyle(color = if (statusActive) colors.text else colors.secondary,
+    val artistStyle = TextStyle(color = colors.secondary,
         fontSize = if (round) 14.sp else 14.5.sp, lineHeight = 17.sp,
-        fontFamily = if (statusActive) fonts.originalFamily else fonts.translationFamily,
-        fontWeight = if (statusActive) FontWeight.SemiBold else fonts.translationWeight,
-        fontFeatureSettings = if (statusActive) "tnum" else null, fontSynthesis = FontSynthesis.None)
+        fontFamily = fonts.translationFamily, fontWeight = fonts.translationWeight,
+        platformStyle = PlatformTextStyle(includeFontPadding = false), fontSynthesis = FontSynthesis.None)
+    val statusStyle = artistStyle.copy(color = colors.text, fontFamily = fonts.originalFamily,
+        fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+    val displayedArtistStyle = if (statusActive) statusStyle else artistStyle
     val captionHorizontal = watchSpacing(4.dp)
     val captionVertical = watchSpacing(2.dp)
     val captionShape = RoundedCornerShape(watchSpacing(4.dp))
@@ -334,9 +382,13 @@ internal fun WatchNowPlayingPage(
             overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = windowSize.width.coerceAtLeast(1)))
             .size.height.toDp().value
     }
-    val artistHeight = displayedArtist?.let {
-        with(density) {
-            measurer.measure(AnnotatedString(it), style = artistStyle, maxLines = 1,
+    val statusMetrics = listOf(stringResource(R.string.watch_volume_percent, 100),
+        stringResource(R.string.watch_volume_preview_percent, 100), stringResource(R.string.watch_volume_unknown),
+        stringResource(R.string.watch_playback_position_status, "00:00", "00:00"))
+    // 歌手和临时数值共用一个固定行。音量进入不能因另一字体的 padding 改选整页布局。
+    val artistHeight = with(density) {
+        (listOf(artist.orEmpty() to artistStyle) + statusMetrics.map { it to statusStyle }).maxOf { (text, style) ->
+            measurer.measure(AnnotatedString(text), style = style, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = windowSize.width.coerceAtLeast(1)))
                 .size.height.toDp().value
         }
@@ -383,13 +435,24 @@ internal fun WatchNowPlayingPage(
                 snapshotFlow { geometry == null || listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0 }
                     .distinctUntilChanged().collect { currentPriorityCallback(it) }
             }
+            val headerHeight = if (round) maxWidth * 0.1575f + watchSpacing(37.dp) else watchSpacing(60.dp)
+            val headerBackdrop = rememberWatchHeaderBackdrop(headerHeight, listState, reference != null && visible)
+            LaunchedEffect(headerBackdrop, listState, visible) {
+                if (!visible) return@LaunchedEffect
+                val exactBackdrop = headerBackdrop?.takeUnless { it.native } ?: return@LaunchedEffect
+                snapshotFlow {
+                    Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
+                        listState.layoutInfo.visibleItemsInfo.map { Triple(it.index, it.offset, it.size) })
+                }.distinctUntilChanged().collect { exactBackdrop.noteLayout() }
+            }
             // One focus scope includes the fixed volume controls and the scrolling page.
             val pageWidth = maxWidth
             val pageHeight = maxHeight
             Box(Modifier.fillMaxSize().watchRotaryInput(visible, "playback", onInputFocus) { event ->
                 if (!listHasPriority && onRotaryPlayback(event)) true else scrollRotary(event)
             }) {
-                LazyColumn(Modifier.fillMaxSize(), state = listState,
+                WatchHeaderBackdropSource(headerBackdrop) {
+                LazyColumn(Modifier.fillMaxSize().watchHeaderBackdropChanges(), state = listState,
                     contentPadding = PaddingValues(top = if (geometry == null) before else 0.dp,
                         bottom = if (reference != null) 0.dp else after),
                     verticalArrangement = Arrangement.spacedBy(gap), horizontalAlignment = AbsoluteAlignment.Left) {
@@ -416,7 +479,7 @@ internal fun WatchNowPlayingPage(
                                             .width(slot.width.dp).then(if (reference == null) Modifier.clip(captionShape)
                                                 .background(colors.surface) else Modifier)
                                             .then(if (statusActive) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
-                                        style = artistStyle.copy(textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        style = displayedArtistStyle.copy(textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 if (reference != null) Box(Modifier.fillMaxSize()) {
                                     transport(geometry.centerSize.dp, true, geometry.referenceTransport)
@@ -438,7 +501,7 @@ internal fun WatchNowPlayingPage(
                                 if (displayedArtist != null) BasicText(displayedArtist, Modifier.fillMaxWidth().clip(captionShape).background(colors.surface)
                                     .padding(horizontal = captionHorizontal, vertical = captionVertical)
                                     .then(if (statusActive) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
-                                    style = artistStyle.copy(textAlign = TextAlign.Center))
+                                    style = displayedArtistStyle.copy(textAlign = TextAlign.Center))
                             }
                         }
                     }
@@ -448,7 +511,9 @@ internal fun WatchNowPlayingPage(
                             verticalArrangement = Arrangement.spacedBy(gap), content = content)
                     }
                 }
+                }
                 if (reference != null) {
+                    WatchPageTopFade(headerHeight, headerBackdrop, tintOpacity = 0f)
                     val topLabel = stringResource(R.string.watch_scroll_to_top)
                     WatchReferenceHeader(null, round, visible, menuLabel, leftGlyph = WatchGlyph.QUEUE,
                         onLeft = onMenu, clockDescription = { "$it, $topLabel" },
@@ -489,7 +554,7 @@ private fun WatchPlaybackProgressTrace(
     if (!round && geometry.artwork == null) return
     val colors = LocalWatchThemeColors.current
     var originInWindow by remember { mutableStateOf<Offset?>(null) }
-    Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }
+    Canvas(Modifier.fillMaxSize().watchHeaderBackdropChanges().clearAndSetSemantics { }
         .onGloballyPositioned { coordinates ->
             val origin = coordinates.positionInWindow()
             if (origin != originInWindow) originInWindow = origin

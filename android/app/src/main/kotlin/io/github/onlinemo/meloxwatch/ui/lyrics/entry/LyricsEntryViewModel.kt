@@ -6,6 +6,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.onlinemo.meloxwatch.data.library.LibraryException
+import io.github.onlinemo.meloxwatch.data.lyrics.EmbeddedLyricsIssue
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsClockMapping
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsEncodingChoice
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsKind
@@ -1516,6 +1517,19 @@ private fun LyricsLoadFailure.content(): LyricsPageContent = when (issue) {
     LyricsLoadIssue.INPUT_TOO_LARGE, LyricsLoadIssue.MEMORY_LIMIT, LyricsLoadIssue.READ_LIMIT -> LyricsPageContent.Failed(LyricsPageFailure.INPUT_LIMIT)
     LyricsLoadIssue.PARSE_FAILED -> LyricsPageContent.Failed(if (parseIssue in setOf(LyricsParseIssue.INVALID_ENCODING,
         LyricsParseIssue.ENCODING_MISMATCH, LyricsParseIssue.UNSUPPORTED_ENCODING)) LyricsPageFailure.INVALID_ENCODING else LyricsPageFailure.READ_FAILED)
-    LyricsLoadIssue.EMBEDDED_FAILED -> LyricsPageContent.Failed(LyricsPageFailure.UNSUPPORTED)
+    LyricsLoadIssue.EMBEDDED_FAILED -> LyricsPageContent.Failed(when (embeddedIssue) {
+        EmbeddedLyricsIssue.UNSUPPORTED_CONTAINER, EmbeddedLyricsIssue.UNSUPPORTED_ID3_VERSION,
+        EmbeddedLyricsIssue.UNSUPPORTED_ID3_TAG_FLAGS, EmbeddedLyricsIssue.UNSUPPORTED_ID3_FRAME_FLAGS,
+        EmbeddedLyricsIssue.UNSUPPORTED_TIMESTAMP_FORMAT, EmbeddedLyricsIssue.UNSUPPORTED_SYLT_CONTENT -> LyricsPageFailure.UNSUPPORTED
+        EmbeddedLyricsIssue.INVALID_ENCODING -> LyricsPageFailure.INVALID_ENCODING
+        EmbeddedLyricsIssue.METADATA_TOO_LARGE, EmbeddedLyricsIssue.LYRICS_INPUT_TOO_LARGE,
+        EmbeddedLyricsIssue.TOO_MANY_STRUCTURES, EmbeddedLyricsIssue.TOO_MANY_CANDIDATES,
+        EmbeddedLyricsIssue.TOO_MANY_LINES, EmbeddedLyricsIssue.TOO_MANY_TIMED_LINES,
+        EmbeddedLyricsIssue.TOO_MANY_WORD_EVENTS, EmbeddedLyricsIssue.LINE_TOO_LONG,
+        EmbeddedLyricsIssue.MEMORY_LIMIT, EmbeddedLyricsIssue.READ_LIMIT -> LyricsPageFailure.INPUT_LIMIT
+        EmbeddedLyricsIssue.READ_PERMISSION_DENIED -> LyricsPageFailure.PERMISSION_REQUIRED
+        null -> LyricsPageFailure.UNSUPPORTED
+        else -> LyricsPageFailure.READ_FAILED
+    })
     else -> LyricsPageContent.Failed(LyricsPageFailure.READ_FAILED)
 }

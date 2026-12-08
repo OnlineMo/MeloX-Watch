@@ -97,6 +97,7 @@ internal class ServicePlaybackOwner(
         val system: SystemMediaPlayerAdapter? = null,
         val awaitCueResources: suspend () -> Unit = {},
     ) {
+        val outputMute = PlaybackOutputMute({ player.volume }, { player.volume = it })
         private val release = ScheduledPlaybackRelease(releaseGuard, releaseLease, player,
             closeOperations = { media3?.close() },
             afterNativeRelease = awaitCueResources,
@@ -150,6 +151,8 @@ internal class ServicePlaybackOwner(
     private val outputSafety: ServicePlaybackOutputSafety = ServicePlaybackOutputSafety(outputDevices, ::pauseForOutputSafety,
         onInventoryChanged = outputSelection::devicesChanged)
     val outputSafetyState get() = outputSafety.state
+    private var theaterMode = false
+    private var outputPolicyFailed = false
     private var active: Backend? = createInitialBackend()
     private var coordinator: QueuePlaybackCoordinator? = null
     private var listening: ServiceListeningObserver? = null
@@ -286,12 +289,32 @@ internal class ServicePlaybackOwner(
 
     fun requestPlay(): Boolean {
         checkMain()
-        if (!hasUsableBackend || !preferencesInitialized || !outputSafety.requestPlay()) return false
+        if (!hasUsableBackend || outputPolicyFailed || !preferencesInitialized || !outputSafety.requestPlay()) return false
         val accepted = focus.requestPlay()
         if (accepted) _state.value = _state.value.copy(issue =
             if (active?.kind == currentPreferences.playbackBackend) null else PlaybackBackendIssue.SWITCH_FAILED)
         active?.let(::updateRouteGate)
         return accepted
+    }
+
+    fun setTheaterMode(value: Boolean): Boolean {
+        checkMain()
+        if (closed) return false
+        theaterMode = value
+        return try {
+            active?.outputMute?.setMuted(value)
+            outputPolicyFailed = false
+            if (_state.value.issue == PlaybackBackendIssue.OUTPUT_POLICY_FAILED) {
+                _state.value = _state.value.copy(issue = null)
+            }
+            true
+        } catch (_: RuntimeException) {
+            outputPolicyFailed = true
+            userPause()
+            coordinator?.pauseForInterruption()
+            report(PlaybackBackendIssue.OUTPUT_POLICY_FAILED)
+            false
+        }
     }
 
     fun confirmOutput(token: String): Boolean {
@@ -712,6 +735,8 @@ internal class ServicePlaybackOwner(
                 awaitCueResources = { withTimeout(5000L) { dataSources.awaitCueRetirement() } })
             try {
                 platform.initializePlatform()
+                backend.outputMute.setMuted(theaterMode)
+                outputPolicyFailed = false
                 backend
             } catch (error: Exception) {
                 try { backend.releaseLater() }
@@ -746,6 +771,8 @@ internal class ServicePlaybackOwner(
                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                     .setAudioOffloadPreferences(TrackSelectionParameters.AudioOffloadPreferences.Builder()
                         .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED).build()).build()
+                backend.outputMute.setMuted(theaterMode)
+                outputPolicyFailed = false
                 backend
             } catch (error: Exception) {
                 try { backend.releaseLater() }

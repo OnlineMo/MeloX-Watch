@@ -73,6 +73,8 @@ import io.github.onlinemo.meloxwatch.playback.resources.StreamingQuality
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
@@ -132,15 +134,15 @@ internal fun LazyListScope.onlineContent(state: OnlineUiState, model: OnlineView
                     model.open(OnlineCatalogKind.PLAYLISTS)
                 } }
             } else if (!sharedSearch) {
-                item { WatchActionRow(stringResource(R.string.online_playlists), enabled = !state.busy) { model.open(OnlineCatalogKind.PLAYLISTS) } }
-                item { WatchActionRow(stringResource(R.string.online_liked), enabled = !state.busy) { model.open(OnlineCatalogKind.LIKED) } }
-                item { WatchActionRow(stringResource(R.string.online_daily), enabled = !state.busy) { model.open(OnlineCatalogKind.DAILY) } }
-                item { WatchActionRow(stringResource(R.string.online_search), enabled = !state.busy, onClick = model::showSearch) }
+                item { WatchNavigationRow(stringResource(R.string.online_playlists), WatchGlyph.QUEUE, enabled = !state.busy) { model.open(OnlineCatalogKind.PLAYLISTS) } }
+                item { WatchNavigationRow(stringResource(R.string.online_liked), WatchGlyph.HEART_FILLED, enabled = !state.busy) { model.open(OnlineCatalogKind.LIKED) } }
+                item { WatchNavigationRow(stringResource(R.string.online_daily), WatchGlyph.MUSIC, enabled = !state.busy) { model.open(OnlineCatalogKind.DAILY) } }
+                item { WatchNavigationRow(stringResource(R.string.online_search), WatchGlyph.SEARCH, enabled = !state.busy, onClick = model::showSearch) }
                 if (state.account.account != null) item {
                     WatchActionRow(stringResource(R.string.online_sign_out), enabled = !state.busy, onClick = model::showLogoutConfirmation)
                 }
             }
-            onMetingSettings?.let { open -> item { WatchActionRow(stringResource(R.string.online_meting), onClick = open) } }
+            onMetingSettings?.let { open -> item { WatchNavigationRow(stringResource(R.string.online_meting), WatchGlyph.SETTINGS, onClick = open) } }
         }
         OnlineScreen.LOGIN -> {
             state.login.grid?.let { grid -> item(key = "online:qr:${state.login.generation}") { WatchQrCode(grid) } }

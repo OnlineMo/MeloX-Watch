@@ -1,12 +1,14 @@
 # LP-05 Media3 元数据分配准入
 
-状态：源码 wrapper/factory 与 35 个测试定义；Kotlin/JVM/Android 编译、测试、lint、云端 APK、设备和原 AC 全部 `NOT_RUN`。本文不把准入上限或测试定义当作设备支持、PSS、耗电和完整格式验收。
+状态：当前 wrapper/factory 包含 38 个测试定义（既有 35 个＋本次 3 个）。既有 35 个已纳入稳定 Debug 源码 `6bda2fb7c925d51125632f28d3e846689feb9385`、[run47927483085](https://github.com/OnlineMo/MeloX-Watch/actions/runs/47927483085)/attempt1 的 3735 项完整测试通过记录。本次 3 个工厂发现案例仍待云端执行；当前增量源码对应的 APK、设备及原 AC 仍未验收。本文不把准入上限、测试定义或既有云端记录当作设备支持、PSS、耗电和完整格式验收。
 
 Media3 的 extractor 会在 app 收到 `Metadata` 以前创建 tag、block、packet、atom 和内部表。提取后的 `Metadata.length` 检查不能保护这些分配。此增量在原 `DefaultMediaSourceFactory` 中注入 `BoundedExtractorsFactory`，继续使用同一 DataSource、队列、backend 与 session，没有新增播放器、网络客户端、线程、账号依赖或原文件写入。
 
 `ForwardingExtractorInput` 同时覆盖有/无 `allowEndOfInput` 的 read/peek/advance overload。逻辑 peek 窗口在 `DefaultExtractorInput.ensureSpaceForPeek` 之前限制；header 返回给 extractor 前检查其长度，完整 payload 返回给内部解析器前检查嵌套计数。EOF/false 返回也检查取消。阻塞提供者是否能硬中断仍须真实设备证据。
 
 工厂保留 delegate 的 MIME/URI 顺序、subtitle/config 返回值及 `getUnderlyingImplementation`；后者保留 `BundledExtractorsAdapter` 对 MP3 `disableSeeking` 的识别。丢弃的未审读 extractor 由创建方释放。当前接入采用默认 bundled flags；SEF、motion-photo、视频、加密、外部扩展 extractor 的独立语法没有由此获得准入结论。
+
+无文件后缀或 MIME 提示的 content URI 仍按同一工厂顺序逐个 sniff。MP4 试探中，普通非 MP4 前缀形成的 atom 跨度若超过已知输入长度，只使该次试探不匹配；不会在实际 MP3、WAV、FLAC、Ogg 或 ADTS 提取器取得机会前终止整个选择。该状态不跳过后续 header 准入，`ftyp` 的4096字节上限、`moov` 的整数增长边界、atom 数和通用 peek 上限保持；即使 delegate 认出 QuickTime 标记，已失配的跨度也不能返回成功。三个新增定义使用自生成字节驱动真实工厂选择、样本输出及已知长度下的错误 QuickTime 标记；源码定义、云端执行和精确 APK 的实际播放分别记录。
 
 ## 准入路径与错误
 
@@ -57,7 +59,7 @@ Media3 精确版本 `1.8.0`，对应 [androidx/media source commit](https://gith
 
 固定 1.8.0 的 Vorbis book 方法是 `skipBook`，没有旧版 `new int[entries]`；当前准入保护的是循环、signed skip 与真实 payload extent，不把旧版数组形状写成现有事实。MP4 和 Ogg 私有 I/O 形状不是 public API 的通用保证；升级必须重新审读并运行本包回归。
 
-35 个定义使用固定 SDK 26：真实 extractor lifecycle/sniff/read/sample/seek，普通 PCM WAV、MPEG/多版本 ID3、CRC FLAC/comments/PNG picture、Ogg 三种 codec、Ogg 两阶段零点 replay、audio-only M4A/mdta/freeform、1700 个小 fragment、ADTS 两种 header 与夹带 ID3；另覆盖短恶意 header/count/picture/lacing/ESDS/cover、retained peaks、重复表、factory 转发与 EOF 取消。fixture 为源码自生成，不导入录音；sample 输出不冒充 MediaCodec 解码、系统 backend、真实声音或设备验收。
+当前 38 个定义使用固定 SDK 26：真实 extractor lifecycle/sniff/read/sample/seek，普通 PCM WAV、MPEG/多版本 ID3、CRC FLAC/comments/PNG picture、Ogg 三种 codec、Ogg 两阶段零点 replay、audio-only M4A/mdta/freeform、1700 个小 fragment、ADTS 两种 header 与夹带 ID3；另覆盖短恶意 header/count/picture/lacing/ESDS/cover、retained peaks、重复表、factory 转发与 EOF 取消。本次新增不透明 content URI 经真实 `BundledExtractorsAdapter` 的工厂选择、共享 peek 复位与样本输出案例，以及已知长度下的错误 QuickTime 标记拒绝；这 3 个定义尚待云端执行。fixture 为源码自生成，不导入录音；sample 输出不冒充 MediaCodec 解码、系统 backend、真实声音或设备验收。
 
 `DEPRECATION` / `OVERRIDE_DEPRECATION` 仅用于固定 `ExtractorsFactory` 已弃用配置入口及其最小测试 override；准确接口在 source jar 核对，仓库 `allWarningsAsErrors` 仍开启。升级该接口后移除窄抑制，并重跑 factory 配置/identity 回归。文本/delimiter/声明检查不能代替编译或 API linking。
 
