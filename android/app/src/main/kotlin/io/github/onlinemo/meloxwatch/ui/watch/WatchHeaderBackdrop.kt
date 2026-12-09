@@ -524,7 +524,9 @@ internal class WatchHeaderBackdrop(
         captured: NativeHeaderStrip, initial: Boolean = false) {
         with(draw) {
             captured.source.record(size = exact.size) {
-                if (insideSource && active() && (current === captured || initial && current == null) && geometry == exact) {
+                // HWUI can recreate commands after drawSource returns; the current visible
+                // source continues to own that live body through the same frame identity.
+                if (active() && (current === captured || initial && current == null) && geometry == exact) {
                     drawRect(background)
                     draw.drawContent()
                 } else captured.rejected = true

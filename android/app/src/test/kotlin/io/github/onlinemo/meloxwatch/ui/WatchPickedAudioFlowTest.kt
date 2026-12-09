@@ -59,6 +59,7 @@ import io.github.onlinemo.meloxwatch.data.ProbeFileIssue
 import io.github.onlinemo.meloxwatch.data.backup.BackupStartupState
 import io.github.onlinemo.meloxwatch.data.local.FixtureAudioProvider
 import io.github.onlinemo.meloxwatch.data.local.fixtureAudioProvider
+import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
 import io.github.onlinemo.meloxwatch.model.QueueMode
 import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
 import io.github.onlinemo.meloxwatch.model.ScreenShape
@@ -66,6 +67,8 @@ import io.github.onlinemo.meloxwatch.playback.LibraryQueueAction
 import io.github.onlinemo.meloxwatch.playback.LibraryQueueCommand
 import io.github.onlinemo.meloxwatch.playback.PlaybackCommands
 import io.github.onlinemo.meloxwatch.playback.QueuePlaybackIssue
+import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryUiState
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackDrawing
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNowPlayingPage
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import java.io.File
@@ -218,6 +221,51 @@ class WatchPickedAudioFlowTest {
         } finally {
             closingScope.cancel()
             ShadowMediaMetadataRetriever.reset()
+        }
+    }
+
+    @Test(timeout = 40_000L)
+    fun aFirstUnboundPlayerKeepsTheLaunchMarkAndThenReplaysOnlyItsAdmittedFrame() {
+        val retained = NowPlayingDrawingValues(PlaylistEntryUiState())
+        val chooseMusic = app.getString(R.string.watch_choose_music)
+        val menu = app.getString(R.string.watch_open_menu)
+        val unavailablePicker = app.getString(R.string.probe_no_document_picker)
+        val oldCommands = commandCount
+        compose.runOnUiThread {
+            visible = false
+            model.showPage(ProbePage.PLAYBACK)
+            checkNotNull(host).get().setContent {
+                val state by model.uiState.collectAsStateWithLifecycle()
+                ProbeTheme {
+                    CompositionLocalProvider(LocalWatchPlaybackDrawing provides true) {
+                        NowPlayingContent(ScreenShape.ROUND, state, model, PlaylistEntryUiState(),
+                            ArtworkReadPath.SYSTEM_THUMBNAIL, 0L, visible, retained, null,
+                            visibleNow = { visible }, onMenu = model::openMenu)
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText(chooseMusic).assertIsNotDisplayed()
+        compose.onNodeWithContentDescription(menu).assertIsNotDisplayed()
+        compose.runOnIdle { visible = true }
+        compose.waitForIdle()
+        compose.onNodeWithText(chooseMusic).assertIsDisplayed()
+        compose.onNodeWithContentDescription(menu).assertIsDisplayed()
+        compose.runOnIdle {
+            visible = false
+            model.noPicker(isTree = false)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText(chooseMusic).assertIsDisplayed()
+        compose.onNodeWithText(unavailablePicker).assertIsNotDisplayed()
+        compose.runOnIdle { visible = true }
+        compose.waitForIdle()
+        compose.onNodeWithText(unavailablePicker).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(chooseMusic).assertIsNotDisplayed()
+        compose.runOnIdle {
+            assertEquals(oldCommands, commandCount)
+            assertEquals(0, player.playRequests)
         }
     }
 

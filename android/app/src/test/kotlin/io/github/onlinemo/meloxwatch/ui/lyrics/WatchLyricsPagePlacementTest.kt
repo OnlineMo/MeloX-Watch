@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -27,6 +29,7 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
@@ -49,6 +52,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import io.github.onlinemo.meloxwatch.R
+import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.data.lyrics.LocalLyricsParser
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsClockMapping
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsDisplayState
@@ -67,6 +71,8 @@ import io.github.onlinemo.meloxwatch.ui.ProbeEdgeBackRecordedHold
 import io.github.onlinemo.meloxwatch.ui.ProbeEdgeBackRecordedProvider
 import io.github.onlinemo.meloxwatch.ui.ProbeEdgeBackScope
 import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackGeometry
+import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdrop
+import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdropHost
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchCheckRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
@@ -74,6 +80,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchSwitchRow
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchAppearance
 import kotlin.math.hypot
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -378,6 +385,96 @@ class WatchLyricsPagePlacementTest {
                 recreateNativeCommands()
                 assertEquals(8, bodyDraws)
             } finally { drawing.close(); discardNativeDisplayList(parent); fixture.close() }
+        }
+    }
+
+    @Test(timeout = 60_000L)
+    @Config(application = MeloXApplication::class)
+    fun nativeHeaderSourceRepaintsAfterNativeDiscardAndRejectsHeldHiddenAndRetiredBodies() {
+        var ownedLayer: GraphicsLayer? = null
+        var ownedGraphics: GraphicsContext? = null
+        var ownedScope: CoroutineScope? = null
+        compose.runOnUiThread {
+            hostActivity.setContent {
+                val layer = rememberGraphicsLayer()
+                val graphics = LocalGraphicsContext.current
+                val scope = rememberCoroutineScope()
+                SideEffect { ownedLayer = layer; ownedGraphics = graphics; ownedScope = scope }
+                Box(Modifier.fillMaxSize())
+            }
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            val fixture = ProbePageRuntimeTestFixture()
+            val page = fixture.page()
+            val original = ProbeEdgeBackScope(page.route, Any(), Any(), Any())
+            var actual: ProbeEdgeBackScope? = original
+            val drawing = ProbeEdgeBackDrawing(checkNotNull(ownedLayer), { actual })
+            val host = WatchHeaderBackdropHost(page, drawing, { actual })
+            val app = hostActivity.application as MeloXApplication
+            val owner = WatchHeaderBackdrop(host, app.localProviderIo, app.themeBitmaps,
+                checkNotNull(ownedGraphics), checkNotNull(ownedScope), Color.Black, 40f, 7f, native = true)
+            val parent = RenderNode("header-source-boundary").apply { setPosition(0, 0, 192, 192) }
+            var bodyDraws = 0
+            fun onHardwareCanvas(action: ContentDrawScope.() -> Unit) {
+                val native = parent.beginRecording(192, 192)
+                try {
+                    assertTrue(native.isHardwareAccelerated)
+                    val canvas = CanvasDrawScope()
+                    val body = object : ContentDrawScope, DrawScope by canvas {
+                        override fun drawContent() { bodyDraws++; drawRect(Color.Red) }
+                    }
+                    canvas.draw(Density(1f), LayoutDirection.Ltr, Canvas(native), Size(192f, 192f)) {
+                        body.action()
+                    }
+                } finally { parent.endRecording() }
+            }
+            fun sourceLayer(): GraphicsLayer {
+                val frame = WatchHeaderBackdrop::class.java.getDeclaredField("current").apply {
+                    isAccessible = true
+                }.get(owner)
+                return checkNotNull(frame).javaClass.getDeclaredField("source").apply {
+                    isAccessible = true
+                }.get(frame) as GraphicsLayer
+            }
+            fun drawNormal() { onHardwareCanvas { owner.drawSource(this) } }
+            fun recreateNativeCommands() {
+                val layer = sourceLayer()
+                val node = nativeRenderNode(layer)
+                assertTrue(node.hasDisplayList())
+                discardNativeDisplayList(node)
+                assertFalse(node.hasDisplayList())
+                onHardwareCanvas { drawLayer(layer) }
+                assertTrue(node.hasDisplayList())
+            }
+            try {
+                assertTrue(host.bind(owner))
+                drawNormal()
+                assertEquals(1, bodyDraws)
+                recreateNativeCommands()
+                assertEquals(2, bodyDraws)
+                owner.freezeBlur()
+                recreateNativeCommands()
+                assertEquals(2, bodyDraws)
+                owner.resumeBlur()
+                drawNormal()
+                assertEquals(3, bodyDraws)
+                actual = null
+                recreateNativeCommands()
+                assertEquals(3, bodyDraws)
+                actual = original
+                drawNormal()
+                assertEquals(4, bodyDraws)
+                actual = ProbeEdgeBackScope(original.route, original.activity, Any(), original.window)
+                recreateNativeCommands()
+                assertEquals(4, bodyDraws)
+                actual = original
+                drawNormal()
+                assertEquals(5, bodyDraws)
+                page.close()
+                recreateNativeCommands()
+                assertEquals(5, bodyDraws)
+            } finally { host.close(); drawing.close(); discardNativeDisplayList(parent); fixture.close() }
         }
     }
 
