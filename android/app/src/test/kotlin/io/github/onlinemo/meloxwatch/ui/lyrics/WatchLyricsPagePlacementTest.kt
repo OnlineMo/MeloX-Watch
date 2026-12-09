@@ -132,6 +132,9 @@ class WatchLyricsPagePlacementTest {
     }
 
     @Test(timeout = 60_000L)
+    // The native shadow implements actual display-list discard from API 31; its API 30 shim
+    // only bridges recording. Keep the real discard/recreate assertions and the other API 30 cases.
+    @Config(sdk = [31])
     fun anActuallyRecordedLyricsViewportSurvivesBothDirectionsAfterTheOriginalPageRetires() {
         var ownedLayer: GraphicsLayer? = null
         compose.runOnUiThread {
@@ -260,6 +263,7 @@ class WatchLyricsPagePlacementTest {
     }
 
     @Test(timeout = 60_000L)
+    @Config(sdk = [31])
     fun nativeEdgeFrameRepaintsItsVisiblePageButCannotReadLiveContentAfterClaimOrHide() {
         var ownedLayer: GraphicsLayer? = null
         compose.runOnUiThread {
