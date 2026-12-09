@@ -344,6 +344,9 @@ class PreviewPublicationTests(unittest.TestCase):
         return {'immutable': False, 'draft': False, 'body':
             f'<!-- TEST-PREVIEW-01-LATEST source={source} run=11 attempt=1 sha256={DIGEST} -->'}
 
+    def selected_manifest(self, source=OLD):
+        return {'source_sha': source, 'run_id': 11, 'run_attempt': 1, 'watch': {'sha256': DIGEST}}
+
     def test_owner_only_manual_main_without_signing_secrets(self):
         publisher.owner_context(self.owner())
         for key, value in [('GITHUB_ACTOR_ID', '1'), ('GITHUB_TRIGGERING_ACTOR', 'other'),
@@ -377,21 +380,22 @@ class PreviewPublicationTests(unittest.TestCase):
 
     def test_first_release_updates_to_descendant_source_only(self):
         with patch.object(publisher, 'git', return_value=OLD):
-            publisher.validate_update('preview-0.0.1', 'preview-0.0.1', self.release(), NEW)
+            publisher.validate_update('preview-0.0.1', 'preview-0.0.1', self.release(), self.selected_manifest(NEW))
         with patch.object(publisher, 'git', return_value=NEW), self.assertRaises(ValueError):
-            publisher.validate_update('preview-0.0.1', 'preview-0.0.1', self.release(), NEW)
+            publisher.validate_update('preview-0.0.1', 'preview-0.0.1', self.release(), self.selected_manifest(NEW))
 
     def test_later_release_requires_new_version_instead_of_rolling(self):
-        publisher.validate_update('preview-0.0.1', 'preview-0.0.2', self.release(), OLD)
-        with self.assertRaises(ValueError):
-            publisher.validate_update('preview-0.0.1', 'preview-0.0.2', self.release(), NEW)
+        publisher.validate_update('preview-0.0.1', 'preview-0.0.2', self.release(), self.selected_manifest())
+        for change in ({'source_sha': NEW}, {'run_id': 12}, {'run_attempt': 2}, {'watch': {'sha256': 'd' * 64}}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                publisher.validate_update('preview-0.0.1', 'preview-0.0.2', self.release(), self.selected_manifest() | change)
 
     def test_immutable_setting_or_missing_pointer_cannot_be_assumed_safe(self):
         with self.assertRaises(ValueError):
-            publisher.validate_update('preview-0.0.1', 'preview-0.0.1', self.release() | {'immutable': True}, NEW)
+            publisher.validate_update('preview-0.0.1', 'preview-0.0.1', self.release() | {'immutable': True}, self.selected_manifest(NEW))
         with self.assertRaises(ValueError):
-            publisher.validate_update('preview-0.0.1', 'preview-0.0.1', {'immutable': False, 'draft': False, 'body': ''}, NEW)
-        publisher.validate_update('preview-0.0.1', 'preview-0.0.1', {'immutable': False, 'draft': True, 'body': ''}, NEW)
+            publisher.validate_update('preview-0.0.1', 'preview-0.0.1', {'immutable': False, 'draft': False, 'body': ''}, self.selected_manifest(NEW))
+        publisher.validate_update('preview-0.0.1', 'preview-0.0.1', {'immutable': False, 'draft': True, 'body': ''}, self.selected_manifest(NEW))
 
     def test_release_body_links_watch_only_and_discloses_pending_gates(self):
         manifest = {'tag': 'preview-0.0.1', 'source_sha': NEW, 'tag_source_sha': OLD, 'run_id': 11, 'run_attempt': 1,
@@ -460,7 +464,7 @@ class PreviewPublicationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             site.combined_outputs(static, watch, 50 * 1024 * 1024, 1)
 
-    def exercise_publish(self, *, immutable=False, collision=False, version='0.0.1'):
+    def exercise_publish(self, *, immutable=False, collision=False, version='0.0.1', later_state='empty', later_change=None):
         """Exercise HTTP writes with synthetic bytes and every Android/API dependency replaced."""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -500,6 +504,34 @@ class PreviewPublicationTests(unittest.TestCase):
             if collision:
                 assets.append({'name': apk_name, 'state': 'uploaded', 'digest': 'sha256:' + 'f' * 64, 'id': 2})
             release = self.release(tag_source) | {'tag_name': 'preview-' + version, 'prerelease': True, 'id': 1, 'immutable': immutable}
+            if version != '0.0.1':
+                assets, contents = [], {}
+                release['draft'], release['body'] = True, ''
+                if later_state != 'empty':
+                    previous = copy.deepcopy(manifest)
+                    change = dict(later_change or {})
+                    if 'watch_sha256' in change:
+                        previous['watch']['sha256'] = change.pop('watch_sha256')
+                    previous.update(change)
+                    previous['watch']['asset'] = publisher.asset_name(previous['source_sha'], previous['run_id'],
+                        previous['run_attempt'], previous['watch']['sha256'], 'apk')
+                    previous_bytes = publisher.json_bytes(previous)
+                    previous_manifest_name = publisher.asset_name(previous['source_sha'], previous['run_id'],
+                        previous['run_attempt'], hashlib.sha256(previous_bytes).hexdigest(), 'json')
+                    contents[1] = previous_bytes
+                    assets.append({'name': previous_manifest_name, 'state': 'uploaded',
+                        'digest': 'sha256:' + hashlib.sha256(previous_bytes).hexdigest(), 'id': 1, 'size': len(previous_bytes)})
+                    if later_state != 'manifest-only':
+                        contents[2] = apk_bytes
+                        assets.append({'name': previous['watch']['asset'], 'state': 'uploaded',
+                            'digest': 'sha256:' + digest, 'id': 2, 'size': len(apk_bytes)})
+                    if later_state == 'complete':
+                        release['draft'], release['body'] = False, publisher.release_body(previous, previous_manifest_name, '')
+                    if later_state == 'apk-only':
+                        assets = [assets[1]]
+                        del contents[1]
+                    if later_state == 'corrupt-bytes':
+                        contents[2] = b'corrupt synthetic Watch bytes'
 
             class Client:
                 def get(self, route):
@@ -557,14 +589,15 @@ class PreviewPublicationTests(unittest.TestCase):
                  patch.object(publisher, 'build_tools'), patch.object(publisher, 'inspect_apk', return_value=identity), \
                  patch.object(publisher, 'certificate', return_value=pin), patch.object(publisher, 'native_abis', return_value=['x86_64']), \
                  patch.dict(publisher.os.environ, environment, clear=True):
-                if immutable or collision:
+                blocked_later = version != '0.0.1' and (later_change is not None or later_state in ('apk-only', 'corrupt-bytes'))
+                if immutable or collision or blocked_later:
                     with self.assertRaises(ValueError):
                         publisher.publish(55, manifest_name, apk_name, '')
                 else:
                     publisher.publish(55, manifest_name, apk_name, '')
                     self.assertEqual(full_check.call_count, 0 if version == '0.0.1' else 2)
                     self.assertEqual(public_check.call_count, 2 if version == '0.0.1' else 0)
-            if version != '0.0.1' or immutable or collision:
+            if version == '0.0.1' and (immutable or collision):
                 self.assertEqual(contents[1], original)
             return writes, release | {'assets': copy.deepcopy(assets)}
 
@@ -580,6 +613,25 @@ class PreviewPublicationTests(unittest.TestCase):
     def test_later_preview_does_not_inherit_the_owner_observation_exception(self):
         writes, _ = self.exercise_publish(version='0.0.2')
         self.assertEqual([method for method, _ in writes], ['POST', 'POST', 'PATCH'])
+
+    def test_later_preview_recovers_manifest_first_and_complete_input_needs_no_writes(self):
+        writes, release = self.exercise_publish(version='0.0.2', later_state='manifest-only')
+        self.assertEqual([method for method, _ in writes], ['POST', 'PATCH'])
+        self.assertTrue(writes[0][1].endswith('.apk'))
+        self.assertFalse(release['draft'])
+        writes, release = self.exercise_publish(version='0.0.2', later_state='complete')
+        self.assertEqual(writes, [])
+        self.assertFalse(release['draft'])
+
+    def test_later_preview_changed_producing_inputs_or_partial_originals_stop_before_writes(self):
+        for change in ({'source_sha': OLD}, {'run_id': 12}, {'run_attempt': 2}, {'artifact_id': 23}, {'watch_sha256': 'd' * 64}):
+            with self.subTest(change=change):
+                writes, _ = self.exercise_publish(version='0.0.2', later_state='complete', later_change=change)
+                self.assertEqual(writes, [])
+        for state in ('apk-only', 'corrupt-bytes'):
+            with self.subTest(state=state):
+                writes, _ = self.exercise_publish(version='0.0.2', later_state=state)
+                self.assertEqual(writes, [])
 
     def test_immutable_or_conflicting_existing_assets_stop_before_any_write(self):
         for values in ({'immutable': True}, {'collision': True}):
@@ -638,8 +690,14 @@ class PreviewPublicationTests(unittest.TestCase):
                 self.assertEqual([method for method, _ in client.writes], ['POST'])
                 self.assertTrue(all(client.contents[asset_id] == data for asset_id, data in originals.items()))
                 client.corrupt_upload = client.corrupt_download = False
-                publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 900,
-                    2 if failure == 'upload' else 1, lambda: None)
+                if failure == 'upload':
+                    with self.assertRaises(ValueError):
+                        publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 901, 1, lambda: None)
+                    self.assertEqual([method for method, _ in client.writes], ['POST'])
+                    self.assertTrue(all(client.contents[asset_id] == data for asset_id, data in originals.items()))
+                    continue
+                publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 901, 1, lambda: None)
+                self.assertEqual(sum(method == 'POST' for method, _ in client.writes), 1)
                 self.assertEqual({entry['name'] for entry in client.assets.values()}, {'MeloX-Watch-preview.apk', 'notes.txt'})
                 self.assertIn(apk_bytes, client.contents.values())
 
@@ -654,9 +712,26 @@ class PreviewPublicationTests(unittest.TestCase):
             staged = next(entry for entry in client.assets.values() if publisher.STAGED_ASSET.fullmatch(entry['name']))
             self.assertEqual(client.contents[staged['id']], apk_bytes)
             client.fail_rename = False
-            publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 900, 1, lambda: None)
+            publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 901, 1, lambda: None)
             self.assertEqual(sum(method == 'POST' for method, _ in client.writes), 1)
             self.assertEqual({entry['name'] for entry in client.assets.values()}, {'MeloX-Watch-preview.apk', 'notes.txt'})
+
+    def test_first_preview_multiple_same_input_stages_require_identical_original_bytes(self):
+        for corrupt in (False, True):
+            with self.subTest(corrupt=corrupt), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                client, manifest, apk_name, config, apk_bytes = self.replacement_fixture(directory)
+                client.add(publisher.staged_asset_name(apk_name, 899, 1), apk_bytes)
+                second = client.add(publisher.staged_asset_name(apk_name, 900, 1), apk_bytes)
+                if corrupt:
+                    client.contents[second] = b'different synthetic Watch bytes'
+                    with self.assertRaises(ValueError):
+                        publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 901, 1, lambda: None)
+                    self.assertEqual(client.writes, [])
+                else:
+                    publisher.replace_first_watch_asset(client, client.release, manifest, directory, apk_name, config, 901, 1, lambda: None)
+                    self.assertFalse(any(method == 'POST' for method, _ in client.writes))
+                    self.assertIn(apk_bytes, client.contents.values())
 
     def test_later_preview_cannot_enter_first_preview_replacement(self):
         with tempfile.TemporaryDirectory() as temporary:

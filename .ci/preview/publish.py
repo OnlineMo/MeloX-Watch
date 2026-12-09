@@ -432,6 +432,7 @@ def verify_preview_asset(client, asset, digest, byte_count):
     downloaded = client.download_release_asset(asset['id'])
     require(len(downloaded) == byte_count and hashlib.sha256(downloaded).hexdigest() == digest,
             'Uploaded preview bytes differ')
+    return downloaded
 
 
 def same_preview_asset(actual, expected):
@@ -463,13 +464,27 @@ def replace_first_watch_asset(client, release, manifest, directory, apk_name, co
         verify_preview_asset(client, fixed, expected, len(data))
     else:
         staged_name = staged_asset_name(apk_name, run_id, attempt)
-        if staged_name not in present:
+        prefix = apk_name.removesuffix('.apk') + '-publish-'
+        candidates = sorted((entry for name, entry in present.items()
+                             if name.startswith(prefix) and STAGED_ASSET.fullmatch(name)), key=lambda entry: entry['id'])
+        # A new publication can recover the original verified stage. Every matching copy must
+        # agree with the selected bytes; a partial or corrupt copy is never a reason to reupload.
+        for candidate in candidates:
+            require(verify_preview_asset(client, candidate, expected, len(data)) == data,
+                    'Same-input staged Watch copies differ')
+        if candidates:
+            staged = candidates[0]
+            staged_name = staged['name']
+        else:
             client.request('POST', f'/repos/{REPOSITORY}/releases/{release["id"]}/assets?name=' +
                            urllib.parse.quote(staged_name, safe=''), data, binary=True, upload=True)
         uploaded = rolling_asset_inventory(client.pages(collection), fixed_name)
         require(staged_name in uploaded, 'Staged Watch APK is missing')
         staged = uploaded[staged_name]
-        verify_preview_asset(client, staged, expected, len(data))
+        if candidates:
+            require(same_preview_asset(staged, candidates[0]), 'Verified staged Watch asset changed before replacement')
+        else:
+            verify_preview_asset(client, staged, expected, len(data))
         before_replace()
         if fixed is not None:
             require(same_preview_asset(uploaded.get(fixed_name), fixed), 'Fixed Watch asset changed during staging')
@@ -494,7 +509,7 @@ def replace_first_watch_asset(client, release, manifest, directory, apk_name, co
     return fixed_name
 
 
-def validate_update(first_tag, tag, release, selected_source, cwd=ROOT):
+def validate_update(first_tag, tag, release, manifest, cwd=ROOT):
     require(release.get('immutable') is False, 'Immutable Release cannot accept the rolling preview update')
     previous = LATEST.findall(release.get('body') or '')
     if not previous:
@@ -502,10 +517,30 @@ def validate_update(first_tag, tag, release, selected_source, cwd=ROOT):
         return
     require(len(previous) == 1, 'Ambiguous latest preview pointer')
     prior_source = previous[0][0]
+    selected_source = manifest['source_sha']
+    if tag != first_tag:
+        selected = (selected_source, str(manifest['run_id']), str(manifest['run_attempt']), manifest['watch']['sha256'])
+        require(previous[0] == selected, 'Later test previews must preserve the original producing tuple and Watch bytes')
     if prior_source != selected_source:
         require(tag == first_tag, 'Later test previews require a new versioned Release')
         require(git('merge-base', prior_source, selected_source, cwd=cwd) == prior_source,
                 'Latest pointer cannot move to an older or unrelated source')
+
+
+def verify_later_preview_assets(client, release, assets, directory, manifest_name, apk_name, files):
+    """Only original immutable inputs can complete a draft or verify an already published preview."""
+    present = immutable_asset_inventory(assets)
+    require(set(files) == {manifest_name, apk_name}, 'Later preview requires the exact Watch and manifest pair')
+    require(set(present) <= set(files), 'Later preview assets belong to another producing input')
+    if present:
+        require(manifest_name in present, 'Later preview is missing its original full input manifest')
+    if release['draft'] is not True:
+        require(set(present) == set(files), 'Published later preview is missing its original assets')
+    for name, entry in present.items():
+        original = (directory / name).read_bytes()
+        require(verify_preview_asset(client, entry, files[name], len(original)) == original,
+                'Later preview original bytes differ')
+    return present
 
 
 def select_watch(client, run_id, attempt, artifact_id, destination):
@@ -698,15 +733,22 @@ def publish(artifact_id, manifest_name, apk_name, web_url):
     require(target is None or target == manifest['tag_source_sha'], 'Preview tag changed; never move it')
     release = releases.get(tag)
     if release:
-        validate_update(first_tag, tag, release, manifest['source_sha'])
+        validate_update(first_tag, tag, release, manifest)
         inventory = client.pages(f'/releases/{release["id"]}/assets')
         if tag == first_tag:
             rolling_asset_inventory(inventory, config['first_release_asset_name'])
         else:
-            immutable_asset_inventory(inventory)
+            verify_later_preview_assets(client, release, inventory, directory, manifest_name, apk_name, receipt['files'])
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'main changed during preview verification')
     if tag == first_tag:
         require_observation_seal(config, manifest, receipt, source, actions_app_id)
+    elif release is not None and release['draft'] is not True:
+        require(tag_target(client, tag) == manifest['tag_source_sha'], 'Published later preview tag is missing or changed')
+        verify_protections(client, source, tag)
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream:
+            stream.write(f'Verified unchanged Watch-only test preview `{tag}` from `{manifest["source_sha"]}` / '
+                         f'`{manifest["run_id"]}/{manifest["run_attempt"]}`. No tag, Release or asset write was needed.\n')
+        return
     if target is None:
         created = client.request('POST', f'/repos/{REPOSITORY}/git/tags', {'tag': tag,
             'message': 'MeloX Watch experimental test preview ' + manifest['preview_version'],
@@ -725,17 +767,18 @@ def publish(artifact_id, manifest_name, apk_name, web_url):
             require_observation_seal(config, manifest, receipt, source, actions_app_id)
         replace_first_watch_asset(client, release, manifest, directory, apk_name, config, run_id, attempt, before_replace)
     else:
-        present = immutable_asset_inventory(client.pages(f'/releases/{release["id"]}/assets'))
-        for name, digest in receipt['files'].items():
+        present = verify_later_preview_assets(client, release, client.pages(f'/releases/{release["id"]}/assets'),
+                                              directory, manifest_name, apk_name, receipt['files'])
+        # Persist the full producing identity before APK bytes, so a partial draft still has
+        # an exact artifact/manifest binding for recovery rather than only a source pointer.
+        for name in (manifest_name, apk_name):
             if name in present:
                 continue
             client.request('POST', f'/repos/{REPOSITORY}/releases/{release["id"]}/assets?name=' + urllib.parse.quote(name, safe=''),
                            (directory / name).read_bytes(), binary=True, upload=True)
-        after = immutable_asset_inventory(client.pages(f'/releases/{release["id"]}/assets'))
+        after = verify_later_preview_assets(client, release, client.pages(f'/releases/{release["id"]}/assets'),
+                                            directory, manifest_name, apk_name, receipt['files'])
         require(set(present) <= set(after) and set(receipt['files']) <= set(after), 'Preview asset inventory is incomplete')
-        for name, digest in receipt['files'].items():
-            require(hashlib.sha256(client.download_release_asset(after[name]['id'])).hexdigest() == digest,
-                    'Uploaded preview bytes differ')
     require(tag_target(client, tag) == manifest['tag_source_sha'], 'Published preview tag changed')
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'main changed before preview body publication')
     if tag == first_tag:
