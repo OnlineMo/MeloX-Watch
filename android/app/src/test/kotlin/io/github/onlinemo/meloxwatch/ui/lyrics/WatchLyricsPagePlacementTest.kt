@@ -84,6 +84,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.nativeruntime.RenderNodeNatives
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -132,9 +133,6 @@ class WatchLyricsPagePlacementTest {
     }
 
     @Test(timeout = 60_000L)
-    // The native shadow implements actual display-list discard from API 31; its API 30 shim
-    // only bridges recording. Keep the real discard/recreate assertions and the other API 30 cases.
-    @Config(sdk = [31])
     fun anActuallyRecordedLyricsViewportSurvivesBothDirectionsAfterTheOriginalPageRetires() {
         var ownedLayer: GraphicsLayer? = null
         compose.runOnUiThread {
@@ -172,7 +170,7 @@ class WatchLyricsPagePlacementTest {
             fun recreateNativeCommands() {
                 val native = nativeRenderNode(layer)
                 assertTrue(native.hasDisplayList())
-                native.discardDisplayList()
+                discardNativeDisplayList(native)
                 assertFalse(native.hasDisplayList())
                 draw(null, false, replayOnly = true)
                 assertTrue(native.hasDisplayList())
@@ -258,12 +256,11 @@ class WatchLyricsPagePlacementTest {
                 rootVisible = false
                 draw(current, true)
                 assertEquals(9, bodyDraws)
-            } finally { drawing.close(); node.discardDisplayList(); fixture.close() }
+            } finally { drawing.close(); discardNativeDisplayList(node); fixture.close() }
         }
     }
 
     @Test(timeout = 60_000L)
-    @Config(sdk = [31])
     fun nativeEdgeFrameRepaintsItsVisiblePageButCannotReadLiveContentAfterClaimOrHide() {
         var ownedLayer: GraphicsLayer? = null
         compose.runOnUiThread {
@@ -328,7 +325,7 @@ class WatchLyricsPagePlacementTest {
                 }
                 fun recreateNativeCommands() {
                     assertTrue(nativeLayer.hasDisplayList())
-                    nativeLayer.discardDisplayList()
+                    discardNativeDisplayList(nativeLayer)
                     assertFalse(nativeLayer.hasDisplayList())
                     onHardwareCanvas { drawLayer(layer) }
                     assertTrue(nativeLayer.hasDisplayList())
@@ -358,7 +355,7 @@ class WatchLyricsPagePlacementTest {
                 val frozen = checkNotNull(drawing.claim(fixture.selection, geometry) { true })
                 assertTrue(frozen.valid)
                 provider = firstProvider
-                nativeLayer.discardDisplayList()
+                discardNativeDisplayList(nativeLayer)
                 onHardwareCanvas {
                     drawing.draw(this, fixture.selection, geometry, true, 24f) {
                         lost++
@@ -380,7 +377,7 @@ class WatchLyricsPagePlacementTest {
                 page.close()
                 recreateNativeCommands()
                 assertEquals(8, bodyDraws)
-            } finally { drawing.close(); parent.discardDisplayList(); fixture.close() }
+            } finally { drawing.close(); discardNativeDisplayList(parent); fixture.close() }
         }
     }
 
@@ -402,6 +399,16 @@ class WatchLyricsPagePlacementTest {
         return implementation.javaClass.getDeclaredField("renderNode").apply {
             isAccessible = true
         }.get(implementation) as RenderNode
+    }
+
+    /** The API 30 shadow's nSetDisplayList is a no-op. Use the same real native discard as
+     * its API 31 implementation, without replacing Compose's callback or its validity flag. */
+    private fun discardNativeDisplayList(node: RenderNode) {
+        val pointer = RenderNode::class.java.getDeclaredField("mNativeRenderNode").apply {
+            isAccessible = true
+        }.getLong(node)
+        check(pointer != 0L)
+        RenderNodeNatives.nDiscardDisplayList(pointer)
     }
 
     private fun assertWatchControlWidth(width: Float) {
