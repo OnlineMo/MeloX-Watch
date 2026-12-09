@@ -666,10 +666,13 @@ class WatchLyricsPagePlacementTest {
             compose.runOnIdle {
                 val firstAdmitted = checkNotNull(page)
                 assertTrue(firstAdmitted.visibleNow)
+                val beforeFirstLiveDraws = bodyDraws
+                val firstLivePixel = centerPixel()
                 assertEquals(null, viewport.frame)
                 assertTrue(confirmedPage === firstAdmitted)
-                assertTrue(confirmedAfterDraws > 0)
-                assertEquals(android.graphics.Color.BLUE, centerPixel())
+                assertTrue(confirmedToken === firstToken)
+                assertTrue(confirmedAfterDraws > beforeFirstLiveDraws)
+                assertEquals(android.graphics.Color.BLUE, firstLivePixel)
 
                 viewport.capture(scene)
                 secondFrame = checkNotNull(viewport.frame)
@@ -712,9 +715,15 @@ class WatchLyricsPagePlacementTest {
             }
             compose.waitForIdle()
             compose.runOnIdle {
+                val secondAdmitted = checkNotNull(page)
+                assertTrue(secondAdmitted.visibleNow)
+                val beforeSecondLiveDraws = bodyDraws
+                val secondLivePixel = centerPixel()
                 assertEquals(null, viewport.frame)
-                assertTrue(confirmedPage === page)
+                assertTrue(confirmedPage === secondAdmitted)
                 assertTrue(confirmedToken === secondToken)
+                assertTrue(confirmedAfterDraws > beforeSecondLiveDraws)
+                assertEquals(android.graphics.Color.BLUE, secondLivePixel)
                 viewport.capture(scene)
                 viewport.beginWake(scene)
                 scene = listOf(ProbePageRuntime.SourceStamp.of(fixture.state), "pane-b")
