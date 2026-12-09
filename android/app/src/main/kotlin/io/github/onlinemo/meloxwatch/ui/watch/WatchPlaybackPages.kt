@@ -408,9 +408,9 @@ internal fun WatchNowPlayingPage(
             val geometry = reference ?: nowPlayingGeometry(maxWidth.value, maxHeight.value, windowWidth, windowHeight,
                 leftInset + margins.horizontalDp, topInset + margins.verticalDp, round, titleHeight, artistHeight,
                 spacingScale = appearance.scale)
-            if (BuildConfig.DEBUG && visible) {
+            if (BuildConfig.DEBUG && (visible || LocalWatchPlaybackDrawing.current)) {
                 val lastLayout = remember { arrayOfNulls<String>(1) }
-                val sample = "reference=${reference != null} round=$round viewport=${maxWidth.value},${maxHeight.value}" +
+                val sample = "reference=${reference != null} round=$round presented=$visible viewport=${maxWidth.value},${maxHeight.value}" +
                     " window=$windowWidth,$windowHeight inset=$leftInset,$topInset" +
                     " margin=${margins.horizontalDp},${margins.verticalDp}" +
                     " text=$titleHeight,${artistHeight ?: 0f} scale=${appearance.scale}"

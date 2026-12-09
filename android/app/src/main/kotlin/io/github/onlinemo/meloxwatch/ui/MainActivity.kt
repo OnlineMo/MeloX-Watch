@@ -1817,7 +1817,9 @@ private fun ProbeApp(
             var libraryLyricsStarted = false
             var trackPlaylistsStarted = false
             val registration = exactPage?.installOverviewObservers {
-                headerBackdropHost.close()
+                // Ordinary overview rebinding keeps the current page's header owner alive.
+                // Its actual Page/Window retirement still drops native resources synchronously.
+                if (exactPage?.visibleNow != true) headerBackdropHost.close()
                 if (trackPlaylistsStarted) {
                     trackPlaylistsStarted = false
                     libraryTrackPlaylistsViewModel.hide()
@@ -3299,7 +3301,7 @@ private data class ProbeInnerPaneState(
 private class QueueDrawingValues(var state: QueueViewerState)
 
 /** 仅保存已绘制值；没有队列、资源请求或媒体控制所有权。 */
-private class NowPlayingDrawingValues(var entry: PlaylistEntryUiState) {
+internal class NowPlayingDrawingValues(var entry: PlaylistEntryUiState) {
     var probeState: ProbeUiState? = null
     var volume = ServiceMediaVolumeUiState()
     var volumeMode = false
@@ -3307,7 +3309,7 @@ private class NowPlayingDrawingValues(var entry: PlaylistEntryUiState) {
 }
 
 @Composable
-private fun NowPlayingContent(
+internal fun NowPlayingContent(
     screenShape: ScreenShape,
     state: ProbeUiState,
     viewModel: ProbeViewModel,
@@ -3320,6 +3322,15 @@ private fun NowPlayingContent(
     visibleNow: () -> Boolean,
     onMenu: () -> Unit,
 ) {
+    if (!visible && retained.probeState == null) {
+        // A newly mounted pager has no normal frame to replay until its PageBinding is admitted.
+        // Keep the launch mark through that handoff; media availability never gates the real page.
+        BoxWithConstraints(Modifier.fillMaxSize().background(Background).safeDrawingPadding(), contentAlignment = Alignment.Center) {
+            Image(painterResource(R.drawable.ic_launcher), contentDescription = null,
+                modifier = Modifier.size(minOf(108.dp, maxWidth, maxHeight)))
+        }
+        return
+    }
     val incomingState = state
     val state = if (visible) incomingState else retained.probeState ?: incomingState
     SideEffect { if (visible) retained.probeState = incomingState }
