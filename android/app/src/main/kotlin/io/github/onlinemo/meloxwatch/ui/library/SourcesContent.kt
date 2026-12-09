@@ -45,6 +45,16 @@ internal fun LazyListScope.sourcesContent(
     onHelp: () -> Unit,
     onTransfer: () -> Unit,
 ) {
+    val selected = state.selected
+    // Playing a readable selection is independent of retaining its access or adding it to the library.
+    if (selected?.entry != null && state.relinkTrack == null && selected.original == null) {
+        item(key = "sources:play-selection") {
+            WatchNavigationRow(stringResource(R.string.library_play_preview), WatchGlyph.PLAY,
+                enabled = !state.working && !commandPending,
+                detail = selected.metadata?.title ?: selected.observation.root.displayName,
+                disclosure = false) { model.playSelected(onPlayPreview) }
+        }
+    }
     item(key = "sources:status") {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.working) {
@@ -133,7 +143,6 @@ internal fun LazyListScope.sourcesContent(
         item(key = "sources:help") { WatchNavigationRow(stringResource(R.string.help_title), WatchGlyph.HELP, onClick = onHelp) }
         item(key = "sources:transfer") { WatchNavigationRow(stringResource(R.string.transfer_title), WatchGlyph.TRANSFER, onClick = onTransfer) }
     }
-    val selected = state.selected
     if (selected != null) item(key = "sources:selection") {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             LibraryText(selected.observation.root.displayName, primary = true)
@@ -156,7 +165,6 @@ internal fun LazyListScope.sourcesContent(
                 LibraryButton(stringResource(R.string.library_add_reference), !state.working, model::addSelected)
                 if (selected.entry != null) {
                     LibraryButton(stringResource(R.string.library_preview_copy), !state.working, model::previewCopy)
-                    LibraryButton(stringResource(R.string.library_play_preview), !state.working && !commandPending) { model.playSelected(onPlayPreview) }
                 }
             }
         }

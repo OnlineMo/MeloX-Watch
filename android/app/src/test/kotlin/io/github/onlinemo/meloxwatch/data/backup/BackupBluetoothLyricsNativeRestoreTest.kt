@@ -1,6 +1,7 @@
 package io.github.onlinemo.meloxwatch.data.backup
 
 import android.content.Context
+import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontBackupAccess
 import io.github.onlinemo.meloxwatch.data.preferences.PreferencesWriteResult
 import io.github.onlinemo.meloxwatch.model.UserPreferences
@@ -29,7 +30,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], manifest = Config.NONE)
+@Config(sdk = [26], application = MeloXApplication::class, manifest = Config.NONE)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @OptIn(ExperimentalCoroutinesApi::class)
 class BackupBluetoothLyricsNativeRestoreTest {
@@ -37,17 +38,34 @@ class BackupBluetoothLyricsNativeRestoreTest {
     private lateinit var root: File
     private lateinit var fixture: NativeBackupFixture
     private var fixtureOpen = false
+    private var mainInstalled = false
     private val playerFile: File get() = File(root, "preferences/player.preferences_pb")
 
     @Before fun open() = runBlocking {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
-        root = temporary.newFolder("app")
-        openFixture()
+        // Startup constructs owners that read Main; its actual completion precedes replacement.
+        // The existing initialization budget includes startup and the private native fixture.
+        withTimeout(20_000L) {
+            val application = RuntimeEnvironment.getApplication() as MeloXApplication
+            withTimeout(5_000L) { application.requireBackupStorageReady() }
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+            mainInstalled = true
+            root = temporary.newFolder("app")
+            openFixture()
+        }
     }
 
     @After fun close() {
-        try { runBlocking { if (fixtureOpen) fixture.close() } }
-        finally { fixtureOpen = false; Dispatchers.resetMain() }
+        runBlocking {
+            // close joins DataStore, observations, progress and physical I/O before Main changes.
+            if (fixtureOpen) {
+                fixture.close()
+                fixtureOpen = false
+            }
+            if (mainInstalled) {
+                Dispatchers.resetMain()
+                mainInstalled = false
+            }
+        }
     }
 
     @Test(timeout = 60_000L)
