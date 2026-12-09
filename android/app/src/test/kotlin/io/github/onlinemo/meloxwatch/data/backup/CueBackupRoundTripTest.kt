@@ -1,8 +1,8 @@
 package io.github.onlinemo.meloxwatch.data.backup
 
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.data.cue.AndroidCueLocalDocuments
 import io.github.onlinemo.meloxwatch.data.cue.CueByteFixture
 import io.github.onlinemo.meloxwatch.data.cue.CueDocumentsProviderFixture
@@ -56,22 +56,32 @@ import org.robolectric.annotation.SQLiteMode
 
 /** 云端测试定义使用真实提供方字节、Room 和 ZIP；音频输出与设备门槛仍须分别验证。 */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], manifest = Config.NONE)
+@Config(sdk = [26], application = MeloXApplication::class, manifest = Config.NONE)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @OptIn(ExperimentalCoroutinesApi::class)
 class CueBackupRoundTripTest {
     @get:Rule val temporary = TemporaryFolder()
     private lateinit var fixture: NativeBackupFixture
     private lateinit var provider: CueDocumentsProviderFixture
+    private var mainInstalled = false
     private val bytes = CueByteFixture()
     @Before fun open() = runBlocking {
+        val application = RuntimeEnvironment.getApplication() as MeloXApplication
+        // 同一异步启动会构造读取Main的owner；替换前等待实际启动任务退出。
+        withTimeout(5_000L) { application.requireBackupStorageReady() }
         Dispatchers.setMain(UnconfinedTestDispatcher())
-        fixture = NativeBackupFixture(RuntimeEnvironment.getApplication() as Context, temporary.newFolder("app"))
+        mainInstalled = true
+        fixture = NativeBackupFixture(application, temporary.newFolder("app"))
         check(fixture.coordinator.initializeStorage() is BackupStartupState.Ready)
         provider = fixtureCueDocuments(fixture.context, "cue-backup-documents")
     }
-    @After fun close() {
-        try { runBlocking { fixture.close() } } finally { Dispatchers.resetMain() }
+    @After fun close() = runBlocking {
+        // close实际join全部owner后再复位Main；半初始化只关闭已存在的夹具。
+        if (::fixture.isInitialized) fixture.close()
+        if (mainInstalled) {
+            Dispatchers.resetMain()
+            mainInstalled = false
+        }
     }
     @Test(timeout = 60_000L)
     fun fullArchiveRestoresPendingThenExplicitlyAdoptsANewVerifiedSourceForEveryDuplicateQueueInstance() = runBlocking {

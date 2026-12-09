@@ -2,7 +2,6 @@ package io.github.onlinemo.meloxwatch.data.backup
 
 import android.content.ContentProvider
 import android.content.ContentValues
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.ProviderInfo
@@ -12,6 +11,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.data.library.LibraryTrackEntity
 import io.github.onlinemo.meloxwatch.data.local.LocalSourceKind
 import io.github.onlinemo.meloxwatch.data.local.LocalSourceSpec
@@ -28,6 +28,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -47,19 +48,29 @@ import org.robolectric.shadows.ShadowContentResolver
 
 /** Local real-file content providers; fixture package flags do not declare device support. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], manifest = Config.NONE)
+@Config(sdk = [26], application = MeloXApplication::class, manifest = Config.NONE)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @OptIn(ExperimentalCoroutinesApi::class)
 class BackupLyricsFilesTest {
     @get:Rule val temporary = TemporaryFolder()
     private lateinit var fixture: NativeBackupFixture
+    private var mainInstalled = false
     @Before fun open() = runBlocking {
+        val application = RuntimeEnvironment.getApplication() as MeloXApplication
+        // 同一异步启动会构造读取Main的owner；替换前等待实际启动任务退出。
+        withTimeout(5_000L) { application.requireBackupStorageReady() }
         Dispatchers.setMain(UnconfinedTestDispatcher())
-        fixture = NativeBackupFixture(RuntimeEnvironment.getApplication() as Context, temporary.newFolder("app"))
+        mainInstalled = true
+        fixture = NativeBackupFixture(application, temporary.newFolder("app"))
         check(fixture.coordinator.initializeStorage() is BackupStartupState.Ready)
     }
-    @After fun close() {
-        try { runBlocking { fixture.close() } } finally { Dispatchers.resetMain() }
+    @After fun close() = runBlocking {
+        // close实际join全部owner后再复位Main；半初始化只关闭已存在的夹具。
+        if (::fixture.isInitialized) fixture.close()
+        if (mainInstalled) {
+            Dispatchers.resetMain()
+            mainInstalled = false
+        }
     }
 
     private fun registerLocalProvider(authority: String, provider: ContentProvider, system: Boolean) {
