@@ -102,7 +102,9 @@ internal class WatchHeaderBackdropHost(
     val drawing: ProbeEdgeBackDrawing,
     private val readScope: () -> ProbeEdgeBackScope?,
 ) : AutoCloseable, ProbeEdgeBackRecordedProvider {
-    private var retired = false
+    // Retirement rejects old draws immediately and removes their source node at the next composition.
+    private var retired by mutableStateOf(false)
+    val isRetired: Boolean get() = retired
     private var owner: WatchHeaderBackdrop? = null
     private var presented: HeaderStrip? = null
     private var presentedHold: AutoCloseable? = null
@@ -242,7 +244,7 @@ internal fun rememberWatchHeaderBackdrop(topInset: Dp, list: Any,
     val powerSave = LocalWatchPowerSnapshot.current.powerSaveMode == true
     val appearance = LocalWatchAppearance.current
     if (!enabled || !appearance.dynamicBlurEnabled || powerSave || WatchHeaderBackdropFailure.disabled || Build.VERSION.SDK_INT < 28 ||
-        host == null || host.page?.visibleNow != true) return null
+        host == null || host.isRetired || host.scope() == null) return null
     val app = LocalContext.current.applicationContext as? MeloXApplication ?: return null
     val graphics = LocalGraphicsContext.current
     val density = LocalDensity.current

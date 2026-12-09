@@ -1,6 +1,8 @@
 package io.github.onlinemo.meloxwatch.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -13,7 +15,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -49,10 +50,6 @@ internal fun <T> ProbePaneTransition(
     content: @Composable (T, Boolean) -> Unit,
 ) {
     val reduced = LocalReduceMotion.current
-    if (!presented || reduced) {
-        key(contentKey(target)) { content(target, presented) }
-        return
-    }
     val spatial = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
     val leaving = CubicBezierEasing(0.4f, 0.1f, 0.6f, 1f)
     val opacity = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
@@ -60,7 +57,10 @@ internal fun <T> ProbePaneTransition(
         contentKey = contentKey,
         transitionSpec = {
             val back = isReturning(initialState, targetState)
-            val transform = if (back) {
+            // Hidden and reduced-motion frames keep the same page composition and scroll owner.
+            val transform = if (!presented || reduced) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else if (back) {
                 (slideInHorizontally(tween(400, easing = spatial)) { -(it * 0.26f).toInt() } +
                     scaleIn(tween(400, easing = spatial), initialScale = 0.94f) +
                     fadeIn(tween(400, easing = spatial))) togetherWith
@@ -75,7 +75,8 @@ internal fun <T> ProbePaneTransition(
                 targetContentZIndex = if (back) -1f else 1f
             }.using(null)
         }, label = "watch-navigation") { route ->
-        val active = contentKey(route) == contentKey(target)
+        val selected = contentKey(route) == contentKey(target)
+        val active = presented && selected
         val input = if (active) Modifier else Modifier.clearAndSetSemantics { }
             .focusProperties { canFocus = false }.onPreviewKeyEvent { true }.pointerInput(Unit) {
             awaitPointerEventScope {
@@ -83,7 +84,7 @@ internal fun <T> ProbePaneTransition(
             }
         }
         CompositionLocalProvider(io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackDrawing provides
-            (io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackDrawing.current || !active)) {
+            (io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackDrawing.current || presented && !selected)) {
             Box(Modifier.fillMaxSize().then(input)) { content(route, active) }
         }
     }

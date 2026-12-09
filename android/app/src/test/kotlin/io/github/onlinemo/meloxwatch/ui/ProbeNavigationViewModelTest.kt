@@ -9,6 +9,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.playback.ProbePlaybackService
+import io.github.onlinemo.meloxwatch.playback.input.SeekGestureSurface
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,15 +50,19 @@ class ProbeNavigationViewModelTest {
             model.showPage(ProbePage.HOME)
             model.setPlaybackInputFocused(ProbePage.HOME, focused = true, rotaryFocused = true)
             assertTrue(model.canUsePage(ProbePage.HOME))
+            assertTrue(model.playbackInput.progressContext(SeekGestureSurface.INDEPENDENT_CONTROLS).foreground)
+            assertFalse(model.playbackInput.progressContext(SeekGestureSurface.MAIN_PROGRESS).foreground)
             val originalEpoch = model.uiState.value.inputFocusEpoch
             val first = Any()
             assertTrue(model.beginPageMotion(first, presentation))
             assertTrue(model.pageMotionBlocked)
             assertFalse(model.canUsePage(ProbePage.HOME))
+            assertFalse(model.playbackInput.progressContext(SeekGestureSurface.INDEPENDENT_CONTROLS).foreground)
             assertFalse(model.beginPageMotion(Any(), presentation))
             assertFalse(model.endPageMotion(Any()))
             assertTrue(model.endPageMotion(first))
             assertTrue(model.canUsePage(ProbePage.HOME))
+            assertTrue(model.playbackInput.progressContext(SeekGestureSurface.INDEPENDENT_CONTROLS).foreground)
             assertFalse(originalEpoch == model.uiState.value.inputFocusEpoch)
             val second = Any()
             assertTrue(model.beginPageMotion(second, presentation))

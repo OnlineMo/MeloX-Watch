@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -340,6 +341,11 @@ interface ScrollProps {
  */
 export function ScrollView({ children, className, style, edge = true, onUser, scrollRef, attrs }: ScrollProps) {
   const { shape, scale } = useWatch();
+  const edgeScalingEnabled = useStore((state) => state.settings.edgeScalingEnabled);
+  const applyEdges = edge && edgeScalingEnabled;
+  // A queued scroll frame checks the current switch before measuring its rows.
+  const edgeActive = useRef(applyEdges);
+  edgeActive.current = applyEdges;
   const own = useRef<HTMLDivElement>(null);
   const ref = scrollRef ?? own;
   const bar = useRef<HTMLDivElement>(null);
@@ -351,7 +357,7 @@ export function ScrollView({ children, className, style, edge = true, onUser, sc
 
   const update = useCallback(() => {
     const el = ref.current;
-    if (!el || !edge) return;
+    if (!el || !edgeActive.current) return;
     const H = el.clientHeight;
     const W = el.clientWidth;
     const st = el.scrollTop;
@@ -387,11 +393,19 @@ export function ScrollView({ children, className, style, edge = true, onUser, sc
       n.style.transform = s === 1 ? "" : `scale(${s.toFixed(3)})`;
       n.style.opacity = s < 0.74 ? String(Math.max(0, (s - 0.5) / 0.24).toFixed(2)) : "";
     });
-  }, [edge, shape, ref]);
+  }, [applyEdges, shape, ref]);
 
-  useEffect(() => {
-    update();
+  useLayoutEffect(() => {
+    if (applyEdges) update();
   });
+
+  useLayoutEffect(() => {
+    if (applyEdges) return;
+    ref.current?.querySelectorAll<HTMLElement>("[data-es]").forEach((node) => {
+      node.style.removeProperty("transform");
+      node.style.removeProperty("opacity");
+    });
+  }, [applyEdges, ref]);
 
   useEffect(() => {
     const el = ref.current;
@@ -402,7 +416,7 @@ export function ScrollView({ children, className, style, edge = true, onUser, sc
       if (!raf)
         raf = requestAnimationFrame(() => {
           raf = 0;
-          update();
+          if (edgeActive.current) update();
           const b = bar.current;
           const max = el.scrollHeight - el.clientHeight;
           if (b && max > 6) {

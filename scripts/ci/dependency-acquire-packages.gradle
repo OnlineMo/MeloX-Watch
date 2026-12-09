@@ -173,7 +173,7 @@ request.variants.each { mode ->
 }
 writerTasks.each { archiveConsumers[it] = 'task-input-archives' }
 optionalInputs.each { archiveConsumers[it] = 'task-input-archives' }
-['bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30'].each { name ->
+['bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30', 'robolectricSdk32'].each { name ->
     archiveConsumers[":app:${name}".toString()] = 'configuration-artifacts'
 }
 archiveConsumers[':companion:robolectricSdk'] = 'configuration-artifacts'
@@ -339,7 +339,7 @@ def captureConsumers = {
         records.add(fileCollectionRecord(id, 'test-classpath-archives', selectedTest.classpath))
     }
     def app = root.project(':app')
-    ['bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30'].each { name ->
+    ['bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30', 'robolectricSdk32'].each { name ->
         records.add(moduleArtifactsRecord(":app:${name}".toString(), 'configuration-artifacts',
             app.configurations.findByName(name)))
     }

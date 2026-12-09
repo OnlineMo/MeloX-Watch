@@ -390,7 +390,7 @@ def dependency_acquire_consumers(diagnostic_android_test):
             consumers[f':app:{prefix}WatchAndroid{variant}{suffix}'] = 'task-input-archives'
         consumers[f':app:testWatchAndroid{variant}UnitTest'] = 'test-classpath-archives'
     consumers.update({':app:' + name: 'configuration-artifacts' for name in
-                      ('bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30')})
+                      ('bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30', 'robolectricSdk32')})
     consumers.update({name: 'buildscript-artifacts' for name in
                       (':buildscript:classpath', ':app:buildscript:classpath')})
     return consumers
@@ -459,7 +459,7 @@ def dependency_migration_request(build_sha, mode, missing):
             request['diagnostic_android_test'] == instrumentation.is_dir(),
             'Dependency migration instrumentation scope differs from the frozen source')
     runtime = request['runtime_components']
-    require(type(runtime) is dict and set(runtime) == {'bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30'} and
+    require(type(runtime) is dict and set(runtime) == {'bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30', 'robolectricSdk32'} and
             all(type(parts) is list and len(parts) == 3 and all(type(part) is str and
                 re.fullmatch(r'[A-Za-z0-9_.+\-]{1,120}', part) for part in parts) for parts in runtime.values()),
             'Dependency migration runtime coordinates are invalid')
@@ -633,7 +633,7 @@ def dependency_variant_acquire_consumers(mode, diagnostic_android_test):
         consumers[f':app:{prefix}WatchAndroid{variant}{suffix}'] = 'task-input-archives'
     consumers[f':app:testWatchAndroid{variant}UnitTest'] = 'test-classpath-archives'
     consumers.update({':app:' + name: 'configuration-artifacts' for name in
-                      ('bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30')})
+                      ('bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30', 'robolectricSdk32')})
     consumers.update({name: 'buildscript-artifacts' for name in
                       (':buildscript:classpath', ':app:buildscript:classpath')})
     return consumers
@@ -641,7 +641,7 @@ def dependency_variant_acquire_consumers(mode, diagnostic_android_test):
 
 def dependency_variant_shared_consumers():
     return {':app:prepareRobolectricSdk', ':app:prepareBundledSqliteHost', ':app:bundledSqliteHost',
-            ':app:robolectricSdk', ':app:robolectricSdk30', ':buildscript:classpath', ':app:buildscript:classpath'}
+            ':app:robolectricSdk', ':app:robolectricSdk30', ':app:robolectricSdk32', ':buildscript:classpath', ':app:buildscript:classpath'}
 
 
 def dependency_variant_original(phase):

@@ -75,6 +75,7 @@ class AppearanceVolumeButtonPersistenceTest {
         val empty = checkNotNull(fixture.appearance.read().settings)
         assertEquals(AppearanceOptions(), empty.options)
         assertTrue(empty.options.showVolumeButton)
+        assertTrue(empty.options.edgeScalingEnabled)
         val unchanged = fixture.appearance.compareAndSet(empty.revision, empty.options) as AppearanceSaveResult.Saved
         assertEquals(empty, unchanged.snapshot.settings)
         assertEquals(existed, appearanceFile.exists())
@@ -93,6 +94,7 @@ class AppearanceVolumeButtonPersistenceTest {
         val expected = AppearanceBackgroundLegacyFixtures.appearance.copy(options =
             AppearanceBackgroundLegacyFixtures.appearance.options.copy(shrinkPaused = true, showArtist = false))
         assertEquals(expected, fixture.appearance.read().settings)
+        assertTrue(expected.options.edgeScalingEnabled)
         val same = fixture.appearance.compareAndSet(expected.revision, expected.options) as AppearanceSaveResult.Saved
         assertEquals(expected, same.snapshot.settings)
         assertArrayEquals(original, appearanceFile.readBytes())
@@ -113,6 +115,7 @@ class AppearanceVolumeButtonPersistenceTest {
         var model = createModel(oldHandle)
         activate(model)
         assertTrue(model.state.value.draftAppearance.showVolumeButton)
+        assertTrue(model.state.value.draftAppearance.edgeScalingEnabled)
         assertEquals(legacyDraft, oldHandle.get<List<String>>(DRAFT_KEY))
         assertArrayEquals(originalBytes, appearanceFile.readBytes())
         models.clear()
@@ -276,6 +279,73 @@ class AppearanceVolumeButtonPersistenceTest {
         reopenFixture()
         assertEquals(reordered, fixture.appearance.read().effective)
         assertEquals(background, fixture.background.read())
+    }
+
+    @Test(timeout = 60_000L)
+    fun edgeScalingOffSurvivesDraftRecreationSaveAndPortableRestoreWithThemeAndBackground() = runBlocking {
+        val original = AppearanceBackgroundLegacyFixtures.appearance.options.copy(
+            shrinkPaused = true, showArtist = false, queueAfterLyrics = true)
+        val initial = checkNotNull(fixture.appearance.read().settings)
+        val seeded = fixture.appearance.compareAndSet(initial.revision, original) as AppearanceSaveResult.Saved
+        val revision = checkNotNull(seeded.snapshot.settings).revision
+        val originalBytes = appearanceFile.readBytes()
+        val background = fixture.background.read()
+        val theme = fixture.themes.read()
+        var saved = SavedStateHandle()
+        var model = createModel(saved)
+        activate(model)
+        val disabled = original.copy(edgeScalingEnabled = false)
+        assertTrue(model.changeAppearance(disabled))
+        val draft = checkNotNull(saved.get<List<String>>(DRAFT_KEY))
+        assertEquals(20, draft.size)
+        assertEquals("8", draft[0])
+        assertEquals("true", draft[18])
+        assertEquals("false", draft[19])
+        assertArrayEquals(originalBytes, appearanceFile.readBytes())
+        saved = SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) })
+        models.clear()
+        model = createModel(saved)
+        activate(model)
+        assertEquals(disabled, model.state.value.draftAppearance)
+        assertEquals(revision, model.state.value.appearanceBaseRevision)
+        assertTrue(model.state.value.appearance.effective.edgeScalingEnabled)
+        assertArrayEquals(originalBytes, appearanceFile.readBytes())
+        assertTrue(model.saveAppearance())
+        withTimeout(10_000L) { model.state.first { !it.busy && it.savedFeedback == AppearanceOperation.SAVE_APPEARANCE } }
+        assertEquals(disabled, fixture.appearance.read().effective)
+        assertEquals(8, nativePreferences()[intPreferencesKey("schema")])
+        assertEquals(false, nativePreferences()[booleanPreferencesKey("edge_scaling_enabled")])
+        assertNull(saved.get<Any>(DRAFT_KEY))
+        models.clear()
+        reopenFixture()
+        assertEquals(disabled, fixture.appearance.read().effective)
+        withNative { fonts ->
+            val before = fixture.configurations.read("appearance", fonts)
+            val enabledRecord = BackupPreferencesCodec.appearance(original)
+            assertEquals(BackupCell.Integer(7L), enabledRecord.values["appearanceVersion"])
+            assertNull(enabledRecord.values["edgeScalingEnabled"])
+            val enabled = fixture.configurations.compareAndSet(before, enabledRecord, fonts)
+            assertTrue(enabled.record.sameContent(enabledRecord))
+            assertEquals(original, fixture.appearance.read().effective)
+            assertEquals(7, nativePreferences()[intPreferencesKey("schema")])
+            assertNull(nativePreferences()[booleanPreferencesKey("edge_scaling_enabled")])
+            val disabledRecord = BackupPreferencesCodec.appearance(disabled)
+            assertEquals(BackupCell.Integer(8L), disabledRecord.values["appearanceVersion"])
+            assertEquals(BackupCell.Flag(false), disabledRecord.values["edgeScalingEnabled"])
+            val restored = fixture.configurations.compareAndSet(enabled, disabledRecord, fonts)
+            assertTrue(restored.record.sameContent(disabledRecord))
+            val bytes = appearanceFile.readBytes()
+            assertEquals(restored.revision, fixture.configurations.compareAndSet(restored, disabledRecord, fonts).revision)
+            assertArrayEquals(bytes, appearanceFile.readBytes())
+        }
+        reopenFixture()
+        assertEquals(disabled, fixture.appearance.read().effective)
+        assertEquals(background, fixture.background.read())
+        val reopenedTheme = fixture.themes.read()
+        assertEquals(theme.revision, reopenedTheme.revision)
+        assertEquals(theme.selected, reopenedTheme.selected)
+        assertEquals(theme.previous, reopenedTheme.previous)
+        assertEquals(theme.installed, reopenedTheme.installed)
     }
 
     private fun createModel(saved: SavedStateHandle): AppearanceViewModel = ViewModelProvider(models, viewModelFactory {

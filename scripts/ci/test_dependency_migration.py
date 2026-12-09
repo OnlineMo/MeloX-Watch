@@ -74,6 +74,7 @@ class DependencyMigrationPolicies(unittest.TestCase):
                 'bundledSqliteHost': ['androidx.sqlite', 'sqlite-bundled-jvm', '2.6.2'],
                 'robolectricSdk': ['org.robolectric', 'android-all-instrumented', '8.0.0_r4-robolectric-r1-i7'],
                 'robolectricSdk30': ['org.robolectric', 'android-all-instrumented', '11-robolectric-6757853-i7'],
+                'robolectricSdk32': ['org.robolectric', 'android-all-instrumented', '12.1-robolectric-8229987-i7'],
             },
         }
         self.save_request()

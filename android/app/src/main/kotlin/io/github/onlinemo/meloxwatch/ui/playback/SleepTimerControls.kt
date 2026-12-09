@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,6 +32,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSwitchRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
+import io.github.onlinemo.meloxwatch.ui.watch.WatchTextListItem
 
 /** The host supplies the scrollable, round-safe viewport. Drafts never start a timer on recreation. */
 @Composable
@@ -134,59 +136,71 @@ fun SleepTimerControls(state: ProbeUiState, model: ProbeViewModel, onNotificatio
 
 /** A separate preference editor changes only the summary draft, through the shared revision/CAS store. */
 @Composable
-fun SleepTimerSummaryPreferences(model: PreferencesViewModel, onCancel: () -> Unit) {
+internal fun rememberSleepTimerSummaryListContent(model: PreferencesViewModel, onCancel: () -> Unit): LazyListScope.() -> Unit {
     val state by model.uiState.collectAsStateWithLifecycle()
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    return {
         val valueHeading = when (val storage = state.storage) {
             is PreferencesState.Ready -> R.string.prefs_current_values
             is PreferencesState.Unavailable -> if (storage.lastKnown == null) R.string.prefs_temporary_values else R.string.prefs_last_known_values
             PreferencesState.Loading -> R.string.prefs_temporary_values
         }
-        WatchText(stringResource(valueHeading), primary = true)
-        WatchText(stringResource(R.string.prefs_sleep_summary_value,
-            stringResource(if (state.effective.controls.sleepTimerSummary) R.string.prefs_on else R.string.prefs_off)))
+        item(key = "sleep-summary:current-heading", contentType = WatchTextListItem) { WatchText(stringResource(valueHeading), primary = true) }
+        item(key = "sleep-summary:current-value", contentType = WatchTextListItem) {
+            WatchText(stringResource(R.string.prefs_sleep_summary_value,
+                stringResource(if (state.effective.controls.sleepTimerSummary) R.string.prefs_on else R.string.prefs_off)))
+        }
         when (val storage = state.storage) {
-            PreferencesState.Loading -> WatchText(stringResource(R.string.prefs_loading))
+            PreferencesState.Loading -> item(key = "sleep-summary:loading", contentType = WatchTextListItem) { WatchText(stringResource(R.string.prefs_loading)) }
             is PreferencesState.Unavailable -> {
-                WatchText(stringResource(R.string.sleep_summary_read_failed), error = true)
-                WatchActionRow(stringResource(R.string.prefs_retry_read), !state.isSaving, onClick = model::retryRead)
+                item(key = "sleep-summary:read-failure", contentType = WatchTextListItem) { WatchText(stringResource(R.string.sleep_summary_read_failed), error = true) }
+                item(key = "sleep-summary:retry-read") { WatchActionRow(stringResource(R.string.prefs_retry_read), !state.isSaving, onClick = model::retryRead) }
             }
-            is PreferencesState.Ready -> if (storage.recovery != null) WatchText(stringResource(R.string.sleep_summary_recovered))
+            is PreferencesState.Ready -> if (storage.recovery != null) item(key = "sleep-summary:recovered", contentType = WatchTextListItem) {
+                WatchText(stringResource(R.string.sleep_summary_recovered))
+            }
         }
         if (state.hasConflict) {
-            WatchText(stringResource(R.string.sleep_summary_conflict), error = true)
-            WatchText(stringResource(R.string.prefs_reload_scope))
-            WatchActionRow(stringResource(R.string.prefs_reload_current), state.canReload, onClick = model::reloadCurrentValues)
+            item(key = "sleep-summary:conflict", contentType = WatchTextListItem) { WatchText(stringResource(R.string.sleep_summary_conflict), error = true) }
+            item(key = "sleep-summary:reload-help", contentType = WatchTextListItem) { WatchText(stringResource(R.string.prefs_reload_scope)) }
+            item(key = "sleep-summary:reload-conflict") { WatchActionRow(stringResource(R.string.prefs_reload_current), state.canReload, onClick = model::reloadCurrentValues) }
         }
         state.failure?.let { failure ->
-            WatchText(stringResource(when (failure) {
-                PreferencesFailure.IO -> R.string.sleep_summary_save_failed
-                PreferencesFailure.BUSY -> R.string.backup_storage_busy
-                PreferencesFailure.UNSUPPORTED_SCHEMA -> R.string.prefs_write_unsupported
-                PreferencesFailure.INVALID_REVISION -> R.string.prefs_invalid_edit
-                PreferencesFailure.REVISION_EXHAUSTED -> R.string.prefs_revision_exhausted
-            }), error = true)
+            item(key = "sleep-summary:failure", contentType = WatchTextListItem) {
+                WatchText(stringResource(when (failure) {
+                    PreferencesFailure.IO -> R.string.sleep_summary_save_failed
+                    PreferencesFailure.BUSY -> R.string.backup_storage_busy
+                    PreferencesFailure.UNSUPPORTED_SCHEMA -> R.string.prefs_write_unsupported
+                    PreferencesFailure.INVALID_REVISION -> R.string.prefs_invalid_edit
+                    PreferencesFailure.REVISION_EXHAUSTED -> R.string.prefs_revision_exhausted
+                }), error = true)
+            }
             if (failure == PreferencesFailure.INVALID_REVISION && !state.hasConflict) {
-                WatchActionRow(stringResource(R.string.prefs_reload_current), state.canReload, onClick = model::reloadCurrentValues)
+                item(key = "sleep-summary:reload-invalid") { WatchActionRow(stringResource(R.string.prefs_reload_current), state.canReload, onClick = model::reloadCurrentValues) }
             }
         }
-        if (state.isSaving) WatchText(stringResource(R.string.prefs_saving))
+        if (state.isSaving) item(key = "sleep-summary:saving", contentType = WatchTextListItem) { WatchText(stringResource(R.string.prefs_saving)) }
         if (state.feedback in setOf(PreferencesEditFeedback.SAVED, PreferencesEditFeedback.UNCHANGED)) {
-            WatchText(stringResource(R.string.sleep_summary_saved))
+            item(key = "sleep-summary:saved", contentType = WatchTextListItem) { WatchText(stringResource(R.string.sleep_summary_saved)) }
         }
         state.draft?.let { draft ->
-            WatchText(stringResource(R.string.prefs_edit_values), primary = true)
-            WatchSwitchRow(stringResource(R.string.prefs_sleep_summary), draft.controls.sleepTimerSummary, state.canEdit,
-                model::setSleepTimerSummary)
-            WatchActionRow(stringResource(R.string.sleep_summary_default), state.canEdit) { model.setSleepTimerSummary(false) }
-            WatchText(stringResource(R.string.prefs_sleep_summary_scope))
-            WatchActionRow(stringResource(if (state.failure == PreferencesFailure.IO) R.string.prefs_retry_save else R.string.prefs_save),
-                state.canEdit, primary = true, onClick = model::saveDraft)
+            item(key = "sleep-summary:edit-heading", contentType = WatchTextListItem) { WatchText(stringResource(R.string.prefs_edit_values), primary = true) }
+            item(key = "sleep-summary:toggle") {
+                WatchSwitchRow(stringResource(R.string.prefs_sleep_summary), draft.controls.sleepTimerSummary, state.canEdit,
+                    model::setSleepTimerSummary)
+            }
+            item(key = "sleep-summary:reset") { WatchActionRow(stringResource(R.string.sleep_summary_default), state.canEdit) { model.setSleepTimerSummary(false) } }
+            item(key = "sleep-summary:scope", contentType = WatchTextListItem) { WatchText(stringResource(R.string.prefs_sleep_summary_scope)) }
+            item(key = "sleep-summary:save") {
+                WatchActionRow(stringResource(if (state.failure == PreferencesFailure.IO) R.string.prefs_retry_save else R.string.prefs_save),
+                    state.canEdit, primary = true, onClick = model::saveDraft)
+            }
         }
-        WatchText(stringResource(R.string.sleep_summary_save_scope))
-        WatchActionRow(stringResource(R.string.prefs_cancel_edit), !state.isSaving) {
-            model.clearDraft()
-            onCancel()
+        item(key = "sleep-summary:save-help", contentType = WatchTextListItem) { WatchText(stringResource(R.string.sleep_summary_save_scope)) }
+        item(key = "sleep-summary:cancel") {
+            WatchActionRow(stringResource(R.string.prefs_cancel_edit), !state.isSaving) {
+                model.clearDraft()
+                onCancel()
+            }
         }
     }
 }
