@@ -605,7 +605,7 @@ class WatchLyricsPagePlacementTest {
                     val drawnScene = scene
                     val token = viewport.pendingWake(drawnScene)
                     val exactPage = page
-                    val drawnWindow = fixture.runtime.windowEpoch.value
+                    val drawnWindow = exactPage?.windowEpoch
                     val visible = exactPage?.visibleNow == true
                     val complete = {
                         lastAttemptedToken = token

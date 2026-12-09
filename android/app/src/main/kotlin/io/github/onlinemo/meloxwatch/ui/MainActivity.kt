@@ -2038,7 +2038,7 @@ private fun ProbeApp(
             }
             val idleScene = activity.currentIdleScene()
             val wake = activity.idleViewport.pendingWake(idleScene)
-            val drawnWindow = pageRuntime.windowEpoch.value
+            val drawnWindow = exactPage?.windowEpoch
             val bodyDrawn = {
                 if (wake != null && exactPage?.visibleNow == true &&
                     watchWindowRuntime.visibility.value.visible && watchWindowRuntime.displayState.value == WatchDisplayState.ACTIVE &&

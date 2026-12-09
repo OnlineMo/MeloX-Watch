@@ -252,7 +252,7 @@ private fun rememberAppearanceRows(
                 detail = state.appearance.settings?.options?.let {
                     stringResource(R.string.watch_appearance_ui_scale_saved, it.scalePercent)
                 }) { onSectionChange(AppearanceSection.LAYOUT) }
-            currentThemeValue(state)
+            CurrentThemeValue(state)
             if (state.background.settings != null) text("saved-background", stringResource(R.string.appearance_saved_background,
                 stringResource(backgroundModeLabel(state.background.effective.mode))))
             else text("saved-background-unavailable", stringResource(R.string.appearance_saved_unavailable))
@@ -263,7 +263,7 @@ private fun rememberAppearanceRows(
             action("saved-values-toggle", stringResource(if (showSavedValues) R.string.appearance_hide_saved else R.string.appearance_show_saved)) {
                 showSavedValues = !showSavedValues
             }
-            if (needsSavedValues || showSavedValues) currentValues(state)
+            if (needsSavedValues || showSavedValues) CurrentValues(state)
             switch("preview-toggle", stringResource(R.string.appearance_show_preview), state.previewing, state.editable,
                 onChange = { model.showPreview(it) })
             if (state.previewing) {
@@ -271,9 +271,9 @@ private fun rememberAppearanceRows(
                 static("preview", preview)
             }
             when (section) {
-                AppearanceSection.THEMES -> themeSettings(state, model, onLaunchPicker)
-                AppearanceSection.BACKGROUND -> backgroundSettings(state, model, onLaunchPicker)
-                AppearanceSection.LAYOUT -> layoutSettings(state, model, onOpenScreenShape, onOpenLanguagePicker)
+                AppearanceSection.THEMES -> ThemeSettings(state, model, onLaunchPicker)
+                AppearanceSection.BACKGROUND -> BackgroundSettings(state, model, onLaunchPicker)
+                AppearanceSection.LAYOUT -> LayoutSettings(state, model, onOpenScreenShape, onOpenLanguagePicker)
                 AppearanceSection.OVERVIEW -> Unit
             }
         }
@@ -380,9 +380,9 @@ private fun playbackDisplayRows(state: AppearanceEditorState, enabled: Boolean, 
 }
 
 @Composable
-private fun AppearanceRows.currentValues(state: AppearanceEditorState) {
+private fun AppearanceRows.CurrentValues(state: AppearanceEditorState) {
     text("current-values-title", stringResource(R.string.appearance_current_values), primary = true)
-    currentThemeValue(state)
+    CurrentThemeValue(state)
     val appearance = state.appearance.settings?.options
     if (appearance == null) text("current-appearance-unavailable", stringResource(R.string.appearance_saved_unavailable))
     else {
@@ -403,7 +403,7 @@ private fun AppearanceRows.currentValues(state: AppearanceEditorState) {
 }
 
 @Composable
-private fun AppearanceRows.currentThemeValue(state: AppearanceEditorState) {
+private fun AppearanceRows.CurrentThemeValue(state: AppearanceEditorState) {
     val selected = state.theme.selected
     if (selected != null && state.theme.revision != null) {
         val name = when (selected) {
@@ -419,7 +419,7 @@ private fun AppearanceRows.currentThemeValue(state: AppearanceEditorState) {
 }
 
 @Composable
-private fun AppearanceRows.themeSettings(state: AppearanceEditorState, model: AppearanceViewModel, onLaunchPicker: (AppearancePickerTicket) -> Unit) {
+private fun AppearanceRows.ThemeSettings(state: AppearanceEditorState, model: AppearanceViewModel, onLaunchPicker: (AppearancePickerTicket) -> Unit) {
     title("themes-title", stringResource(R.string.appearance_themes))
     text("theme-preview-help", stringResource(R.string.appearance_theme_preview_help))
     if (state.needsThemeSelection && !state.busy) text("theme-reselect", stringResource(R.string.appearance_theme_reselect), error = true)
@@ -446,7 +446,7 @@ private fun AppearanceRows.themeSettings(state: AppearanceEditorState, model: Ap
     state.themePreview?.let { candidate ->
         text("candidate-theme", stringResource(R.string.appearance_candidate_theme, candidate.manifest.displayName), primary = true)
         text("theme-author", stringResource(R.string.appearance_theme_author, candidate.manifest.author))
-        themeLicenses(candidate)
+        ThemeLicenses(candidate)
         if (candidate.sameIdInstallations.isNotEmpty()) {
             text("replacement-help", stringResource(R.string.appearance_replacement_help), primary = true)
             candidate.sameIdInstallations.forEach { ref ->
@@ -469,7 +469,7 @@ private fun AppearanceRows.themeSettings(state: AppearanceEditorState, model: Ap
 
 /** Only one resource notice is laid out at a time; a package cannot compose 64 long licenses. */
 @Composable
-private fun AppearanceRows.themeLicenses(preview: ThemePreview) {
+private fun AppearanceRows.ThemeLicenses(preview: ThemePreview) {
     var expanded by remember(preview.token) { mutableStateOf(false) }
     var index by remember(preview.token) { mutableIntStateOf(-1) }
     action("licenses-toggle", stringResource(if (expanded) R.string.appearance_hide_licenses else R.string.appearance_show_licenses)) { expanded = !expanded }
@@ -488,12 +488,12 @@ private fun AppearanceRows.themeLicenses(preview: ThemePreview) {
 }
 
 @Composable
-private fun AppearanceRows.backgroundSettings(state: AppearanceEditorState, model: AppearanceViewModel, onLaunchPicker: (AppearancePickerTicket) -> Unit) {
+private fun AppearanceRows.BackgroundSettings(state: AppearanceEditorState, model: AppearanceViewModel, onLaunchPicker: (AppearancePickerTicket) -> Unit) {
     title("background-title", stringResource(R.string.appearance_background))
     text("background-help", stringResource(R.string.appearance_background_help))
     if (state.needsImageSelection && !state.busy) text("image-reselect", stringResource(R.string.appearance_image_reselect), error = true)
     val options = state.draftBackground
-    backgroundParameters(state, model)
+    BackgroundParameters(state, model)
     ThemeBackgroundMode.entries.forEach { mode ->
         choice("background-mode:${mode.name}", "background-mode", stringResource(backgroundModeLabel(mode)),
             options.mode == mode, state.editable) {
@@ -548,7 +548,7 @@ private fun AppearanceRows.backgroundSettings(state: AppearanceEditorState, mode
 }
 
 @Composable
-private fun AppearanceRows.backgroundParameters(state: AppearanceEditorState, model: AppearanceViewModel) {
+private fun AppearanceRows.BackgroundParameters(state: AppearanceEditorState, model: AppearanceViewModel) {
     val options = state.draftBackground
     if (options.supportsBlur) {
         stepper("background-blur", stringResource(R.string.appearance_blur),
@@ -573,14 +573,14 @@ private fun AppearanceRows.backgroundParameters(state: AppearanceEditorState, mo
 }
 
 @Composable
-private fun AppearanceRows.layoutSettings(state: AppearanceEditorState, model: AppearanceViewModel, onOpenScreenShape: () -> Unit, onOpenLanguagePicker: () -> Unit) {
+private fun AppearanceRows.LayoutSettings(state: AppearanceEditorState, model: AppearanceViewModel, onOpenScreenShape: () -> Unit, onOpenLanguagePicker: () -> Unit) {
     title("layout-title", stringResource(R.string.appearance_layout))
     val options = state.draftAppearance
     static("interface-scale-slider") { WatchInterfaceScaleSlider(state, model) }
     control("interface-scale-reset") { WatchInterfaceScaleReset(state, model) }
     switch("edge-scaling", stringResource(R.string.appearance_edge_scaling), options.edgeScalingEnabled, state.editable,
         onChange = { if (model.changeAppearance(options.copy(edgeScalingEnabled = it))) model.saveAppearance() })
-    playbackDisplaySettings(state, model)
+    PlaybackDisplaySettings(state, model)
     slider("margin-horizontal", stringResource(R.string.appearance_margin_horizontal), stringResource(R.string.appearance_dp, options.horizontalMarginDp),
         options.horizontalMarginDp.toFloat(), 0f..24f, 2f, state.editable,
         onValueChange = { model.changeAppearance(model.state.value.draftAppearance.copy(horizontalMarginDp = it.roundToInt())) },
@@ -603,7 +603,7 @@ private fun AppearanceRows.layoutSettings(state: AppearanceEditorState, model: A
 }
 
 @Composable
-private fun AppearanceRows.playbackDisplaySettings(state: AppearanceEditorState, model: AppearanceViewModel) {
+private fun AppearanceRows.PlaybackDisplaySettings(state: AppearanceEditorState, model: AppearanceViewModel) {
     val options = state.draftAppearance
     switch("dynamic-blur", stringResource(R.string.appearance_dynamic_blur), options.dynamicBlurEnabled, state.editable,
         onChange = { if (model.changeAppearance(options.copy(dynamicBlurEnabled = it))) model.saveAppearance() })
