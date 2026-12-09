@@ -528,7 +528,7 @@ class PackageStageTests(unittest.TestCase):
         self.assertEqual(call.kwargs['overall_limit_seconds'], 1200)
         self.assertNotIn('GH_TOKEN', call.kwargs['env'])
         self.assertNotIn('GITHUB_TOKEN', call.kwargs['env'])
-        self.heap_probe.assert_called_once_with(self.root)
+        self.heap_probe.assert_called_once_with(self.root, ordinary_debug=True)
         self.assertEqual(self.legacy.run_gradle.call_count, 1)
         self.assertEqual(output.getvalue(), 'MELOX_CI_GRADLE_HEAP {"heap":"3g","reason":"measured-large-host","schema_version":1}\n')
 
@@ -536,7 +536,7 @@ class PackageStageTests(unittest.TestCase):
         self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
         self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
         self.commit('fixture admitted package inputs')
-        self.heap_probe.return_value = ('3g', 'measured-large-host')
+        self.heap_probe.return_value = ('4g', 'measured-debug-large-host')
         environment = self.environment()
         environment.update(GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/main')
         with patch.dict(os.environ, environment, clear=True), patch('sys.stdout', new_callable=io.StringIO):
@@ -549,13 +549,43 @@ class PackageStageTests(unittest.TestCase):
                          [':app:testWatchAndroidDebugUnitTest', ':companion:testPhoneAndroidDebugUnitTest',
                           ':app:lintWatchAndroidDebug', ':app:assembleWatchAndroidDebug',
                           ':companion:lintPhoneAndroidDebug', ':companion:assemblePhoneAndroidDebug'])
-        self.assertEqual(call.args[0].count('-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8'), 1)
+        self.assertEqual(call.args[0].count('-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8'), 1)
         self.assertEqual(call.args[0].count('-Dkotlin.daemon.jvm.options=-Xmx2g'), 1)
         self.assertEqual(call.kwargs['overall_limit_seconds'], 1200)
         self.assertEqual(call.kwargs['total_deadline'], state['deadline_monotonic_seconds'])
         self.assertFalse(any(item.startswith(('--max-workers', '-Dorg.gradle.workers', '-XX:')) for item in call.args[0]))
         self.assertEqual(self.legacy.run_gradle.call_count, 1)
-        self.heap_probe.assert_called_once_with(self.root)
+        self.heap_probe.assert_called_once_with(self.root, ordinary_debug=True)
+
+    def test_contribution_push_admits_debug_heap_and_metaspace_without_another_graph(self):
+        self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
+        self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
+        self.commit('fixture admitted package inputs')
+        self.heap_probe.return_value = ('4g', 'measured-debug-large-host')
+        environment = self.environment()
+        environment.update(GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/contribution')
+        with patch.dict(os.environ, environment, clear=True), patch('sys.stdout', new_callable=io.StringIO) as output:
+            state, digest = package_build.start('debug', self.root, self.legacy)
+            digest = package_build.run_stage('test-debug', digest, self.root, self.legacy)
+            package_build.run_stage('lint-build', digest, self.root, self.legacy)
+        call = self.legacy.run_gradle.call_args
+        self.assertEqual(self.legacy.run_gradle.call_count, 1)
+        self.heap_probe.assert_called_once_with(self.root, ordinary_debug=True)
+        self.assertEqual(call.args[0].count('-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8'), 1)
+        self.assertEqual(call.args[0].count('-Dkotlin.daemon.jvm.options=-Xmx2g'), 1)
+        self.assertEqual(call.args[0].count('--parallel'), 1)
+        self.assertEqual(call.args[0].count('--continue'), 1)
+        self.assertEqual([item for item in call.args[0] if item.startswith(':')],
+                         [':app:testWatchAndroidDebugUnitTest', ':companion:testPhoneAndroidDebugUnitTest',
+                          ':app:lintWatchAndroidDebug', ':app:assembleWatchAndroidDebug',
+                          ':companion:lintPhoneAndroidDebug', ':companion:assemblePhoneAndroidDebug'])
+        self.assertEqual(call.kwargs['env']['CI_UNSIGNED_APK'], 'true')
+        self.assertEqual(call.kwargs['env']['CI_PACKAGE_SINGLE_DEBUG_GRAPH'], 'true')
+        self.assertNotIn('GH_TOKEN', call.kwargs['env'])
+        self.assertNotIn('GITHUB_TOKEN', call.kwargs['env'])
+        self.assertEqual(call.kwargs['overall_limit_seconds'], 1200)
+        self.assertEqual(call.kwargs['total_deadline'], state['deadline_monotonic_seconds'])
+        self.assertEqual(output.getvalue(), 'MELOX_CI_GRADLE_HEAP {"heap":"4g","metaspace":"1g","reason":"measured-debug-large-host","schema_version":1}\n')
 
     def test_candidate_serializes_optimized_work_after_one_full_debug_scope_on_the_original_deadline(self):
         self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
@@ -613,7 +643,9 @@ class PackageStageTests(unittest.TestCase):
             for stage in ('test-debug', 'lint-build'):
                 digest = package_build.run_stage(stage, digest, self.root, self.legacy)
         tests, optimized = self.legacy.run_gradle.call_args_list
-        self.assertEqual(self.heap_probe.call_args_list, [unittest.mock.call(self.root), unittest.mock.call(self.root)])
+        self.assertEqual(self.heap_probe.call_args_list,
+                         [unittest.mock.call(self.root, ordinary_debug=False),
+                          unittest.mock.call(self.root, ordinary_debug=False)])
         for call in (tests, optimized):
             self.assertEqual(call.args[0].count('-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8'), 1)
             self.assertEqual(call.args[0].count('-Dkotlin.daemon.jvm.options=-Xmx2g'), 1)
@@ -804,7 +836,7 @@ class HeapSnapshotAdmissionTests(unittest.TestCase):
                      cgroup_cpuset_ancestor_count=1, cgroup_memory_ancestor_count=1)
         return value
 
-    def select(self, value=None, *, raw=None, returncode=0, error=None, read_error=None,
+    def select(self, value=None, *, ordinary_debug=False, raw=None, returncode=0, error=None, read_error=None,
                cleanup_error=None, close_error=None):
         payload = json.dumps(self.snapshot() if value is None else value).encode('utf-8') if raw is None else raw
         process = MagicMock()
@@ -822,10 +854,10 @@ class HeapSnapshotAdmissionTests(unittest.TestCase):
                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             if cleanup_error is not None or close_error is not None:
                 with self.assertRaisesRegex(ValueError, r'^Owned CI heap resource probe (pipe )?cleanup failed$'):
-                    package_build.debug_gradle_heap(self.ROOT)
+                    package_build.debug_gradle_heap(self.ROOT, ordinary_debug=ordinary_debug)
                 selected = None
             else:
-                selected = package_build.debug_gradle_heap(self.ROOT)
+                selected = package_build.debug_gradle_heap(self.ROOT, ordinary_debug=ordinary_debug)
         self.assertEqual(output.getvalue(), '')
         child.assert_called_once()
         self.assertEqual(child.call_args.args[0][1:],
@@ -859,6 +891,17 @@ class HeapSnapshotAdmissionTests(unittest.TestCase):
                 value = self.snapshot()
                 value[key] = low
                 self.assertEqual(self.select(value), ('2g', 'insufficient-resources'))
+        value = self.snapshot()
+        value['effective_memory_available_bytes'] = value['physical_memory_available_bytes'] = 10 * self.GIB
+        self.assertEqual(self.select(value), ('3g', 'measured-large-host'))
+        self.assertEqual(self.select(value, ordinary_debug=True), ('4g', 'measured-debug-large-host'))
+        for key, low, expected in [('effective_cpu_count', 1.999, ('2g', 'insufficient-resources')),
+                                   ('effective_memory_total_bytes', 12 * self.GIB - 1, ('2g', 'insufficient-resources')),
+                                   ('effective_memory_available_bytes', 10 * self.GIB - 1, ('3g', 'measured-large-host'))]:
+            with self.subTest(debug_tier_boundary=key):
+                below = dict(value)
+                below[key] = low
+                self.assertEqual(self.select(below, ordinary_debug=True), expected)
 
     def test_malformed_incomplete_and_conflicting_snapshots_keep_the_original_heap(self):
         raw = json.dumps(self.snapshot()).encode('utf-8')
@@ -866,7 +909,7 @@ class HeapSnapshotAdmissionTests(unittest.TestCase):
                                ('oversized', b' ' * 4097),
                                ('deep-json', b'[' * 1500 + b']' * 1500)]:
             with self.subTest(label=label):
-                self.assertEqual(self.select(raw=payload), ('2g', 'invalid-snapshot'))
+                self.assertEqual(self.select(raw=payload, ordinary_debug=True), ('2g', 'invalid-snapshot'))
         cases = [('effective_memory_total_bytes', True, 'invalid-snapshot'),
                  ('effective_cpu_count', float('nan'), 'invalid-snapshot'),
                  ('cgroup_namespace_initial_verified', False, 'probe-incomplete'),
@@ -875,7 +918,7 @@ class HeapSnapshotAdmissionTests(unittest.TestCase):
             with self.subTest(key=key):
                 value = self.snapshot()
                 value[key] = invalid
-                self.assertEqual(self.select(value), ('2g', reason))
+                self.assertEqual(self.select(value, ordinary_debug=True), ('2g', reason))
 
     def test_child_failure_timeout_and_cleanup_preserve_ownership_and_privacy(self):
         self.assertEqual(self.select(raw=b'unreported-output', returncode=1), ('2g', 'probe-failed'))
