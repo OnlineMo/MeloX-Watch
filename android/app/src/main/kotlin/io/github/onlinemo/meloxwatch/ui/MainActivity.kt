@@ -2155,6 +2155,9 @@ private fun ProbeApp(
                     val listVisibleKeys = remember(recordVisibleKeys, listNavigation) {
                         { keys: List<Any> -> if (listNavigation?.isCurrent != false) recordVisibleKeys(keys) }
                     }
+                    val hasOperationStatus = state.notice != null || state.fileIssue != null ||
+                        (state.queueIssue ?: state.sessionQueueIssue) != null || state.startupRecoveryRequired ||
+                        state.listeningIssue != null || state.isReading
                     val appearanceRows = if (page == ProbePage.APPEARANCE) {
                         val languageToken = shown.languageToken
                         if (languageToken != null) rememberWatchAppearanceLanguageListContent(
