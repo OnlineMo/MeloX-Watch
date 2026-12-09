@@ -25,8 +25,8 @@ SESSION_FILE = 'android/build/ci-package-session.json'
 REQUEST_FILE = '.ci/dependency-migration-request.json'
 
 
-def debug_gradle_heap(root):
-    """Only a complete large-host snapshot admits the bounded 3 GiB daemon trial."""
+def debug_gradle_heap(root, *, ordinary_debug=False):
+    """Admit bounded daemon tiers from complete fresh host measurements."""
     from probe_ci_resources import result_base
     process = None
     try:
@@ -110,6 +110,8 @@ def debug_gradle_heap(root):
                 'Heap resource snapshot memory limit conflicts')
         require(snapshot['cgroup_memory_available_bytes'] is None or available <= snapshot['cgroup_memory_available_bytes'],
                 'Heap resource snapshot available memory conflicts')
+        if ordinary_debug and cpu >= 2 and total >= 12 * 1024 ** 3 and available >= 10 * 1024 ** 3:
+            return '4g', 'measured-debug-large-host'
         if cpu >= 2 and total >= 12 * 1024 ** 3 and available >= 8 * 1024 ** 3:
             return '3g', 'measured-large-host'
         return '2g', 'insufficient-resources'
@@ -365,10 +367,16 @@ def execute_stage(root, state, stage, before, legacy):
         command = legacy.gradle_command(tasks)
         if (stage == 'test-debug' and state['single_debug_graph']) or (
                 state['mode'] == 'candidate' and stage in ('test-debug', 'lint-build')):
-            heap, reason = debug_gradle_heap(root)
-            print('MELOX_CI_GRADLE_HEAP ' + json.dumps({'schema_version': 1, 'heap': heap, 'reason': reason},
-                                                     sort_keys=True, separators=(',', ':')))
-            if heap == '3g':
+            heap, reason = debug_gradle_heap(root, ordinary_debug=state['mode'] == 'debug')
+            heap_report = {'schema_version': 1, 'heap': heap, 'reason': reason}
+            if heap == '4g':
+                heap_report['metaspace'] = '1g'
+            print('MELOX_CI_GRADLE_HEAP ' + json.dumps(heap_report, sort_keys=True, separators=(',', ':')))
+            if heap == '4g':
+                # This ordinary Debug tier bounds metaspace separately; candidate resources stay unchanged.
+                command += ['-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8',
+                            '-Dkotlin.daemon.jvm.options=-Xmx2g']
+            elif heap == '3g':
                 # Keep Kotlin's inherited 2 GiB limit while admitting the bounded Gradle heap independently per stage.
                 command += ['-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8',
                             '-Dkotlin.daemon.jvm.options=-Xmx2g']
