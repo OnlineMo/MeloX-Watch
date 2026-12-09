@@ -127,6 +127,8 @@ internal class WatchLyricsMotionDrawing(private var layer: GraphicsLayer?, priva
             else if (staticDrawing) scope.drawContent()
             return
         }
+        // A newly ready page owns live recording; awaiting belongs only to retained commands.
+        awaiting = false
         val captured = Frame(source, page, Density(scope.density, scope.fontScale), scope.layoutDirection, size)
         frame = captured
         recording = captured
@@ -134,9 +136,14 @@ internal class WatchLyricsMotionDrawing(private var layer: GraphicsLayer?, priva
         try {
             with(scope) {
                 exact.record(size = size) {
-                    if (recording === captured && frame === captured && !moving && page.visibleNow &&
-                        canPresent() && source.matches(readScope())) scope.drawContent()
-                    else captured.rejected = true
+                    if (frame === captured && !closed && edgeHold == null && !moving && !awaiting && page.visibleNow &&
+                        canPresent() && source.matches(readScope())) {
+                        // Native display-list recreation may run after the original draw returns.
+                        val previousRecording = recording
+                        recording = captured
+                        try { scope.drawContent() }
+                        finally { if (recording === captured) recording = previousRecording }
+                    } else captured.rejected = true
                 }
             }
         } catch (_: RuntimeException) { failed = true }
@@ -146,7 +153,6 @@ internal class WatchLyricsMotionDrawing(private var layer: GraphicsLayer?, priva
             if (canPresent() && captured.source.matches(readScope()) && page.visibleNow) scope.drawContent()
             return
         }
-        awaiting = false
         with(scope) { drawLayer(exact) }
         if (captured.rejected) clear()
     }

@@ -1,6 +1,7 @@
 package io.github.onlinemo.meloxwatch.data.backup
 
 import android.content.Context
+import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontBackupAccess
 import io.github.onlinemo.meloxwatch.data.preferences.PreferencesWriteResult
 import io.github.onlinemo.meloxwatch.data.themes.ThemeStorageRecords
@@ -32,7 +33,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], manifest = Config.NONE)
+@Config(sdk = [26], application = MeloXApplication::class, manifest = Config.NONE)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @OptIn(ExperimentalCoroutinesApi::class)
 class MetadataBackupNativeConfigTest {
@@ -40,17 +41,33 @@ class MetadataBackupNativeConfigTest {
     private lateinit var root: File
     private lateinit var fixture: NativeBackupFixture
     private var opened = false
+    private var mainInstalled = false
     private val playerFile: File get() = File(root, "preferences/player.preferences_pb")
 
     @Before fun open() = runBlocking {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
-        root = temporary.newFolder("app")
-        openFixture()
+        // 原20秒初始化预算包含实际启动退出和首次夹具就绪。
+        withTimeout(20_000L) {
+            val application = RuntimeEnvironment.getApplication() as MeloXApplication
+            withTimeout(5_000L) { application.requireBackupStorageReady() }
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+            mainInstalled = true
+            root = temporary.newFolder("app")
+            openFixture()
+        }
     }
 
     @After fun close() {
-        try { runBlocking { if (opened) fixture.close() } }
-        finally { opened = false; Dispatchers.resetMain() }
+        runBlocking {
+            // close实际join全部owner后再复位Main；半初始化只关闭已存在的夹具。
+            if (opened) {
+                fixture.close()
+                opened = false
+            }
+            if (mainInstalled) {
+                Dispatchers.resetMain()
+                mainInstalled = false
+            }
+        }
     }
 
     @Test(timeout = 60_000L)

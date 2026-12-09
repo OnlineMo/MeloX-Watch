@@ -17,8 +17,8 @@
 - 首个tag为 `preview-0.0.1`，第一次创建时指向上述初始source，后续永不移动或删除。版本文件和开发分支不因预览改写。
 - 验证job仍封存包含完整source、run、attempt和SHA256文件名的精确Watch APK与脱敏manifest。首个公开Release只保留最新Watch APK，下载名固定为 `MeloX-Watch-preview.apk`；manifest不作为JSON附件公开，完整来源与核验信息放在正文的折叠区。正文直接披露最新source、run/attempt、APK SHA256、原tag source和实际APK版本。
 - `preview-0.0.1`在同一GitHub prerelease覆盖更新，最新来源必须沿既有来源向前。覆盖先上传带原producing tuple/hash及本次publication run/attempt的临时APK，再按GitHub元数据和重新下载的原字节核验；重新核对同一有效观察、当前main和原tag后，才删除旧固定名APK、将已核验临时APK重命名为固定下载名，并再次下载核验。
-- 新固定APK核验通过后，只清理严格识别的旧source/run/hash预览APK、JSON及临时预览资产；未知附件不在清理集合。每次写请求只执行一次。删除固定名与重命名是独立API操作，固定下载入口可能短暂不可用；失败时保留已核验临时或固定APK，由下一次精确同输入继续重命名、清理或正文发布。已完成的相同输入只核对固定字节并补齐缺失步骤，不重新上传或改tag。
-- 只有 `preview-0.0.1`获得这一滚动权限。其后预览使用严格递增的 `preview-x.y.z`，各自新建Release；已有后续预览不得用另一source继续滚动。
+- 新固定APK核验通过后，只清理严格识别的旧source/run/hash预览APK、JSON及临时预览资产；未知附件不在清理集合。每次写请求只执行一次。删除固定名与重命名是独立API操作，固定下载入口可能短暂不可用；失败时保留已核验临时或固定APK，由下一次精确同输入继续重命名、清理或正文发布。恢复查找所有publication run/attempt留下的同producing source/run/attempt/hash暂存APK，核对每份的元数据和实际原字节；多份全部一致时复用最早资产，任何部分上传或差异副本均阻断，不以重新上传绕过。已完成的相同输入只核对固定字节并补齐缺失步骤，不重新上传或改tag。
+- 只有 `preview-0.0.1`获得这一滚动权限。其后预览使用严格递增的 `preview-x.y.z`，各自新建Release；已有后续预览必须保留原source、producing run/attempt/artifact、完整manifest及APK hash。草稿先上传完整manifest再上传APK，恢复只补同输入缺项；已有APK却缺原manifest、不同资产集合或原字节差异均阻断。完整已发布的同输入核验后无写返回，不再次上传或修改Release正文。
 - 预览版本与APK内开发版本分别记录。首预览中的新source不借重新签名或修改APK版本制造更新；需要新的开发版本时仍走所有者版本提案与云端构建。
 - 每次均为 `prerelease=true`、`make_latest=false`；项目稳定版本入口和正式 `vX.Y.Z`历史不被测试预览替代。现有政策拒绝非规范 `v*` tag，因此另用 `preview-*`，并为该范围新增禁更新/删除且无永久bypass的tag保护。
 
