@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -41,6 +42,7 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -58,7 +60,16 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontSynthesis
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsClockMapping
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsKind
@@ -132,6 +143,12 @@ fun WatchLyricsPage(
     if (!visible && !LocalWatchPlaybackDrawing.current) {
         // 页面状态仍被持有；移除展示子树同时结束共用控件的交互订阅和辅助功能节点。
         Box(modifier.fillMaxSize().clearAndSetSemantics { })
+        return
+    }
+    val statusContent = content.takeIf { it !is LyricsPageContent.Ready || it.document.kind == LyricsKind.EMPTY }
+    if (statusContent != null) {
+        WatchLyricsStatusPage(identity, statusContent, screenShape, visible, modifier, pageState,
+            onBack, onChooseLyrics, onSettings, onRetry, statusLabel, onMenu)
         return
     }
     val colors = LocalWatchThemeColors.current
@@ -254,7 +271,7 @@ fun WatchLyricsPage(
 
             Box(Modifier.fillMaxWidth().absoluteOffset(y = bodyTop.dp).height(bodyHeight.dp)) {
                 LazyColumn(
-                    Modifier.fillMaxSize().nestedScroll(manualScroll)
+                    Modifier.fillMaxSize().nestedScroll(manualScroll).watchIdleBodyDraw(visible)
                         .watchRotaryInput(visible, pageState) { event ->
                             if (!visible || !event.verticalScrollPixels.isFinite() || event.verticalScrollPixels == 0f) false else {
                                 pageState.beginBrowsing()
@@ -285,7 +302,7 @@ fun WatchLyricsPage(
                                     })
                             }
                             LyricsContext(content, visible, browsing, canSeek && onPreviewPlayFromLine != null,
-                                onChooseLyrics, onSettings, onRetry, statusLabel)
+                                onChooseLyrics, onSettings.takeIf { onMenu == null }, onRetry, statusLabel)
                             if (onBack != null && onMenu == null) WatchActionRow(backLabel, enabled = visible, onClick = onBack)
                             if (browsing) WatchActionRow(returnLabel, enabled = visible, primary = true,
                                 onClick = pageState::returnToCurrent)
@@ -397,6 +414,122 @@ fun WatchLyricsPage(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** The reference's empty viewport keeps the same transparent stack during source reads and errors. */
+@Composable
+private fun WatchLyricsStatusPage(
+    identity: LyricsPageIdentity?, content: LyricsPageContent, screenShape: ScreenShape, visible: Boolean,
+    modifier: Modifier, state: LyricsPageState, onBack: (() -> Unit)?, onChoose: (() -> Unit)?,
+    onSettings: (() -> Unit)?, onRetry: (() -> Unit)?, statusLabel: String?, onMenu: (() -> Unit)?,
+) {
+    val colors = LocalWatchThemeColors.current
+    val fonts = LocalWatchThemeFonts.current
+    val appearance = LocalWatchAppearance.current
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val window = LocalWindowInfo.current.containerSize
+    val round = protectsPhysicalRoundBounds(screenShape, configuration.isScreenRound)
+    val title = stringResource(when (content) {
+        LyricsPageContent.Loading -> R.string.lyrics_loading
+        is LyricsPageContent.Failed -> R.string.lyrics_status_failed
+        else -> R.string.lyrics_status_missing
+    })
+    val detail = when (content) {
+        LyricsPageContent.Loading -> null
+        LyricsPageContent.Missing -> identity?.let { stringResource(if (it.trackKey.providerId == "local")
+            R.string.lyrics_status_local_missing else R.string.lyrics_status_online_missing) }
+        is LyricsPageContent.Ready -> stringResource(R.string.lyrics_empty)
+        is LyricsPageContent.Failed -> statusLabel ?: stringResource(when (content.reason) {
+            LyricsPageFailure.PERMISSION_REQUIRED -> R.string.lyrics_permission_required
+            LyricsPageFailure.INVALID_ENCODING -> R.string.lyrics_invalid_encoding
+            LyricsPageFailure.INPUT_LIMIT -> R.string.lyrics_input_limit
+            LyricsPageFailure.UNSUPPORTED -> R.string.lyrics_unsupported
+            LyricsPageFailure.READ_FAILED -> R.string.lyrics_read_failed
+        })
+    }
+    val chooseLabel = stringResource(R.string.lyrics_choose)
+    val retryLabel = stringResource(R.string.lyrics_retry)
+    val settingsLabel = stringResource(R.string.lyrics_settings)
+    val leftAction = onMenu ?: onBack
+    val leftLabel = stringResource(if (onMenu != null) R.string.watch_open_menu else R.string.lyrics_back)
+    val leftGlyph = if (onMenu != null) WatchGlyph.QUEUE else WatchGlyph.BACK
+    val rotary = rememberWatchRotaryScroll(state.listState, visible)
+    val measure = rememberTextMeasurer()
+    val captionStyle = TextStyle(fontFamily = fonts.originalFamily, fontWeight = FontWeight.SemiBold,
+        fontSynthesis = FontSynthesis.None, fontSize = 14.sp, lineHeight = 16.8.sp, letterSpacing = 0.1.sp)
+    val captionWidth = with(density) {
+        listOf(chooseLabel, retryLabel).maxOf { label ->
+            measure.measure(AnnotatedString(label), captionStyle, maxLines = 1).size.width.toDp()
+        }
+    }
+    BoxWithConstraints(modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        val margins = watchPageMargins(maxWidth.value, maxHeight.value,
+            appearance.horizontalMarginDp.toFloat(), appearance.verticalMarginDp.toFloat())
+        BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = margins.horizontalDp.dp,
+            vertical = margins.verticalDp.dp)) {
+            val header = leftAction != null && supportsWatchReferenceHeader(maxWidth.value, maxHeight.value, round,
+                density.fontScale, with(density) { window.width.toDp().value }, with(density) { window.height.toDp().value })
+            val centered = density.fontScale <= 1f
+            // The normal reference centers its stack inside 34/26/10dp padding. Larger text
+            // keeps a bounded scrolling surface instead of shrinking glyphs to that stack.
+            val top = if (centered) watchSpacing(34.dp) else if (header)
+                maxOf(52.dp, if (round) maxWidth * 0.1575f + 36.3.dp else 66.5.dp) else watchSpacing(8.dp)
+            val bodyWidth = (maxWidth - watchSpacing(52.dp)).coerceIn(minOf(48.dp, maxWidth), maxWidth)
+            val actionWidth = minOf(bodyWidth, maxOf(48.dp, captionWidth + watchSpacing(21.dp)))
+            LazyColumn(Modifier.fillMaxSize().padding(top = top).clipToBounds().watchIdleBodyDraw(visible)
+                .watchRotaryInput(visible, state, onScroll = rotary),
+                state = state.listState, userScrollEnabled = visible,
+                contentPadding = PaddingValues(bottom = watchSpacing(10.dp)),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = if (centered) Arrangement.Center else Arrangement.spacedBy(watchSpacing(5.dp))) {
+                if (!header && leftAction != null) item(key = "lyrics:status-header") {
+                    val topLabel = stringResource(R.string.watch_scroll_to_top)
+                    Column(Modifier.width(bodyWidth)) {
+                        WatchScrollingHeader(null, leftLabel, leftGlyph, leftAction,
+                            clockDescription = { "$it, $topLabel" },
+                            onScrollToTop = { if (visible) state.listState.requestScrollToItem(0) }, visible = visible)
+                    }
+                }
+                item(key = "lyrics:status-body") {
+                    Column(Modifier.width(bodyWidth), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(watchSpacing(5.dp))) {
+                        WatchSymbol(WatchGlyph.LYRICS, colors.secondary, Modifier.size(watchSpacing(30.dp)))
+                        BasicText(title, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+                            style = TextStyle(color = colors.text, fontFamily = fonts.originalFamily,
+                                fontWeight = FontWeight.SemiBold, fontSynthesis = FontSynthesis.None,
+                                fontSize = 16.sp, lineHeight = 18.sp, textAlign = TextAlign.Center))
+                        if (!detail.isNullOrBlank()) BasicText(detail, Modifier.fillMaxWidth(),
+                            style = TextStyle(color = colors.secondary, fontFamily = fonts.originalFamily,
+                                fontSynthesis = FontSynthesis.None, fontSize = 13.5.sp, lineHeight = 18.sp,
+                                textAlign = TextAlign.Center))
+                        if (onChoose != null) {
+                            Spacer(Modifier.height(watchSpacing(5.dp)))
+                            if (density.fontScale <= 1f) WatchActionCapsule(chooseLabel, null, onChoose,
+                                Modifier.width(actionWidth), enabled = visible)
+                            else WatchActionRow(chooseLabel, enabled = visible, onClick = onChoose)
+                        }
+                        if (content is LyricsPageContent.Failed && onRetry != null) {
+                            if (density.fontScale <= 1f) WatchActionCapsule(retryLabel, null, onRetry,
+                                Modifier.width(actionWidth), enabled = visible)
+                            else WatchActionRow(retryLabel, enabled = visible, onClick = onRetry)
+                        }
+                        if (!header && onMenu == null && onSettings != null) {
+                            WatchActionRow(settingsLabel, enabled = visible, onClick = onSettings)
+                        }
+                    }
+                }
+            }
+            if (header) {
+                val topLabel = stringResource(R.string.watch_scroll_to_top)
+                WatchReferenceHeader(null, round, visible, leftLabel, leftGlyph, leftAction,
+                    clockDescription = { "$it, $topLabel" },
+                    onScrollToTop = { if (visible) state.listState.requestScrollToItem(0) },
+                    rightLabel = settingsLabel.takeIf { onSettings != null }, rightGlyph = WatchGlyph.MENU,
+                    onRight = onSettings)
             }
         }
     }

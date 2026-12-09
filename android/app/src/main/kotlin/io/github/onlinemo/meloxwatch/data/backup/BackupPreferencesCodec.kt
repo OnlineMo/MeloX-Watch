@@ -60,6 +60,7 @@ internal object BackupPreferencesCodec {
     private val appearanceV5Fields = appearanceV4Fields + setOf("lowPowerMode", "autoLowPower", "lowPowerThresholdPercent")
     private val appearanceV6Fields = appearanceV5Fields + setOf("globalHapticsEnabled", "alwaysOnDisplay", "theaterMode")
     private val appearanceV7Fields = appearanceV6Fields + "queueAfterLyrics"
+    private val appearanceV8Fields = appearanceV7Fields + "edgeScalingEnabled"
     private val displayFields = setOf("textSizeSp", "blockSpacingDp", "alignment", "anchorFraction", "horizontalMarginDp",
         "showTranslation", "emphasizeWords", "legacyKeepScreenOn")
     private const val DISPLAY_VERSION = 2L
@@ -151,6 +152,16 @@ internal object BackupPreferencesCodec {
             "verticalMarginDp" to BackupCell.Integer(value.verticalMarginDp.toLong()), "compactPlaybackTitle" to BackupCell.Flag(value.compactPlaybackTitle),
             "lyricsKeepBright" to BackupCell.Flag(value.lyricsKeepBright), "language" to BackupCell.Text(value.language.name),
         )
+        if (!value.edgeScalingEnabled) return preference("appearance", legacy + mapOf(
+            "appearanceVersion" to BackupCell.Integer(8L),
+            "shrinkPaused" to BackupCell.Flag(value.shrinkPaused), "showArtist" to BackupCell.Flag(value.showArtist),
+            "showVolumeButton" to BackupCell.Flag(value.showVolumeButton), "dynamicBlurEnabled" to BackupCell.Flag(value.dynamicBlurEnabled),
+            "lowPowerMode" to BackupCell.Flag(value.lowPowerMode), "autoLowPower" to BackupCell.Flag(value.autoLowPower),
+            "lowPowerThresholdPercent" to BackupCell.Integer(value.lowPowerThresholdPercent.toLong()),
+            "globalHapticsEnabled" to BackupCell.Flag(value.globalHapticsEnabled), "alwaysOnDisplay" to BackupCell.Flag(value.alwaysOnDisplay),
+            "theaterMode" to BackupCell.Flag(value.theaterMode), "queueAfterLyrics" to BackupCell.Flag(value.queueAfterLyrics),
+            "edgeScalingEnabled" to BackupCell.Flag(false),
+        ))
         if (!value.hasLegacyPowerMode || !value.hasLegacyDisplayPolicy || value.queueAfterLyrics) {
             val extended = legacy + mapOf(
             "appearanceVersion" to BackupCell.Integer(if (value.queueAfterLyrics) 7L else if (value.hasLegacyDisplayPolicy) 5L else 6L),
@@ -185,6 +196,7 @@ internal object BackupPreferencesCodec {
             5L -> appearanceV5Fields
             6L -> appearanceV6Fields
             7L -> appearanceV7Fields
+            8L -> appearanceV8Fields
             else -> throw BackupException(BackupIssue.UNSUPPORTED_VERSION)
         }
     }
@@ -206,7 +218,8 @@ internal object BackupPreferencesCodec {
             if (version >= 6) record.flag("globalHapticsEnabled") else true,
             if (version >= 6) record.flag("alwaysOnDisplay") else true,
             if (version >= 6) record.flag("theaterMode") else false,
-            if (version >= 7) record.flag("queueAfterLyrics") else false)
+            if (version >= 7) record.flag("queueAfterLyrics") else false,
+            if (version >= 8) record.flag("edgeScalingEnabled") else true)
         // 中性扩展必须继续使用原 envelope，保证旧 journal/current 的精确内容不变。
         if (fields == appearanceV2Fields && value.hasLegacyPlaybackDisplay) reject()
         if (fields == appearanceV3Fields && value.showVolumeButton) reject()
@@ -214,6 +227,7 @@ internal object BackupPreferencesCodec {
         if (fields == appearanceV5Fields && value.hasLegacyPowerMode) reject()
         if (fields == appearanceV6Fields && value.hasLegacyDisplayPolicy) reject()
         if (fields == appearanceV7Fields && !value.queueAfterLyrics) reject()
+        if (fields == appearanceV8Fields && value.edgeScalingEnabled) reject()
         return value
     }
 

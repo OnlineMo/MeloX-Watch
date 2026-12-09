@@ -39,9 +39,15 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.wear.compose.foundation.LocalReduceMotion
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
+import io.github.onlinemo.meloxwatch.data.themes.AppearanceOptions
+import io.github.onlinemo.meloxwatch.ui.ProbePage
+import io.github.onlinemo.meloxwatch.ui.ProbePaneTransition
+import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchAppearance
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -67,9 +73,12 @@ class WatchTransformingListTest {
     private lateinit var viewport: LayoutCoordinates
     private val rows = mutableMapOf<Int, LayoutCoordinates>()
     private val actions = mutableListOf<Int>()
-    private var allowTransform by mutableStateOf(true)
+    private var edgeScalingEnabled by mutableStateOf(true)
     private var visible by mutableStateOf(true)
     private var presented by mutableStateOf(true)
+    private var reducedMotion by mutableStateOf(false)
+    private var paneMayUse = false
+    private var paneDrawing = false
     private var rowKeyVersion by mutableStateOf(0)
 
     @Before
@@ -94,7 +103,8 @@ class WatchTransformingListTest {
     fun roundRowsStartAtTopKeepFourDpVisualGapsAndActivateOnlyAtFullSize() {
         compose.runOnUiThread {
             checkNotNull(controller).get().setContent {
-                CompositionLocalProvider(LocalDensity provides Density(1f, 1f), LocalReduceMotion provides false) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, 1f), LocalReduceMotion provides reducedMotion,
+                    LocalWatchAppearance provides AppearanceOptions(edgeScalingEnabled = edgeScalingEnabled)) {
                     var origin by remember { mutableStateOf<Offset?>(null) }
                     Box(Modifier.size(192.dp).testTag("viewport").onGloballyPositioned {
                         viewport = it
@@ -103,17 +113,22 @@ class WatchTransformingListTest {
                     }, contentAlignment = Alignment.TopCenter) {
                         val edge = origin?.let { position -> WatchRowEdgeContext(
                             BackgroundRoundClip(position.x + 96f, position.y + 96f, 96f), { true }) }
-                        val listState = rememberWatchListState()
-                        SideEffect { state = listState }
-                        CompositionLocalProvider(LocalWatchRowEdgeContext provides edge) {
-                            WatchTransformingList(listState, Modifier.width(160.dp).fillMaxHeight(),
-                                allowTransform = allowTransform, visible = visible, ownerKey = "round-gap-test",
-                                isPresentedNow = { visible && presented },
-                                contentPadding = PaddingValues(vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                items(12, key = { if (it == 4 && rowKeyVersion != 0) "row:$it:$rowKeyVersion" else "row:$it" }) { index ->
-                                    WatchContentRow(Modifier.testTag("row-action:$index").onGloballyPositioned { rows[index] = it },
-                                        onClick = { actions += index }) { WatchText("Row $index") }
+                        ProbePaneTransition(ProbePage.LIBRARY, presented, contentKey = { it }, isReturning = { _, _ -> false }) { _, paneActive ->
+                            val listState = rememberWatchListState()
+                            val drawing = LocalWatchPlaybackDrawing.current
+                            SideEffect { state = listState; paneMayUse = paneActive; paneDrawing = drawing }
+                            Box(Modifier.fillMaxHeight().width(192.dp), contentAlignment = Alignment.TopCenter) {
+                                CompositionLocalProvider(LocalWatchRowEdgeContext provides edge) {
+                                    WatchTransformingList(listState, Modifier.width(160.dp).fillMaxHeight(),
+                                        allowTransform = true, visible = visible && paneActive, ownerKey = "round-gap-test",
+                                        isPresentedNow = { visible && presented && paneActive },
+                                        contentPadding = PaddingValues(vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        items(12, key = { if (it == 4 && rowKeyVersion != 0) "row:$it:$rowKeyVersion" else "row:$it" }) { index ->
+                                            WatchContentRow(Modifier.testTag("row-action:$index").onGloballyPositioned { rows[index] = it },
+                                                onClick = { actions += index }) { WatchText("Row $index") }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -169,13 +184,24 @@ class WatchTransformingListTest {
 
         placeScaledControl()
         val hiddenPoint = visualCenter(4)
+        lateinit var retainedState: WatchListState
         compose.onNodeWithTag("viewport").performTouchInput { down(hiddenPoint) }
-        compose.runOnIdle { presented = false }
+        compose.runOnIdle { retainedState = state; presented = false }
         compose.waitForIdle()
+        compose.runOnIdle {
+            assertSame(retainedState, state)
+            assertFalse(paneMayUse)
+            assertFalse(paneDrawing)
+        }
         compose.onNodeWithTag("row-action:4").assertDoesNotExist()
         compose.onNodeWithTag("viewport").performTouchInput { up() }
         compose.runOnIdle { assertEquals(listOf(4, 4), actions); presented = true }
         compose.waitForIdle()
+        compose.runOnIdle {
+            assertSame(retainedState, state)
+            assertTrue(paneMayUse)
+            assertTrue("row:4" in state.visibleKeys)
+        }
 
         placeScaledControl()
         val replacedPoint = visualCenter(4)
@@ -199,20 +225,34 @@ class WatchTransformingListTest {
         var handoffIndex = 0
         compose.runOnIdle {
             handoffIndex = state.transformed.layoutInfo.visibleItems.first { it.offset >= 0 }.index
-            allowTransform = false
+            edgeScalingEnabled = false
         }
         compose.waitForIdle()
         compose.runOnIdle {
             assertTrue(!state.transforms)
             assertEquals(handoffIndex, state.plain.firstVisibleItemIndex)
+            state.plain.layoutInfo.visibleItemsInfo.zipWithNext().forEach { (above, below) ->
+                assertEquals(4, below.offset - above.offset - above.size)
+            }
         }
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(7)
-        compose.runOnIdle { allowTransform = true }
+        compose.runOnIdle { edgeScalingEnabled = true }
         compose.waitForIdle()
         compose.runOnIdle {
             assertTrue(state.transforms)
             assertTrue("row:7" in state.visibleKeys)
         }
+
+        compose.runOnIdle { retainedState = state; reducedMotion = true }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertSame(retainedState, state)
+            assertTrue(state.transforms)
+            assertTrue("row:7" in state.visibleKeys)
+            reducedMotion = false
+        }
+        compose.waitForIdle()
+        compose.runOnIdle { assertSame(retainedState, state); assertTrue("row:7" in state.visibleKeys) }
 
         compose.runOnIdle { visible = false }
         compose.waitForIdle()

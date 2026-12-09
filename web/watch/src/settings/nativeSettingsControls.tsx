@@ -54,6 +54,8 @@ export function LayoutNativeSettings() {
     <NativePickerRow id="screenShape" />
     <SliderRow label="整个应用界面缩放" text={`${settings.scalePercent}%`} value={settings.scalePercent} min={85} max={120} step={5}
       onChange={(v) => setNativeSetting("scalePercent", v)} />
+    <ToggleRow title="边缘缩小" on={settings.edgeScalingEnabled}
+      onChange={(v) => setNativeSetting("edgeScalingEnabled", v)} />
     <SliderRow label="水平边距" text={`${settings.horizontalMargin} dp`} value={settings.horizontalMargin} min={0} max={24} step={2}
       onChange={(v) => setNativeSetting("horizontalMargin", v)} />
     <SliderRow label="垂直边距" text={`${settings.verticalMargin} dp`} value={settings.verticalMargin} min={0} max={24} step={2}

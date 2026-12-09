@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="watch_confirm_play">Confirm play</string>
     <string name="appearance_dynamic_blur">Dynamic blur</string>
+    <string name="appearance_edge_scaling">Edge shrinking</string>
 </resources>

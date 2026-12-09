@@ -39,6 +39,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchPreferenceFoot
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSettingSlider
 import io.github.onlinemo.meloxwatch.ui.watch.WatchStaticListItem
+import io.github.onlinemo.meloxwatch.ui.watch.WatchTextListItem
 import kotlin.math.roundToInt
 
 internal enum class PreferencesSection { OVERVIEW, GENERAL, AUDIO, PLAYBACK, CONTROLS, LIBRARY }
@@ -50,7 +51,7 @@ internal fun LazyListScope.watchPreferencesControls(
     onCancel: () -> Unit,
     section: PreferencesSection,
     onBluetoothLyrics: () -> Unit = {},
-    controlsDisplayEntries: @Composable () -> Unit = {},
+    controlsDisplayEntries: LazyListScope.() -> Unit = {},
 ) {
     val prefix = "preferences:${section.name}"
     val needsRecovery = state.failure != null || state.hasConflict || state.storage !is PreferencesState.Ready ||
@@ -132,9 +133,7 @@ internal fun LazyListScope.watchPreferencesControls(
                 viewModel.setRotaryHaptics(it)
                 viewModel.saveDraft()
             } }
-            item(key = "$prefix:playback-display", contentType = WatchStaticListItem) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) { controlsDisplayEntries() }
-            }
+            controlsDisplayEntries()
         }
         PreferencesSection.OVERVIEW -> Unit
     }
@@ -143,11 +142,11 @@ internal fun LazyListScope.watchPreferencesControls(
     }
 }
 private fun LazyListScope.preferenceSection(key: String, title: Int) {
-    item(key = key, contentType = WatchStaticListItem) { WatchSectionTitle(stringResource(title)) }
+    item(key = key, contentType = WatchTextListItem) { WatchSectionTitle(stringResource(title)) }
 }
 
 private fun LazyListScope.preferenceFoot(key: String, text: Int) {
-    item(key = key, contentType = WatchStaticListItem) { WatchPreferenceFoot(stringResource(text)) }
+    item(key = key, contentType = WatchTextListItem) { WatchPreferenceFoot(stringResource(text)) }
 }
 
 @Composable

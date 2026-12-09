@@ -4,19 +4,28 @@ import android.view.ViewGroup
 import android.graphics.RenderNode
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
@@ -73,6 +82,14 @@ import io.github.onlinemo.meloxwatch.ui.ProbeEdgeBackScope
 import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackGeometry
 import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdrop
 import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdropHost
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchHeaderBackdropHost
+import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdropSource
+import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchHeaderBackdrop
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchBodyDrawn
+import io.github.onlinemo.meloxwatch.ui.watch.WatchDisplayState
+import io.github.onlinemo.meloxwatch.ui.watch.WatchIdleSurface
+import io.github.onlinemo.meloxwatch.ui.watch.WatchIdleViewport
+import io.github.onlinemo.meloxwatch.ui.watch.watchIdleBodyDraw
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchCheckRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
@@ -96,6 +113,7 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
+import androidx.wear.compose.foundation.LocalReduceMotion
 
 /** Actual page placement and touch targets; pure geometry does not cover an RTL parent origin. */
 @RunWith(RobolectricTestRunner::class)
@@ -389,7 +407,7 @@ class WatchLyricsPagePlacementTest {
     }
 
     @Test(timeout = 60_000L)
-    @Config(application = MeloXApplication::class)
+    @Config(sdk = [32], application = MeloXApplication::class)
     fun nativeHeaderSourceRepaintsAfterNativeDiscardAndRejectsHeldHiddenAndRetiredBodies() {
         var ownedLayer: GraphicsLayer? = null
         var ownedGraphics: GraphicsContext? = null
@@ -475,6 +493,240 @@ class WatchLyricsPagePlacementTest {
                 recreateNativeCommands()
                 assertEquals(5, bodyDraws)
             } finally { host.close(); drawing.close(); discardNativeDisplayList(parent); fixture.close() }
+        }
+
+        var uiFixture: ProbePageRuntimeTestFixture? = null
+        var uiPage: ProbePageRuntime.PageBinding? = null
+        var uiDrawing: ProbeEdgeBackDrawing? = null
+        var firstHost: WatchHeaderBackdropHost? = null
+        var replacementHost by mutableStateOf<WatchHeaderBackdropHost?>(null)
+        var returnedOwner: WatchHeaderBackdrop? = null
+        var firstOwner: WatchHeaderBackdrop? = null
+        var sourceScope: ProbeEdgeBackScope? = null
+        try {
+            compose.runOnUiThread {
+                val fixture = ProbePageRuntimeTestFixture()
+                val page = fixture.page()
+                uiFixture = fixture
+                uiPage = page
+                sourceScope = ProbeEdgeBackScope(page.route, Any(), Any(), Any())
+                hostActivity.setContent {
+                    val layer = rememberGraphicsLayer()
+                    val drawing = remember(layer) { ProbeEdgeBackDrawing(layer, { sourceScope }) }
+                    val originalHost = remember(page, drawing) { WatchHeaderBackdropHost(page, drawing, { sourceScope }) }
+                    val host = replacementHost ?: originalHost
+                    CompositionLocalProvider(LocalWatchHeaderBackdropHost provides host,
+                        LocalWatchAppearance provides AppearanceOptions()) {
+                        val owner = rememberWatchHeaderBackdrop(40.dp, Unit, enabled = true)
+                        SideEffect { uiDrawing = drawing; firstHost = originalHost; returnedOwner = owner }
+                        WatchHeaderBackdropSource(owner) {
+                            Box(Modifier.fillMaxSize().testTag("active-header-source")
+                                .drawWithContent { drawRect(Color.Red); drawContent() })
+                        }
+                    }
+                }
+            }
+            compose.waitForIdle()
+            compose.runOnIdle {
+                firstOwner = checkNotNull(returnedOwner)
+                assertTrue(checkNotNull(firstOwner).native)
+                checkNotNull(firstHost).close()
+                // The page remains admitted; host retirement alone must remove its source modifier.
+                assertTrue(checkNotNull(uiPage).visibleNow)
+            }
+            compose.waitForIdle()
+            compose.onNodeWithTag("active-header-source").assertIsDisplayed()
+            compose.runOnIdle {
+                assertEquals(null, returnedOwner)
+                assertTrue(checkNotNull(firstHost).isRetired)
+                val view = hostActivity.window.decorView
+                val bitmap = android.graphics.Bitmap.createBitmap(view.width, view.height,
+                    android.graphics.Bitmap.Config.ARGB_8888)
+                try {
+                    view.draw(android.graphics.Canvas(bitmap))
+                    assertEquals(android.graphics.Color.RED, bitmap.getPixel(view.width / 2, view.height / 2))
+                } finally { bitmap.recycle() }
+                replacementHost = WatchHeaderBackdropHost(checkNotNull(uiPage), checkNotNull(uiDrawing), { sourceScope })
+            }
+            compose.waitForIdle()
+            compose.runOnIdle {
+                val next = checkNotNull(returnedOwner)
+                assertTrue(next.native)
+                assertTrue(next !== firstOwner)
+                assertFalse(checkNotNull(replacementHost).isRetired)
+            }
+        } finally {
+            compose.runOnUiThread {
+                firstHost?.close(); replacementHost?.close(); uiDrawing?.close(); uiFixture?.close()
+            }
+        }
+    }
+
+    @Test(timeout = 60_000L)
+    @Config(sdk = [32])
+    fun nativeWakeCoverWaitsForAnAdmittedBodyAndRejectsOldDrawTokensAndDifferentPanes() {
+        lateinit var fixture: ProbePageRuntimeTestFixture
+        lateinit var viewport: WatchIdleViewport
+        var fixtureCreated = false
+        var viewportCreated = false
+        var externalMotion by mutableStateOf(false)
+        var page by mutableStateOf<ProbePageRuntime.PageBinding?>(null)
+        var scene by mutableStateOf<Any?>(null)
+        var display by mutableStateOf(WatchDisplayState.ACTIVE)
+        var color by mutableStateOf(Color.Red)
+        var bodyDraws = 0
+        var lastAttemptedToken: Any? = null
+        var retainedWakeDraw: (() -> Unit)? = null
+        var confirmedPage: ProbePageRuntime.PageBinding? = null
+        var confirmedToken: Any? = null
+        var confirmedAfterDraws = 0
+        var firstToken: Any? = null
+        var firstFrame: android.graphics.Bitmap? = null
+        var secondToken: Any? = null
+        var secondFrame: android.graphics.Bitmap? = null
+        fun centerPixel(): Int {
+            val view = hostActivity.window.decorView
+            val bitmap = android.graphics.Bitmap.createBitmap(view.width, view.height,
+                android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                view.draw(android.graphics.Canvas(bitmap))
+                return bitmap.getPixel(view.width / 2, view.height / 2)
+            } finally { bitmap.recycle() }
+        }
+        try {
+            compose.runOnUiThread {
+                fixture = ProbePageRuntimeTestFixture { externalMotion }
+                fixtureCreated = true
+                page = fixture.page()
+                scene = listOf(ProbePageRuntime.SourceStamp.of(fixture.state), "pane-a")
+                viewport = WatchIdleViewport(hostActivity.window.decorView)
+                viewportCreated = true
+                hostActivity.setContent {
+                    val drawnScene = scene
+                    val token = viewport.pendingWake(drawnScene)
+                    val exactPage = page
+                    val drawnWindow = fixture.runtime.windowEpoch.value
+                    val visible = exactPage?.visibleNow == true
+                    val complete = {
+                        lastAttemptedToken = token
+                        if (token != null && exactPage?.visibleNow == true && display == WatchDisplayState.ACTIVE &&
+                            fixture.runtime.windowEpoch.value === drawnWindow && scene == drawnScene) {
+                            val before = viewport.frame
+                            viewport.didDrawBody(token, drawnScene)
+                            if (before != null && viewport.frame == null) {
+                                confirmedPage = exactPage
+                                confirmedToken = token
+                                confirmedAfterDraws = bodyDraws
+                            }
+                        }
+                    }
+                    SideEffect { if (token != null && visible && retainedWakeDraw == null) retainedWakeDraw = complete }
+                    CompositionLocalProvider(LocalWatchBodyDrawn provides complete, LocalReduceMotion provides true) {
+                        Box(Modifier.fillMaxSize()) {
+                            LazyColumn(Modifier.fillMaxSize().watchIdleBodyDraw(visible)
+                                .drawWithContent { drawContent(); bodyDraws++ }) {
+                                item { Box(Modifier.fillMaxWidth().height(192.dp)
+                                    .background(if (visible) color else Color.Black)) }
+                            }
+                            WatchIdleSurface(display, true, viewport, drawnScene)
+                        }
+                    }
+                }
+            }
+            compose.waitForIdle()
+            compose.runOnIdle {
+                assertEquals(android.graphics.Color.RED, centerPixel())
+                viewport.capture(scene)
+                firstFrame = checkNotNull(viewport.frame)
+                assertEquals(android.graphics.Color.RED, checkNotNull(firstFrame).getPixel(
+                    checkNotNull(firstFrame).width / 2, checkNotNull(firstFrame).height / 2))
+                externalMotion = true
+                fixture.selection.invalidate()
+                page = null
+                display = WatchDisplayState.DIMMED
+            }
+            compose.waitForIdle()
+            compose.runOnIdle {
+                viewport.beginWake(scene)
+                firstToken = checkNotNull(viewport.pendingWake(scene))
+                display = WatchDisplayState.ACTIVE
+            }
+            compose.waitForIdle()
+            compose.runOnIdle {
+                assertEquals(null, fixture.runtime.bindPage(io.github.onlinemo.meloxwatch.ui.ProbePresentedPageKind.LYRICS,
+                    fixture.selection))
+                assertTrue(viewport.frame === firstFrame)
+                assertEquals(android.graphics.Color.RED, centerPixel())
+                externalMotion = false
+                fixture.selection.refresh()
+                page = fixture.page()
+                color = Color.Blue
+            }
+            compose.waitForIdle()
+            compose.runOnIdle {
+                val firstAdmitted = checkNotNull(page)
+                assertTrue(firstAdmitted.visibleNow)
+                assertEquals(null, viewport.frame)
+                assertTrue(confirmedPage === firstAdmitted)
+                assertTrue(confirmedAfterDraws > 0)
+                assertEquals(android.graphics.Color.BLUE, centerPixel())
+
+                viewport.capture(scene)
+                secondFrame = checkNotNull(viewport.frame)
+                assertEquals(android.graphics.Color.BLUE, checkNotNull(secondFrame).getPixel(
+                    checkNotNull(secondFrame).width / 2, checkNotNull(secondFrame).height / 2))
+                viewport.beginWake(scene)
+                secondToken = checkNotNull(viewport.pendingWake(scene))
+                assertTrue(secondToken !== firstToken)
+                val beforeDraws = bodyDraws
+                assertEquals(android.graphics.Color.BLUE, centerPixel())
+                // Retain the actual first-wake closure, then finish its delayed native body while that Page is still admitted.
+                val delayed = RenderNode("wake-body-token").apply { setPosition(0, 0, 192, 192) }
+                try {
+                    val native = delayed.beginRecording(192, 192)
+                    try {
+                        assertTrue(native.isHardwareAccelerated)
+                        CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(native), Size(192f, 192f)) {
+                            drawRect(Color.Blue)
+                            bodyDraws++
+                            checkNotNull(retainedWakeDraw).invoke()
+                        }
+                    } finally { delayed.endRecording() }
+                } finally { discardNativeDisplayList(delayed) }
+                assertTrue(bodyDraws > beforeDraws)
+                assertTrue(lastAttemptedToken === firstToken)
+                assertTrue(viewport.frame === secondFrame)
+                assertTrue(viewport.pendingWake(scene) === secondToken)
+                externalMotion = true
+                fixture.selection.invalidate()
+                page = null
+                assertFalse(firstAdmitted.visibleNow)
+            }
+            compose.waitForIdle()
+            compose.runOnIdle {
+                assertTrue(viewport.frame === secondFrame)
+                assertEquals(android.graphics.Color.BLUE, centerPixel())
+                externalMotion = false
+                fixture.selection.refresh()
+                page = fixture.page()
+            }
+            compose.waitForIdle()
+            compose.runOnIdle {
+                assertEquals(null, viewport.frame)
+                assertTrue(confirmedPage === page)
+                assertTrue(confirmedToken === secondToken)
+                viewport.capture(scene)
+                viewport.beginWake(scene)
+                scene = listOf(ProbePageRuntime.SourceStamp.of(fixture.state), "pane-b")
+                color = Color.Green
+                assertEquals(null, viewport.visibleFrame(scene, active = true))
+                viewport.sceneChanged(scene)
+                assertEquals(null, viewport.frame)
+            }
+            compose.waitForIdle()
+            compose.runOnIdle { assertEquals(android.graphics.Color.GREEN, centerPixel()) }
+        } finally {
+            compose.runOnUiThread { if (viewportCreated) viewport.close(); if (fixtureCreated) fixture.close() }
         }
     }
 

@@ -31,13 +31,14 @@ internal object AppearancePreferencesCodec {
     private val alwaysOnDisplay = booleanPreferencesKey("always_on_display")
     private val theaterMode = booleanPreferencesKey("theater_mode")
     private val queueAfterLyrics = booleanPreferencesKey("queue_after_lyrics")
+    private val edgeScaling = booleanPreferencesKey("edge_scaling_enabled")
 
     fun decode(stored: Preferences): AppearanceSnapshot {
         val values = try { boundedValues(stored.asMap()) }
         catch (error: InputRejected) { return AppearanceSnapshot(null, error.issue) }
         if (values.isEmpty()) return AppearanceSnapshot(AppearanceSettings())
         val version = values[schema.name] as? Int
-        if (version == null || version !in 1..7) return if (version != null && version > 7) AppearanceSnapshot(null, AppearanceIssue.NEWER_SCHEMA)
+        if (version == null || version !in 1..8) return if (version != null && version > 8) AppearanceSnapshot(null, AppearanceIssue.NEWER_SCHEMA)
             else AppearanceSnapshot(null, AppearanceIssue.INVALID_SETTINGS, recoveryToken(values))
         val savedRevision = values[revision.name] as? Long
         if (savedRevision == null || savedRevision < 0L) return AppearanceSnapshot(null, AppearanceIssue.INVALID_SETTINGS, recoveryToken(values))
@@ -59,11 +60,12 @@ internal object AppearancePreferencesCodec {
         val display = if (version >= 6) values[alwaysOnDisplay.name] as? Boolean else true
         val theater = if (version >= 6) values[theaterMode.name] as? Boolean else false
         val queueOnRight = if (version >= 7) values[queueAfterLyrics.name] as? Boolean else false
+        val edge = if (version >= 8) values[edgeScaling.name] as? Boolean else true
         val valid = scalePercent != null && scalePercent in 85..120 && scalePercent % 5 == 0 &&
             horizontalDp != null && horizontalDp in 0..24 && verticalDp != null && verticalDp in 0..24 &&
             compact != null && bright != null && selectedLanguage != null && shrink != null && artist != null && volume != null && dynamic != null &&
             power != null && automatic != null && threshold != null && threshold in 5..50 && threshold % 5 == 0 &&
-            haptics != null && display != null && theater != null && queueOnRight != null
+            haptics != null && display != null && theater != null && queueOnRight != null && edge != null
         // 无效字段回安全显示值；保留可信修订号，明确保存才能修复此偏好文件。
         val options = AppearanceOptions(
             scalePercent = scalePercent?.takeIf { it in 85..120 && it % 5 == 0 } ?: 100,
@@ -83,6 +85,7 @@ internal object AppearancePreferencesCodec {
             alwaysOnDisplay = display ?: true,
             theaterMode = theater ?: false,
             queueAfterLyrics = queueOnRight ?: false,
+            edgeScalingEnabled = edge ?: true,
         )
         return AppearanceSnapshot(AppearanceSettings(savedRevision, options),
             if (valid) null else AppearanceIssue.INVALID_SETTINGS)
@@ -90,6 +93,7 @@ internal object AppearancePreferencesCodec {
 
     fun encode(settings: AppearanceSettings): Preferences = mutablePreferencesOf(
         schema to when {
+            !settings.options.edgeScalingEnabled -> 8
             settings.options.queueAfterLyrics -> 7
             !settings.options.hasLegacyDisplayPolicy -> 6
             !settings.options.hasLegacyPowerMode -> 5
@@ -106,25 +110,26 @@ internal object AppearancePreferencesCodec {
         keepBright to settings.options.lyricsKeepBright,
         language to settings.options.language.name,
     ).apply {
-        if (!settings.options.hasLegacyPlaybackDisplay || !settings.options.dynamicBlurEnabled || !settings.options.hasLegacyPowerMode || !settings.options.hasLegacyDisplayPolicy || settings.options.queueAfterLyrics) {
+        if (!settings.options.hasLegacyPlaybackDisplay || !settings.options.dynamicBlurEnabled || !settings.options.hasLegacyPowerMode || !settings.options.hasLegacyDisplayPolicy || settings.options.queueAfterLyrics || !settings.options.edgeScalingEnabled) {
             this[shrinkPaused] = settings.options.shrinkPaused
             this[showArtist] = settings.options.showArtist
         }
-        if (!settings.options.showVolumeButton || !settings.options.dynamicBlurEnabled || !settings.options.hasLegacyPowerMode || !settings.options.hasLegacyDisplayPolicy || settings.options.queueAfterLyrics) {
+        if (!settings.options.showVolumeButton || !settings.options.dynamicBlurEnabled || !settings.options.hasLegacyPowerMode || !settings.options.hasLegacyDisplayPolicy || settings.options.queueAfterLyrics || !settings.options.edgeScalingEnabled) {
             this[showVolumeButton] = settings.options.showVolumeButton
         }
-        if (!settings.options.hasLegacyPowerMode || !settings.options.hasLegacyDisplayPolicy || settings.options.queueAfterLyrics) {
+        if (!settings.options.hasLegacyPowerMode || !settings.options.hasLegacyDisplayPolicy || settings.options.queueAfterLyrics || !settings.options.edgeScalingEnabled) {
             this[dynamicBlur] = settings.options.dynamicBlurEnabled
             this[lowPower] = settings.options.lowPowerMode
             this[autoLowPower] = settings.options.autoLowPower
             this[lowPowerThreshold] = settings.options.lowPowerThresholdPercent
         } else if (!settings.options.dynamicBlurEnabled) this[dynamicBlur] = false
-        if (!settings.options.hasLegacyDisplayPolicy || settings.options.queueAfterLyrics) {
+        if (!settings.options.hasLegacyDisplayPolicy || settings.options.queueAfterLyrics || !settings.options.edgeScalingEnabled) {
             this[globalHaptics] = settings.options.globalHapticsEnabled
             this[alwaysOnDisplay] = settings.options.alwaysOnDisplay
             this[theaterMode] = settings.options.theaterMode
         }
-        if (settings.options.queueAfterLyrics) this[queueAfterLyrics] = true
+        if (settings.options.queueAfterLyrics || !settings.options.edgeScalingEnabled) this[queueAfterLyrics] = settings.options.queueAfterLyrics
+        if (!settings.options.edgeScalingEnabled) this[edgeScaling] = false
     }
 
     private fun boundedValues(stored: Map<Preferences.Key<*>, Any>): Map<String, Any> {

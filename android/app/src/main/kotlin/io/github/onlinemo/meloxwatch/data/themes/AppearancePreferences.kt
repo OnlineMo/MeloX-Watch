@@ -19,6 +19,7 @@ data class AppearanceOptions(
     val alwaysOnDisplay: Boolean = true,
     val theaterMode: Boolean = false,
     val queueAfterLyrics: Boolean = false,
+    val edgeScalingEnabled: Boolean = true,
 ) {
     init {
         require(scalePercent in 85..120 && scalePercent % 5 == 0)

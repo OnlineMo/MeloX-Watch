@@ -8,6 +8,10 @@
     <string name="lyrics_current_line">Current lyric line</string>
     <string name="lyrics_loading">Reading lyrics…</string>
     <string name="lyrics_missing">No lyrics found.</string>
+    <string name="lyrics_status_missing">No lyrics</string>
+    <string name="lyrics_status_failed">Lyrics unavailable</string>
+    <string name="lyrics_status_local_missing">This local track has no linked lyrics yet.</string>
+    <string name="lyrics_status_online_missing">This song has no scrolling lyrics.</string>
     <string name="lyrics_empty">This lyrics source has no readable text.</string>
     <string name="lyrics_plain_text">Plain text · browse freely; timed playback is unavailable.</string>
     <string name="lyrics_following">Following playback</string>

@@ -31,6 +31,7 @@ export interface NativeSettings {
   horizontalMargin: number;
   verticalMargin: number;
   scalePercent: number;
+  edgeScalingEnabled: boolean;
   queueAfterLyrics: boolean;
 }
 
@@ -39,5 +40,6 @@ export const DEFAULT_NATIVE_SETTINGS: NativeSettings = {
   screenShape: "auto", libraryLayout: "list", songTapPolicy: "ask", rotaryDirection: "normal",
   progressGesture: "drag", language: "system", nativeBackend: "media3", processingPath: "chain",
   artworkReadPath: "system", coverRefreshScope: "current", horizontalMargin: 0, verticalMargin: 0, scalePercent: 100,
+  edgeScalingEnabled: true,
   queueAfterLyrics: false,
 };

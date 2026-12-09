@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="watch_confirm_play">确认播放</string>
     <string name="appearance_dynamic_blur">动态模糊</string>
+    <string name="appearance_edge_scaling">边缘缩小</string>
 </resources>

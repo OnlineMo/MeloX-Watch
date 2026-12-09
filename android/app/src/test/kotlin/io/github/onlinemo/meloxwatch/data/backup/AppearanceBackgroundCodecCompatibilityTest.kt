@@ -148,7 +148,7 @@ class AppearanceBackgroundCodecCompatibilityTest {
         }
         expectBackupIssue(BackupIssue.UNSUPPORTED_VERSION) {
             BackupPreferencesCodec.validate(BackupRecord(portable.kind, portable.key,
-                portable.values + ("appearanceVersion" to BackupCell.Integer(8L))))
+                portable.values + ("appearanceVersion" to BackupCell.Integer(9L))))
         }
     }
 
