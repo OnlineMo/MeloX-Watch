@@ -92,6 +92,7 @@ import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
 import androidx.compose.ui.res.stringResource
 import io.github.onlinemo.meloxwatch.R
+import io.github.onlinemo.meloxwatch.BuildConfig
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
@@ -382,17 +383,13 @@ internal fun WatchNowPlayingPage(
             overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = windowSize.width.coerceAtLeast(1)))
             .size.height.toDp().value
     }
-    val statusMetrics = listOf(stringResource(R.string.watch_volume_percent, 100),
-        stringResource(R.string.watch_volume_preview_percent, 100), stringResource(R.string.watch_volume_unknown),
-        stringResource(R.string.watch_playback_position_status, "00:00", "00:00"))
-    // 歌手和临时数值共用一个固定行。音量进入不能因另一字体的 padding 改选整页布局。
-    val artistHeight = with(density) {
-        (listOf(artist.orEmpty() to artistStyle) + statusMetrics.map { it to statusStyle }).maxOf { (text, style) ->
-            measurer.measure(AnnotatedString(text), style = style, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = windowSize.width.coerceAtLeast(1)))
-                .size.height.toDp().value
-        }
-    }
+    // Temporary volume/progress text occupies the existing subtitle line. Its localized text and
+    // alternate weight must not select a different player layout before or during volume mode.
+    val artistHeight = if (artist != null || statusActive) with(density) {
+        measurer.measure(AnnotatedString(artist ?: "00:00"), style = artistStyle, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = windowSize.width.coerceAtLeast(1)))
+            .size.height.toDp().value
+    } else null
     val scrollRotary = rememberWatchRotaryScroll(listState, visible)
     val currentPriorityCallback by rememberUpdatedState(onListPriority)
     val gap = watchSpacing(10.dp)
@@ -411,6 +408,20 @@ internal fun WatchNowPlayingPage(
             val geometry = reference ?: nowPlayingGeometry(maxWidth.value, maxHeight.value, windowWidth, windowHeight,
                 leftInset + margins.horizontalDp, topInset + margins.verticalDp, round, titleHeight, artistHeight,
                 spacingScale = appearance.scale)
+            if (BuildConfig.DEBUG && visible) {
+                val lastLayout = remember { arrayOfNulls<String>(1) }
+                val sample = "reference=${reference != null} round=$round viewport=${maxWidth.value},${maxHeight.value}" +
+                    " window=$windowWidth,$windowHeight inset=$leftInset,$topInset" +
+                    " margin=${margins.horizontalDp},${margins.verticalDp}" +
+                    " text=$titleHeight,${artistHeight ?: 0f} scale=${appearance.scale}"
+                SideEffect {
+                    // A single anonymous sample per geometry change; no text, resource identifiers or UI clock.
+                    if (lastLayout[0] != sample) {
+                        lastLayout[0] = sample
+                        android.util.Log.d("MeloXWatchLayout", sample)
+                    }
+                }
+            }
             // Reuse the existing fixed central reading band for scrolling metadata/actions. Insets
             // and app margins translate its origin; they do not replace the physical circle.
             val reading = lyricsViewportGeometry(maxWidth.value, maxHeight.value, windowWidth, windowHeight,

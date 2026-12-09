@@ -20,6 +20,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.WindowInsets
@@ -86,6 +87,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -103,6 +105,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -230,6 +233,9 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchValueActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchConfirmationPanel
 import io.github.onlinemo.meloxwatch.ui.themes.AppearanceViewModel
 import io.github.onlinemo.meloxwatch.ui.themes.AppearanceEditorState
+import io.github.onlinemo.meloxwatch.ui.themes.AppearanceOperation
+import io.github.onlinemo.meloxwatch.ui.themes.appearanceIssueMessage
+import io.github.onlinemo.meloxwatch.ui.themes.themeIssueMessage
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchAppearance
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
@@ -332,9 +338,11 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 
 private const val SYSTEM_DELETION_RESULT_STATE = "melox-system-original-deletion-result-v1"
+private const val STARTUP_READ_RECOVERY_DELAY_MS = 1_500L
 
 class MainActivity : ComponentActivity() {
     private var systemDeletionPresentation: io.github.onlinemo.meloxwatch.data.fileoperations.FileSystemDeletionOwner.Presentation? = null
@@ -624,12 +632,38 @@ class MainActivity : ComponentActivity() {
                     isCurrentEdgeBack(token) && probeViewModel.uiState.value.page == ProbePage.PLAYBACK
                 }
             })
+        registerForegroundPresentation()
         setContent {
             DebugRoundMaskFrame(debugRoundMask.value) {
                 val appearanceState by appearanceViewModel.state.collectAsStateWithLifecycle()
+                val preferencesState by preferencesViewModel.uiState.collectAsStateWithLifecycle()
+                var contentReady by remember(exactActivity) { mutableStateOf(false) }
+                var showReadRecovery by remember(exactActivity) { mutableStateOf(false) }
+                val appearanceReadFinished = !appearanceState.requiresRead ||
+                    appearanceState.operation == AppearanceOperation.IDLE &&
+                    (appearanceState.appearanceIssue != null || appearanceState.themeIssue != null ||
+                        appearanceState.backgroundIssue != null)
+                val savedValuesKnown = preferencesState.storage is PreferencesState.Ready &&
+                    appearanceReadFinished
+                LaunchedEffect(savedValuesKnown) {
+                    // Saved shape must be known; completed appearance errors retain their existing safe fallback.
+                    // Admission is once per Activity; later editor reads cannot replace its pages.
+                    if (savedValuesKnown) contentReady = true
+                }
+                LaunchedEffect(contentReady) {
+                    if (!contentReady) {
+                        delay(STARTUP_READ_RECOVERY_DELAY_MS)
+                        showReadRecovery = true
+                    }
+                }
                 val displayEditor = lyricsDisplayViewModel.editor
                 LaunchedEffect(exactRuntime, appearanceState.appearance) { exactRuntime.onAppearanceChanged() }
-                WatchThemeScope(appearanceState.theme.effectiveManifest.palette, appearanceState.appearance.effective) {
+                if (!contentReady) {
+                    ProbeTheme {
+                        ProbeStartupReadRecovery(preferencesState, preferencesViewModel, appearanceState,
+                            appearanceViewModel, showReadRecovery)
+                    }
+                } else WatchThemeScope(appearanceState.theme.effectiveManifest.palette, appearanceState.appearance.effective) {
                     ProbeTheme {
                         ProbeApp(probeViewModel, preferencesViewModel, queueViewModel,
                             libraryViewModel, sourcesViewModel, fileOperationsViewModel, libraryTrackLyricsViewModel, libraryTrackPlaylistsViewModel, listeningViewModel, playlistsViewModel,
@@ -656,16 +690,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (uiPresentationBinding?.isCurrent == true) {
-            lyricsUiPlaybackBinding = (application as MeloXApplication).lyricsEntryOwner.playback
-                .bindUi(probeViewModel.lyricsPlayback, lifecycleScope)
-            transferForeground = true
-            featureForeground = true
-            transferViewModel.visibilityChanged()
-            updateFeatureVisibility()
-            (application as MeloXApplication).onUiForeground()
-            probeViewModel.onForeground()
-        }
+        // Lifecycle's post-start dispatch may follow this callback on newer Android versions.
+        registerForegroundPresentation(started = true)
+    }
+
+    /** A delayed presentation bind has the same owners as one installed before onStart. */
+    private fun registerForegroundPresentation(started: Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+        // STOP clears this binding even if a retired presentation can no longer clear foreground flags.
+        if (!started || uiPresentationBinding?.isCurrent != true || (featureForeground && lyricsUiPlaybackBinding != null)) return
+        lyricsUiPlaybackBinding = (application as MeloXApplication).lyricsEntryOwner.playback
+            .bindUi(probeViewModel.lyricsPlayback, lifecycleScope)
+        transferForeground = true
+        featureForeground = true
+        transferViewModel.visibilityChanged()
+        updateFeatureVisibility()
+        (application as MeloXApplication).onUiForeground()
+        probeViewModel.onForeground()
     }
 
     override fun onStop() {
@@ -1038,6 +1078,60 @@ internal fun ProbeTheme(content: @Composable () -> Unit) {
             CompositionLocalProvider(LocalContentColor provides PrimaryText, content = content)
         },
     )
+}
+
+/** Keep launch geometry independent of temporary AUTO values while storage is unconfirmed. */
+@Composable
+private fun ProbeStartupReadRecovery(
+    preferences: PreferencesEditorState,
+    preferencesModel: PreferencesViewModel,
+    appearance: AppearanceEditorState,
+    appearanceModel: AppearanceViewModel,
+    deadlineReached: Boolean,
+) {
+    val hasReadFailure = preferences.storage is PreferencesState.Unavailable ||
+        appearance.appearanceIssue != null || appearance.themeIssue != null || appearance.backgroundIssue != null
+    BoxWithConstraints(Modifier.fillMaxSize().background(Background).safeDrawingPadding(), contentAlignment = Alignment.Center) {
+        if (!deadlineReached && !hasReadFailure) {
+            Image(painterResource(R.drawable.ic_launcher), contentDescription = null,
+                modifier = Modifier.size(minOf(108.dp, maxWidth, maxHeight)))
+        } else {
+            // A central scrolling column keeps retry reachable on round and small windows.
+            LazyColumn(Modifier.width(maxWidth * 0.72f).fillMaxSize(),
+                contentPadding = PaddingValues(vertical = maxHeight * 0.2f),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                item(key = "startup:icon") {
+                    Image(painterResource(R.drawable.ic_launcher), contentDescription = null,
+                        modifier = Modifier.size(minOf(72.dp, maxWidth)))
+                }
+                item(key = "startup:read-required") { WatchText(stringResource(R.string.appearance_read_required)) }
+                if (preferences.storage !is PreferencesState.Ready) {
+                    item(key = "startup:preferences-status") {
+                        WatchText(stringResource(if (preferences.storage is PreferencesState.Loading) R.string.prefs_loading
+                            else R.string.prefs_read_failure), error = preferences.storage is PreferencesState.Unavailable)
+                    }
+                    item(key = "startup:preferences-retry") {
+                        WatchActionRow(stringResource(R.string.prefs_retry_read), !preferences.isSaving,
+                            onClick = preferencesModel::retryRead)
+                    }
+                }
+                appearance.appearanceIssue?.let { issue ->
+                    item(key = "startup:appearance-issue") { WatchText(stringResource(appearanceIssueMessage(issue)), error = true) }
+                }
+                appearance.themeIssue?.let { issue ->
+                    item(key = "startup:theme-issue") { WatchText(stringResource(themeIssueMessage(issue)), error = true) }
+                }
+                if (appearance.requiresRead || appearance.appearanceIssue != null || appearance.themeIssue != null ||
+                    appearance.backgroundIssue != null) {
+                    item(key = "startup:appearance-retry") {
+                        WatchActionRow(stringResource(R.string.appearance_retry_read), !appearance.busy && appearance.foreground,
+                            onClick = appearanceModel::retryRead)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
