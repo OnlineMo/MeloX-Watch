@@ -21,7 +21,8 @@ COMPILE = 'watchAndroidDebugCompileClasspath'
 METADATA = 'implementationDependenciesMetadata'
 TOOLING = 'kspWatchAndroidDebugKotlinProcessorClasspath'
 TARGETS = {'okio': '3.17.0', 'annotation': '1.10.0', 'startup': '1.2.0'}
-RUNTIME = {'bundledSqliteHost': ['x', 'host', '1'], 'robolectricSdk': ['x', 'sdk', '1'], 'robolectricSdk30': ['x', 'sdk30', '1']}
+RUNTIME = {'bundledSqliteHost': ['x', 'host', '1'], 'robolectricSdk': ['x', 'sdk', '1'],
+           'robolectricSdk30': ['x', 'sdk30', '1'], 'robolectricSdk32': ['x', 'sdk32', '1']}
 
 
 def lock_bytes(configurations):

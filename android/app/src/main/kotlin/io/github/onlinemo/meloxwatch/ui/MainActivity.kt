@@ -2831,6 +2831,7 @@ private fun ProbePageContent(
     onInputFocus: (Boolean, Boolean) -> Unit = { _, _ -> },
     onVisibleKeys: ((List<Any>) -> Unit)? = null,
     compactRows: Boolean = false,
+    allowTransform: Boolean = true,
     transparent: Boolean = false,
     headerTitle: String? = null,
     showHeaderTitle: Boolean = true,
@@ -2898,7 +2899,7 @@ private fun ProbePageContent(
         val footerInset = if (!fixedHeader) verticalInset + watchSpacing(12.dp)
             else watchSpacing(if (protectsRoundBounds) 72.dp else 30.dp) + appearance.verticalMarginDp.dp
         // Row types protect complex controls; the explicit switch changes only the transform engine.
-        val transformRows = fixedHeader && protectsRoundBounds
+        val transformRows = allowTransform && fixedHeader && protectsRoundBounds
         val headerBackdrop = rememberWatchHeaderBackdrop(verticalInset, listState, fixedHeader && !transparent && visible)
         androidx.compose.runtime.CompositionLocalProvider(io.github.onlinemo.meloxwatch.ui.watch.LocalWatchListRound provides protectsRoundBounds) {
             WatchHeaderBackdropSource(headerBackdrop) {
@@ -3448,8 +3449,8 @@ internal fun NowPlayingContent(
         progress.previewFraction?.let { (it * total.toDouble()).toLong().coerceIn(0L, total) }
     } ?: playback.positionMs
     val status = when {
-        volumeMode -> volumeStatus
         !BuildConfig.DEBUG && confirmation != null -> stringResource(R.string.watch_confirm_play)
+        volumeMode -> volumeStatus
         scrubbing -> stringResource(R.string.watch_playback_position_status, elapsedTime(progressPosition),
             duration?.let(::elapsedTime) ?: stringResource(R.string.probe_unknown_duration))
         state.inputControls.sleepTimerSummary && state.sleepTimer?.active == true -> {
@@ -3565,8 +3566,9 @@ internal fun PlaybackActionsPage(screenShape: ScreenShape, state: ProbeUiState, 
     visible: Boolean, visibleNow: () -> Boolean, physicalCircle: BackgroundRoundClip?, onBack: () -> Unit,
     actions: @Composable () -> Unit) {
     val reviewId = state.selectedQueueEntry?.queueEntryId.takeIf { state.selectedAudio != null }
+    // A grouped document review can exceed the viewport; plain scrolling preserves its top and controls.
     ProbePageContent(screenShape, reviewId?.let { "selected-audio:$it" to 0L }, visible,
-        ownerKey = ProbePage.PLAYBACK_ACTIONS, physicalCircle = physicalCircle,
+        ownerKey = ProbePage.PLAYBACK_ACTIONS, physicalCircle = physicalCircle, allowTransform = false,
         headerTitle = stringResource(R.string.watch_playback_actions),
         headerLeftLabel = stringResource(R.string.probe_back), onHeaderLeft = onBack,
         headerMayUse = visibleNow) {

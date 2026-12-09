@@ -2,6 +2,7 @@ package io.github.onlinemo.meloxwatch.ui.watch
 
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.ui.res.stringResource
+import io.github.onlinemo.meloxwatch.BuildConfig
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.playback.route.OutputSelectionIssue
 import io.github.onlinemo.meloxwatch.playback.route.OutputSelectionKind
@@ -22,12 +23,12 @@ internal fun LazyListScope.outputSelectionContent(state: OutputSelectionUiState,
             }
         }
     }
-    item(key = "output:actual") {
-        val actual = if (snapshot == null) null else snapshot.actualToken?.let { target -> snapshot.options.firstOrNull { it.token == target } }
+    val actual = snapshot?.actualToken?.let { target -> snapshot.options.firstOrNull { it.token == target } }
+    if (actual != null || BuildConfig.DEBUG) item(key = "output:actual") {
         WatchText(if (actual == null) stringResource(R.string.output_selection_actual_unknown)
             else stringResource(R.string.output_selection_actual, outputLabel(actual)))
     }
-    item(key = "output:scope") { WatchText(stringResource(R.string.output_selection_scope)) }
+    if (BuildConfig.DEBUG) item(key = "output:scope") { WatchText(stringResource(R.string.output_selection_scope)) }
     if (state.preferenceSubmitted) item(key = "output:submitted") { WatchText(stringResource(R.string.output_selection_submitted)) }
     state.issue?.let { issue -> item(key = "output:issue") { WatchText(stringResource(when (issue) {
         OutputSelectionIssue.UNSUPPORTED -> R.string.output_selection_unsupported

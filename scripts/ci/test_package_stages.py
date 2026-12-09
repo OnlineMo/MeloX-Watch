@@ -48,7 +48,8 @@ class PackageStageTests(unittest.TestCase):
         self.write('android/gradle.properties', 'fixture=value\n')
         self.write('android/gradle/libs.versions.toml',
                    '[libraries]\nsqlite-bundled-host={module="x:host", version="1"}\n'
-                   'robolectric-sdk={module="x:sdk", version="1"}\nrobolectric-sdk30={module="x:sdk30", version="1"}\n')
+                   'robolectric-sdk={module="x:sdk", version="1"}\nrobolectric-sdk30={module="x:sdk30", version="1"}\n'
+                   'robolectric-sdk32={module="x:sdk32", version="1"}\n')
         self.write('version.properties', 'versionName=0.0.0\nversionCode=0\n')
         self.write('.ci/toolchain.properties', 'android.buildTools=35.0.0\n')
         self.write('.ci/signing-certificates.json', '{}\n')
@@ -376,7 +377,7 @@ class PackageStageTests(unittest.TestCase):
         validation_state = {**state, '_root': str(self.root)}
         package_migration.validate_acquisition(witness, validation_state)
         changed = []
-        for sdk in (':app:robolectricSdk', ':companion:robolectricSdk'):
+        for sdk in (':app:robolectricSdk', ':app:robolectricSdk30', ':app:robolectricSdk32', ':companion:robolectricSdk'):
             malformed = copy.deepcopy(witness)
             next(item for item in malformed['consumers'] if item['id'] == sdk)['files'] = []
             changed.append(malformed)
@@ -384,11 +385,11 @@ class PackageStageTests(unittest.TestCase):
                 malformed = copy.deepcopy(witness)
                 next(item for item in malformed['consumers'] if item['id'] == sdk)['files'][0][key] = value
                 changed.append(malformed)
-        for missing in (':companion:robolectricSdk', ':companion:prepareRobolectricSdk'):
+        for missing in (':app:robolectricSdk32', ':companion:robolectricSdk', ':companion:prepareRobolectricSdk'):
             malformed = copy.deepcopy(witness)
             malformed['consumers'] = [item for item in malformed['consumers'] if item['id'] != missing]
             changed.append(malformed)
-        for foreign in (':companion:robolectricSdk30', ':companion:bundledSqliteHost'):
+        for foreign in (':companion:robolectricSdk30', ':companion:robolectricSdk32', ':companion:bundledSqliteHost'):
             malformed = copy.deepcopy(witness)
             extra = copy.deepcopy(next(item for item in malformed['consumers'] if item['id'] == ':companion:robolectricSdk'))
             extra['id'] = foreign

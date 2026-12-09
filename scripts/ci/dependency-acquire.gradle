@@ -71,7 +71,7 @@ def archiveConsumers = [:]
 ['Debug', 'Release', 'Diagnostic'].each { variant ->
     archiveConsumers[":app:testWatchAndroid${variant}UnitTest".toString()] = 'test-classpath-archives'
 }
-['bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30'].each { name ->
+['bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30', 'robolectricSdk32'].each { name ->
     archiveConsumers[":app:${name}".toString()] = 'configuration-artifacts'
 }
 [':buildscript:classpath', ':app:buildscript:classpath'].each { id -> archiveConsumers[id] = 'buildscript-artifacts' }
@@ -225,7 +225,7 @@ gradle.projectsEvaluated {
                 consumers.add(fileCollectionRecord(id, 'test-classpath-archives', test.classpath))
             }
             def app = root.project(':app')
-            ['bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30'].each { name ->
+            ['bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30', 'robolectricSdk32'].each { name ->
                 consumers.add(moduleArtifactsRecord(":app:${name}".toString(), 'configuration-artifacts', app.configurations.findByName(name)))
             }
             [root, app].each { project ->

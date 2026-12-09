@@ -18,6 +18,7 @@ ksp = "2.2.21-2.0.5"
 robolectric = "4.16.1"
 robolectric-sdk = "8.0.0_r4-robolectric-r1-i7"
 robolectric-sdk30 = "11-robolectric-6757853-i7"
+robolectric-sdk32 = "12.1-robolectric-8229987-i7"
 zxing = "3.5.3"
 
 [libraries]
@@ -49,6 +50,7 @@ datastore-preferences = { module = "androidx.datastore:datastore-preferences", v
 robolectric-test = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 robolectric-sdk = { module = "org.robolectric:android-all-instrumented", version.ref = "robolectric-sdk" }
 robolectric-sdk30 = { module = "org.robolectric:android-all-instrumented", version.ref = "robolectric-sdk30" }
+robolectric-sdk32 = { module = "org.robolectric:android-all-instrumented", version.ref = "robolectric-sdk32" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 
 [plugins]

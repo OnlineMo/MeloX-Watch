@@ -1,5 +1,13 @@
 # DEV-104 依赖与官方接口依据
 
+## API32原生绘制测试准入（2026-12-10）
+
+页头的实际原生工厂需要API31及以上；SDK30会进入软件路径。保留原API26/30案例和坐标，增加独立、非传递的测试运行库`org.robolectric:android-all-instrumented:12.1-robolectric-8229987-i7`，由Robolectric4.16.1官方SDK映射确认API32/build8229987/预插桩7。官方provider文件SHA256为`57268f48d01f0d122154e040ac1693e9ecd08ce9eef1c59e5f228aceff688818`；Maven Central JAR为154759126字节、SHA256 `4bcf8fde62de31d0c6d6b98bd667abc9da526d46848d31284b5238ca6192c3ca`，POM为1396字节、SHA256 `25de605dc8d7e528acd5f7d00e535e655989a9845b5d4d1317790208d83252b7`，制品声明Apache-2.0。两份制品分别只读取一次，未执行；本地未保留额外JAR副本。
+
+第三配置经固定锁和SHA256验证后复制至既有offline目录，测试明确启用26/30/32。正常双端与依赖迁移的消费者清单同步包含该配置，原有角色根、输出范围和严格准入保持。此次仅补齐两项方法级API32检查的实际运行条件；原六项API30/JNI案例保留，新云端3751项完整结果、优化Release与设备验证仍待取得，不能用被SDK过滤后未生成的JUnit条目认定通过。
+
+既有5个直接Python模块沿原CASE扩展SDK32缺件、错坐标/哈希及手机端越权子场景，单次119项在295.278秒通过。Gradle/JVM/APK边界均为模拟，未执行本地Android；原测试定义名和数量保留。真实运行库解析、原生工厂与醒帧绘制结论仍以新的完整云端报告为准。
+
 沿用DEV-004-A工具链：Gradle8.13、AGP8.11.1、Kotlin/Compose编译插件2.2.21、Temurin17.0.17+10、compile/target36、候选min26。未引入GMS或第二播放器。版本以`android/gradle/libs.versions.toml`为唯一应用依赖来源；本记录是直接POM和源码契约审阅，传递制品/锁/schema必须由实际云端资料补齐。
 
 | 精确坐标或插件 | 许可声明 | 当前用途与来源 |

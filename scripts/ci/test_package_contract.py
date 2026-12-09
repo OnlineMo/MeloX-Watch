@@ -128,7 +128,7 @@ class PackageContractTests(unittest.TestCase):
         self.assertIn(':companion:testPhoneAndroidDebugUnitTest', selected)
         self.assertIn(':companion:buildscript:classpath', selected)
         self.assertEqual({name for name, kind in selected.items() if kind == 'configuration-artifacts'},
-                         {':app:bundledSqliteHost', ':app:robolectricSdk', ':app:robolectricSdk30',
+                         {':app:bundledSqliteHost', ':app:robolectricSdk', ':app:robolectricSdk30', ':app:robolectricSdk32',
                           ':companion:robolectricSdk'})
         self.assertFalse(any('Release' in name or 'Diagnostic' in name for name in selected))
 
