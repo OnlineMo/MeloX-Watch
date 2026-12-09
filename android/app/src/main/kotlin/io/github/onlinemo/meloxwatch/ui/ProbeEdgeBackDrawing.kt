@@ -174,11 +174,16 @@ internal class ProbeEdgeBackDrawing(
                 // DrawScope's overload retargets the canvas and preserves the current draw node.
                 exactLayer.record(size = captured.size) {
                     val now = readScope()
-                    if (recording === captured && frame === captured && ready.visibleNow &&
+                    if (frame === captured && claimed == null && ready.visibleNow &&
                         now != null && captured.scope.matches(now) && selection.selectedNow(now.route)) {
-                        scope.drawContent()
+                        // HWUI may re-record after the initial draw returns. Current page ownership,
+                        // rather than that call's temporary recording slot, permits its live content.
+                        val previousRecording = recording
+                        recording = captured
+                        try { scope.drawContent() }
+                        finally { if (recording === captured) recording = previousRecording }
                     } else if (frame === captured) {
-                        // HWUI trim or software replay cannot traverse a retired or replacement body.
+                        // A claimed or retired display list cannot traverse live or replacement UI.
                         captured.reRecordRejected = true
                     }
                 }

@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -61,6 +62,11 @@ import io.github.onlinemo.meloxwatch.ui.lyrics.entry.LyricsDrawingSource
 import io.github.onlinemo.meloxwatch.ui.ProbePage
 import io.github.onlinemo.meloxwatch.ui.ProbePageRuntime
 import io.github.onlinemo.meloxwatch.ui.ProbePageRuntimeTestFixture
+import io.github.onlinemo.meloxwatch.ui.ProbeEdgeBackDrawing
+import io.github.onlinemo.meloxwatch.ui.ProbeEdgeBackRecordedHold
+import io.github.onlinemo.meloxwatch.ui.ProbeEdgeBackRecordedProvider
+import io.github.onlinemo.meloxwatch.ui.ProbeEdgeBackScope
+import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackGeometry
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchCheckRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
@@ -142,11 +148,12 @@ class WatchLyricsPagePlacementTest {
             var source = WatchLyricsMotionScope(LyricsDrawingSource("queue", 1L, "entry", 7L),
                 LyricsDisplayState.Loading, AppearanceOptions(), null, 3L, Any(), LyricsClockMapping(), false)
             val fixture = ProbePageRuntimeTestFixture { moving }
-            val drawing = WatchLyricsMotionDrawing(checkNotNull(ownedLayer), { rootVisible }, { source })
+            val layer = checkNotNull(ownedLayer)
+            val drawing = WatchLyricsMotionDrawing(layer, { rootVisible }, { source })
             val node = RenderNode("lyrics-motion-boundary").apply { setPosition(0, 0, 192, 192) }
             var bodyDraws = 0
             var retirements = 0
-            fun draw(page: ProbePageRuntime.PageBinding?, ready: Boolean) {
+            fun draw(page: ProbePageRuntime.PageBinding?, ready: Boolean, replayOnly: Boolean = false) {
                 val native = node.beginRecording(192, 192)
                 try {
                     assertTrue(native.isHardwareAccelerated)
@@ -155,9 +162,17 @@ class WatchLyricsPagePlacementTest {
                         override fun drawContent() { bodyDraws++; drawRect(Color.Red) }
                     }
                     canvas.draw(Density(1f), LayoutDirection.Ltr, Canvas(native), Size(192f, 192f)) {
-                        drawing.draw(body, page, ready)
+                        if (replayOnly) with(body) { drawLayer(layer) } else drawing.draw(body, page, ready)
                     }
                 } finally { node.endRecording() }
+            }
+            fun recreateNativeCommands() {
+                val native = nativeRenderNode(layer)
+                assertTrue(native.hasDisplayList())
+                native.discardDisplayList()
+                assertFalse(native.hasDisplayList())
+                draw(null, false, replayOnly = true)
+                assertTrue(native.hasDisplayList())
             }
             try {
                 val original = fixture.page()
@@ -166,6 +181,9 @@ class WatchLyricsPagePlacementTest {
                 draw(original, true)
                 assertTrue(drawing.hasRetainedFrame)
                 assertEquals(1, bodyDraws)
+                recreateNativeCommands()
+                assertEquals(2, bodyDraws)
+                assertTrue(drawing.hasRetainedFrame)
                 drawing.beginMotion()
                 moving = true
                 fixture.selection.invalidate()
@@ -173,29 +191,192 @@ class WatchLyricsPagePlacementTest {
                 assertEquals(1, retirements)
                 draw(original, false)
                 assertTrue(drawing.hasRetainedFrame)
-                assertEquals(1, bodyDraws)
+                assertEquals(2, bodyDraws)
                 drawing.settle(ProbePage.PLAYBACK)
                 assertTrue(drawing.hasRetainedFrame)
                 drawing.beginMotion()
                 draw(null, false)
                 assertTrue(drawing.hasRetainedFrame)
-                assertEquals(1, bodyDraws)
+                assertEquals(2, bodyDraws)
                 drawing.settle(ProbePage.LYRICS)
                 moving = false
                 fixture.selection.refresh()
                 val successor = fixture.page()
                 draw(successor, true)
-                assertEquals(2, bodyDraws)
+                assertEquals(3, bodyDraws)
+                assertTrue(drawing.hasRetainedFrame)
+                recreateNativeCommands()
+                assertEquals(4, bodyDraws)
+                val edgePin = checkNotNull(drawing.pinForEdgeBack())
+                try {
+                    assertTrue(edgePin.valid)
+                    recreateNativeCommands()
+                    assertEquals(4, bodyDraws)
+                    assertFalse(edgePin.valid)
+                } finally { edgePin.close() }
+                draw(successor, true)
+                assertEquals(5, bodyDraws)
+                drawing.beginMotion()
+                drawing.settle(ProbePage.LYRICS)
+                // Awaiting remains a held frame even before this visible binding retires.
+                recreateNativeCommands()
+                assertEquals(5, bodyDraws)
+                assertFalse(drawing.hasRetainedFrame)
+                draw(successor, true)
+                assertEquals(6, bodyDraws)
+                drawing.beginMotion()
+                recreateNativeCommands()
+                assertEquals(6, bodyDraws)
+                assertFalse(drawing.hasRetainedFrame)
+                drawing.settle(ProbePage.LYRICS)
+                draw(successor, true)
+                assertEquals(7, bodyDraws)
+                rootVisible = false
+                recreateNativeCommands()
+                assertEquals(7, bodyDraws)
+                rootVisible = true
+                draw(successor, true)
+                assertEquals(8, bodyDraws)
+                successor.close()
+                recreateNativeCommands()
+                assertEquals(8, bodyDraws)
+                val current = fixture.page()
+                draw(current, true)
+                assertEquals(9, bodyDraws)
                 assertTrue(drawing.hasRetainedFrame)
                 source = source.copy(identity = source.identity.copy(sourceGeneration = 8L))
+                recreateNativeCommands()
+                assertEquals(9, bodyDraws)
+                assertFalse(drawing.hasRetainedFrame)
                 drawing.beginMotion()
                 draw(null, false)
                 assertFalse(drawing.hasRetainedFrame)
-                assertEquals(2, bodyDraws)
+                assertEquals(9, bodyDraws)
                 rootVisible = false
-                draw(successor, true)
-                assertEquals(2, bodyDraws)
+                draw(current, true)
+                assertEquals(9, bodyDraws)
             } finally { drawing.close(); node.discardDisplayList(); fixture.close() }
+        }
+    }
+
+    @Test(timeout = 60_000L)
+    fun nativeEdgeFrameRepaintsItsVisiblePageButCannotReadLiveContentAfterClaimOrHide() {
+        var ownedLayer: GraphicsLayer? = null
+        compose.runOnUiThread {
+            hostActivity.setContent {
+                val layer = rememberGraphicsLayer()
+                SideEffect { ownedLayer = layer }
+                Box(Modifier.fillMaxSize())
+            }
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            val layer = checkNotNull(ownedLayer)
+            val fixture = ProbePageRuntimeTestFixture()
+            val page = fixture.page()
+            val source = ProbeEdgeBackScope(page.route, Any(), Any(), Any())
+            var rootVisible = true
+            val drawing = ProbeEdgeBackDrawing(layer, { source.takeIf { rootVisible } })
+            val geometry = WatchEdgeBackGeometry(192.0, 192.0, 20.0)
+            val parent = RenderNode("edge-frame-boundary").apply { setPosition(0, 0, 192, 192) }
+            try {
+                val nativeLayer = nativeRenderNode(layer)
+                var bodyDraws = 0
+                var pinned = 0
+                var released = 0
+                var lost = 0
+                val firstProvider = object : ProbeEdgeBackRecordedProvider {
+                    override fun pin(): ProbeEdgeBackRecordedHold {
+                        pinned++
+                        return object : ProbeEdgeBackRecordedHold {
+                            private var open = true
+                            override val valid: Boolean get() = open
+                            override fun releaseUnadmitted() = Unit
+                            override fun retainAfterParentClearFailure() = error("Unexpected parent clear failure")
+                            override fun close() { if (open) { open = false; released++ } }
+                        }
+                    }
+                }
+                val secondProvider = object : ProbeEdgeBackRecordedProvider {
+                    override fun pin(): ProbeEdgeBackRecordedHold = firstProvider.pin()
+                }
+                var provider: ProbeEdgeBackRecordedProvider? = null
+                fun onHardwareCanvas(action: ContentDrawScope.() -> Unit) {
+                    val native = parent.beginRecording(192, 192)
+                    try {
+                        assertTrue(native.isHardwareAccelerated)
+                        val canvas = CanvasDrawScope()
+                        val body = object : ContentDrawScope, DrawScope by canvas {
+                            override fun drawContent() {
+                                bodyDraws++
+                                provider?.let(drawing::notePlaybackProviderForRecording)
+                                drawRect(Color.Red)
+                            }
+                        }
+                        canvas.draw(Density(1f), LayoutDirection.Ltr, Canvas(native), Size(192f, 192f)) {
+                            body.action()
+                        }
+                    } finally { parent.endRecording() }
+                }
+                fun drawNormal() {
+                    drawing.notePresented(page)
+                    onHardwareCanvas { drawing.draw(this, fixture.selection, geometry, false, 0f) { error("Normal frame lost") } }
+                }
+                fun recreateNativeCommands() {
+                    assertTrue(nativeLayer.hasDisplayList())
+                    nativeLayer.discardDisplayList()
+                    assertFalse(nativeLayer.hasDisplayList())
+                    onHardwareCanvas { drawLayer(layer) }
+                    assertTrue(nativeLayer.hasDisplayList())
+                }
+                drawNormal()
+                assertEquals(1, bodyDraws)
+                assertEquals(null, drawing.claim(fixture.selection, geometry) { true })
+                provider = firstProvider
+                recreateNativeCommands()
+                assertEquals(2, bodyDraws)
+                val restored = checkNotNull(drawing.claim(fixture.selection, geometry) { true })
+                assertTrue(restored.valid)
+                assertEquals(1, pinned)
+                restored.releaseUnadmitted()
+                assertEquals(1, released)
+                recreateNativeCommands()
+                assertEquals(3, bodyDraws)
+                // Conflicting resource registration rejects only the cache, never visible content.
+                provider = secondProvider
+                recreateNativeCommands()
+                assertEquals(4, bodyDraws)
+                assertEquals(null, drawing.claim(fixture.selection, geometry) { true })
+                recreateNativeCommands()
+                assertEquals(5, bodyDraws)
+                drawNormal()
+                assertEquals(6, bodyDraws)
+                val frozen = checkNotNull(drawing.claim(fixture.selection, geometry) { true })
+                assertTrue(frozen.valid)
+                provider = firstProvider
+                nativeLayer.discardDisplayList()
+                onHardwareCanvas {
+                    drawing.draw(this, fixture.selection, geometry, true, 24f) {
+                        lost++
+                        it.close()
+                    }
+                }
+                assertEquals(6, bodyDraws)
+                assertEquals(1, lost)
+                assertFalse(frozen.valid)
+                assertEquals(2, released)
+                drawNormal()
+                assertEquals(7, bodyDraws)
+                rootVisible = false
+                recreateNativeCommands()
+                assertEquals(7, bodyDraws)
+                rootVisible = true
+                drawNormal()
+                assertEquals(8, bodyDraws)
+                page.close()
+                recreateNativeCommands()
+                assertEquals(8, bodyDraws)
+            } finally { drawing.close(); parent.discardDisplayList(); fixture.close() }
         }
     }
 
@@ -207,6 +388,16 @@ class WatchLyricsPagePlacementTest {
     @Test
     fun regularWidthWatchRowsKeepTextAndPointerTargetsWithLargeFonts(): Unit {
         assertWatchControlWidth(160f)
+    }
+
+    /** Access the locked Compose layer's platform commands without replacing its draw callback. */
+    private fun nativeRenderNode(layer: GraphicsLayer): RenderNode {
+        val implementation = GraphicsLayer::class.java.getDeclaredField("impl").apply {
+            isAccessible = true
+        }.get(layer)
+        return implementation.javaClass.getDeclaredField("renderNode").apply {
+            isAccessible = true
+        }.get(implementation) as RenderNode
     }
 
     private fun assertWatchControlWidth(width: Float) {
