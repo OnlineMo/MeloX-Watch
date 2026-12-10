@@ -14,6 +14,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
@@ -22,6 +23,8 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -179,9 +182,16 @@ class RoomPlaylistViewCloseTest {
         integrity()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun CoroutineScope.verifyHelperOwnership(closeTimeoutMs: Long) {
+        val scheduler = TestCoroutineScheduler()
+        val closeDispatcher = UnconfinedTestDispatcher(scheduler)
+        val closeEntered = CompletableDeferred<Unit>()
         val leases = PlaylistPreviewLeases("native-helper-preview", library,
-            closeLibraryView = { library.closePlaylistView(it, CLOSE_MS) }, closeTimeoutMs = closeTimeoutMs)
+            closeLibraryView = {
+                closeEntered.complete(Unit)
+                library.closePlaylistView(it, CLOSE_MS)
+            }, closeTimeoutMs = closeTimeoutMs)
         val view = leases.openLibrary(LibraryQuery(), LibrarySort())
         val original = checkNotNull(database.libraryDao().view(view.viewId))
         val gate = TransactionGate()
@@ -191,8 +201,13 @@ class RoomPlaylistViewCloseTest {
         var closer: Deferred<Unit>? = null
         try {
             withTimeout(WATCHDOG_MS) { gate.entered.await() }
-            val waiting = async(Dispatchers.IO) { expectBusy { leases.closeAll() } }
+            val waiting = async(closeDispatcher) { expectBusy { leases.closeAll() } }
             closer = waiting
+            // Enter the actual closer before advancing either deadline; the Room mutex stays physically owned.
+            assertTrue(closeEntered.isCompleted)
+            assertFalse(waiting.isCompleted)
+            scheduler.advanceTimeBy(CLOSE_MS + 1)
+            scheduler.runCurrent()
             withTimeout(WATCHDOG_MS) { waiting.await() }
             assertTrue(waiting.isCompleted)
             assertFalse(waiting.isCancelled)
@@ -205,6 +220,11 @@ class RoomPlaylistViewCloseTest {
             assertEquals(original, withTimeout(WATCHDOG_MS) { gate.observed.await() })
             assertEquals(listOf(original), withTimeout(WATCHDOG_MS) { gate.observedViews.await() })
         } finally {
+            if (closer?.isCompleted == false) {
+                // An early assertion failure must expire this same close before releasing the physical blocker.
+                scheduler.advanceTimeBy(maxOf(closeTimeoutMs, CLOSE_MS) + 1)
+                scheduler.runCurrent()
+            }
             gate.inspect.complete(Unit)
             gate.release.complete(Unit)
             withContext(NonCancellable) {
@@ -223,7 +243,18 @@ class RoomPlaylistViewCloseTest {
         }
         assertFalse(leases.isReleased)
         expectBusy { leases.openLibrary(LibraryQuery(), LibrarySort()) }
-        leases.closeAll()
+        // Keep virtual time fixed during the unblocked real Room retry; the wall-clock watchdog remains independent.
+        val retry = async(closeDispatcher) { leases.closeAll() }
+        try {
+            withTimeout(WATCHDOG_MS) { retry.await() }
+        } finally {
+            if (!retry.isCompleted) {
+                // Expire the same close on watchdog failure so NonCancellable cleanup cannot retain a frozen timer.
+                scheduler.advanceTimeBy(maxOf(closeTimeoutMs, CLOSE_MS) + 1)
+                scheduler.runCurrent()
+                withContext(NonCancellable) { withTimeout(WATCHDOG_MS) { retry.cancelAndJoin() } }
+            }
+        }
         assertTrue(leases.isReleased)
         assertNull(database.libraryDao().view(view.viewId))
         expectExpired(view)
