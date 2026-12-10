@@ -2876,34 +2876,6 @@ internal fun ProbePageContent(
     // A moving pane can retire its viewport before an explicit reveal completes; consumed selections stop observing it.
     val revealLayoutEpoch = if (visible && revealFirstItemId != null && revealFirstItemId != revealedFirstItemId)
         listState.layoutBindingEpoch else null
-    LaunchedEffect(resetScroll, revealFirstItemId, visible, revealLayoutEpoch) {
-        val resetChanged = resetScroll != null &&
-            (appliedScrollSource != resetScroll.first || appliedScrollPage != resetScroll.second)
-        val firstItemChanged = revealFirstItemId != null && revealFirstItemId != revealedFirstItemId
-        if (visible && (resetChanged || firstItemChanged)) {
-            val requestLayoutEpoch = listState.layoutBindingEpoch
-            try {
-                listState.scrollToItem(0)
-            } catch (cancelled: CancellationException) {
-                currentCoroutineContext().ensureActive()
-                // An input interruption on the same viewport wins; it must not replay after a later layout change.
-                if (firstItemChanged && listState.layoutBindingEpoch === requestLayoutEpoch) {
-                    revealedFirstItemId = revealFirstItemId
-                    if (resetChanged) {
-                        appliedScrollSource = resetScroll?.first
-                        appliedScrollPage = resetScroll?.second
-                    }
-                }
-                throw cancelled
-            }
-            if (resetChanged) {
-                appliedScrollSource = resetScroll?.first
-                appliedScrollPage = resetScroll?.second
-            }
-            // Reading and grant refreshes may temporarily remove the row; only a new ready selection reveals it again.
-            if (firstItemChanged) revealedFirstItemId = revealFirstItemId
-        }
-    }
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().then(if (transparent) Modifier else Modifier.background(Background))
             .safeDrawingPadding().imePadding(),
@@ -2918,6 +2890,36 @@ internal fun ProbePageContent(
         val fixedHeader = headerTitle != null && onHeaderLeft != null && supportsWatchReferenceHeader(
             maxWidth.value, maxHeight.value, protectsRoundBounds, density.fontScale,
             with(density) { fullWindowSize.width.toDp().value }, with(density) { fullWindowSize.height.toDp().value })
+        val firstContentIndex = if (!fixedHeader && headerTitle != null && onHeaderLeft != null) 1 else 0
+        LaunchedEffect(resetScroll, revealFirstItemId, visible, revealLayoutEpoch, firstContentIndex) {
+            val resetChanged = resetScroll != null &&
+                (appliedScrollSource != resetScroll.first || appliedScrollPage != resetScroll.second)
+            val firstItemChanged = revealFirstItemId != null && revealFirstItemId != revealedFirstItemId
+            if (visible && (resetChanged || firstItemChanged)) {
+                val requestLayoutEpoch = listState.layoutBindingEpoch
+                try {
+                    // A scrolling header precedes the first action on constrained windows.
+                    listState.scrollToItem(if (firstItemChanged) firstContentIndex else 0)
+                } catch (cancelled: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    // An input interruption on the same viewport wins; it must not replay after a later layout change.
+                    if (firstItemChanged && listState.layoutBindingEpoch === requestLayoutEpoch) {
+                        revealedFirstItemId = revealFirstItemId
+                        if (resetChanged) {
+                            appliedScrollSource = resetScroll?.first
+                            appliedScrollPage = resetScroll?.second
+                        }
+                    }
+                    throw cancelled
+                }
+                if (resetChanged) {
+                    appliedScrollSource = resetScroll?.first
+                    appliedScrollPage = resetScroll?.second
+                }
+                // Reading and grant refreshes may temporarily remove the row; only a new ready selection reveals it again.
+                if (firstItemChanged) revealedFirstItemId = revealFirstItemId
+            }
+        }
         val baseWidth = if (fixedHeader) maxWidth - watchSpacing(if (protectsRoundBounds) 44.dp else 4.dp)
             else if (protectsRoundBounds) maxWidth * 0.78f else maxWidth - watchSpacing(24.dp)
         val requestedWidth = baseWidth - appearance.horizontalMarginDp.dp * 2

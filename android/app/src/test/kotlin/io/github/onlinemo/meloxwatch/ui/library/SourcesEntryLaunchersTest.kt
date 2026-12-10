@@ -10,13 +10,19 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -34,6 +40,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.backup.BackupStartupState
+import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
 import io.github.onlinemo.meloxwatch.data.local.FixtureAudioProvider
 import io.github.onlinemo.meloxwatch.data.local.fixtureAudioProvider
 import io.github.onlinemo.meloxwatch.model.QueueEntry
@@ -43,12 +50,15 @@ import io.github.onlinemo.meloxwatch.ui.ProbePaneTransition
 import io.github.onlinemo.meloxwatch.ui.ProbeTheme
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.watch.WatchListState
+import io.github.onlinemo.meloxwatch.ui.watch.WatchRowEdgeContext
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchRowEdgeContext
 import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchListState
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -302,23 +312,32 @@ class SourcesEntryLaunchersTest {
                 onStopOrDispose { if (currentActivity === exact) sources.onHidden() }
             }
             if (testSourcesList) ProbeTheme {
-                Box(Modifier.size(192.dp)) {
-                    ProbePaneTransition(sourcesPane, true, contentKey = { it }, isReturning = { _, destination -> destination }) { shown, active ->
-                        if (shown) pages.SaveableStateProvider("sources") {
-                            val display = displayOverride ?: sourceState
-                            val list = rememberWatchListState(scrollScope)
-                            SideEffect { actualList = list }
-                            ProbePageContent(ScreenShape.ROUND, "sources" to 0L, active, navigation, null,
-                                revealFirstItemId = display.playPreviewSelection?.entry?.queueEntryId,
-                                watchListState = list,
-                                onVisibleKeys = { visibleKeys = it }, compactRows = true,
-                                headerTitle = app.getString(R.string.library_sources),
-                                headerLeftLabel = app.getString(R.string.probe_back), onHeaderLeft = {}) {
-                                sourcesContent(display, sources, commandPending, onPlayPreview = { playedPreviews += it },
-                                    onChooseFile = {}, onChooseTree = {}, onMediaStore = {}, onPermissionSettings = {},
-                                    onHelp = {}, onTransfer = {})
-                            }
-                        } else WatchText("Library home")
+                var origin by remember { mutableStateOf<Offset?>(null) }
+                Box(Modifier.size(192.dp).onGloballyPositioned {
+                    val next = it.positionInWindow()
+                    if (origin != next) origin = next
+                }) {
+                    val edge = remember(origin) { origin?.let { position ->
+                        WatchRowEdgeContext(BackgroundRoundClip(position.x + 96f, position.y + 96f, 96f), { true })
+                    } }
+                    CompositionLocalProvider(LocalWatchRowEdgeContext provides edge) {
+                        ProbePaneTransition(sourcesPane, true, contentKey = { it }, isReturning = { _, destination -> destination }) { shown, active ->
+                            if (shown) pages.SaveableStateProvider("sources") {
+                                val display = displayOverride ?: sourceState
+                                val list = rememberWatchListState(scrollScope)
+                                SideEffect { actualList = list }
+                                ProbePageContent(ScreenShape.ROUND, "sources" to 0L, active, navigation, null,
+                                    revealFirstItemId = display.playPreviewSelection?.entry?.queueEntryId,
+                                    watchListState = list,
+                                    onVisibleKeys = { visibleKeys = it }, compactRows = true,
+                                    headerTitle = app.getString(R.string.library_sources),
+                                    headerLeftLabel = app.getString(R.string.probe_back), onHeaderLeft = {}) {
+                                    sourcesContent(display, sources, commandPending, onPlayPreview = { playedPreviews += it },
+                                        onChooseFile = {}, onChooseTree = {}, onMediaStore = {}, onPermissionSettings = {},
+                                        onHelp = {}, onTransfer = {})
+                                }
+                            } else WatchText("Library home")
+                        }
                     }
                 }
             }
@@ -332,13 +351,24 @@ class SourcesEntryLaunchersTest {
     }
 
     private fun finishPendingReveal() {
-        compose.waitUntil(5_000L) {
-            compose.runOnUiThread { scrollDispatcher.scheduler.runCurrent() }
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            actualList?.visibleKeys?.firstOrNull() == "sources:play-selection" &&
-                ReflectionHelpers.getField<Job?>(requireNotNull(actualList), "requestJob")?.isActive != true
+        try {
+            compose.waitUntil(5_000L) {
+                compose.runOnUiThread { scrollDispatcher.scheduler.runCurrent() }
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                actualList != null && ReflectionHelpers.getField<Job?>(requireNotNull(actualList), "requestJob")?.isCompleted != false
+            }
+            compose.waitForIdle()
+        } catch (timeout: ComposeTimeoutException) {
+            var state = "visibleKeys=[], requestActive=unknown, transforms=unknown, layoutReady=unknown, listAttached=false"
+            compose.runOnUiThread {
+                actualList?.let { list ->
+                    val active = ReflectionHelpers.getField<Job?>(list, "requestJob")?.isActive == true
+                    val ready = ReflectionHelpers.getField<CompletableDeferred<*>>(list, "readyLayout").isCompleted
+                    state = "visibleKeys=${list.visibleKeys}, requestActive=$active, transforms=${list.transforms}, layoutReady=$ready"
+                }
+            }
+            throw AssertionError("Pending reveal did not finish: $state", timeout)
         }
-        compose.waitForIdle()
     }
 
     private fun helpBounds(): Rect = compose.onNodeWithText(app.getString(R.string.help_title)).fetchSemanticsNode().boundsInRoot
