@@ -32,7 +32,6 @@ fun WatchLyricsOptions(
     onOffset: () -> Unit,
     onDisplay: () -> Unit,
     onFonts: () -> Unit,
-    onRetry: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onLookup: (() -> Unit)? = null,
@@ -76,7 +75,6 @@ fun WatchLyricsOptions(
             onClick = { onClear(LyricsDocumentPurpose.PRIMARY) })
         WatchActionRow(stringResource(R.string.lyrics_clear_translation), enabled && state.preferences?.translation != null,
             onClick = { onClear(LyricsDocumentPurpose.TRANSLATION) })
-        WatchActionRow(stringResource(R.string.lyrics_retry), !state.loading && !state.saving, onClick = onRetry)
         if (onLookup != null) {
             WatchActionRow(stringResource(R.string.metadata_lookup_lyrics_title), !state.saving, onClick = onLookup)
         }

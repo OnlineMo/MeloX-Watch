@@ -270,6 +270,28 @@ class WatchTransformingListTest {
             assertEquals("row:0", state.visibleKeys.first())
             assertEquals(viewport.boundsInWindow().top + 12f, bounds(0).top, 1.1f)
         }
+
+        // A readable row just below 48dp uses only its half of the fixed inter-row gap.
+        compose.runOnUiThread {
+            checkNotNull(controller).get().lifecycleScope.launch { state.transformed.scrollToItem(4, 40) }
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertTrue(bounds(4).height >= 44f && bounds(4).height < 48f)
+            assertVisibleGaps(viewport.boundsInWindow())
+        }
+        compose.onNodeWithTag("row-action:4").assertIsEnabled().assertHasClickAction()
+        clickVisualCenter(4)
+        compose.runOnIdle { assertEquals(listOf(4, 4, 4), actions) }
+        var extendedPoint = Offset.Zero
+        compose.runOnIdle {
+            val row = bounds(4)
+            val halfExtra = (48f - row.height) / 2f
+            assertTrue(halfExtra > 0f && halfExtra <= 2f)
+            extendedPoint = Offset(row.center.x, row.bottom + halfExtra / 2f) - viewport.positionInWindow()
+        }
+        compose.onNodeWithTag("viewport").performTouchInput { click(extendedPoint) }
+        compose.runOnIdle { assertEquals(listOf(4, 4, 4, 4), actions) }
     }
 
     private fun bounds(index: Int): Rect = checkNotNull(rows[index]).boundsInWindow()

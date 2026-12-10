@@ -8,6 +8,7 @@ import io.github.onlinemo.meloxwatch.data.lyrics.EmbeddedLyricsIssue
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsKind
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsParseIssue
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -120,9 +121,24 @@ class LocalLyricsLoaderTest {
 
     @Test fun aCompleteContainerWithoutLyricsReportsAbsence() = runBlocking {
         val fixture = LocalLyricsLoadFixture()
+        val loader = fixture.loader()
         fixture.setAudio(Binary.flac())
-        assertEquals(LyricsLoadIssue.NO_LYRICS, failure(fixture.loader().load(fixture.request())).issue)
+        assertEquals(LyricsLoadIssue.NO_LYRICS, failure(loader.load(fixture.request())).issue)
         assertEquals(1, fixture.closedStreams.get())
+
+        fixture.setAudio(Binary.flacComments(listOf(Binary.lyrics(""))))
+        val empty = loaded(loader.load(fixture.request()))
+        assertEquals(LyricsKind.EMPTY, empty.document.kind)
+        assertEquals(LyricsSourceOrigin.EMBEDDED_PLAIN_TEXT, empty.source.origin)
+        assertSame(empty.embeddedCandidates.single().document, empty.document)
+        assertEquals(empty.embeddedCandidates.single().source.candidateId, empty.source.documentId)
+        assertTrue(empty.embeddedDiagnostics.isEmpty())
+
+        fixture.streams[fixture.audio.location.uri] = { throw SecurityException("fixture permission") }
+        assertEquals(LyricsLoadIssue.PERMISSION_DENIED, failure(loader.load(fixture.request())).issue)
+        fixture.streams[fixture.audio.location.uri] = { throw IOException("fixture read") }
+        assertEquals(LyricsLoadIssue.IO_FAILURE, failure(loader.load(fixture.request())).issue)
+        assertEquals(2, fixture.closedStreams.get())
     }
 
     @Test fun emptyAndPlainTextRemainDistinctSuccessfulTextStates() = runBlocking {
