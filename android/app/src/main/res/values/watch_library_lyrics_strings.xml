@@ -16,7 +16,6 @@
     <string name="watch_library_lyrics_export">Export LRC</string>
     <string name="watch_library_lyrics_reading">Reading…</string>
     <string name="watch_library_lyrics_retained">Choose another file, or read the current association before retrying.</string>
-    <string name="watch_library_lyrics_retry">Read again</string>
     <string name="watch_library_lyrics_saved">Saved</string>
     <string name="watch_library_lyrics_cancelled">Cancelled</string>
     <string name="watch_library_lyrics_conflict">Settings changed. Review them again.</string>
