@@ -429,6 +429,7 @@ class PackageStageTests(unittest.TestCase):
             self.assertEqual(call.args[0].count('--parallel'), 1)
             self.assertEqual(call.kwargs['total_deadline'], state['deadline_monotonic_seconds'])
             self.assertEqual(call.kwargs['overall_limit_seconds'], 1200)
+            self.assertNotIn('limits', call.kwargs)
             self.assertNotIn('GH_TOKEN', call.kwargs['env'])
             for marker in ('CI_DEPENDENCY_PACKAGE_REQUEST_SHA256', 'CI_DEPENDENCY_PACKAGE_VARIANTS', 'CI_PACKAGE_FRESH_ROOM_SCHEMA'):
                 self.assertNotIn(marker, call.kwargs['env'])
@@ -501,9 +502,32 @@ class PackageStageTests(unittest.TestCase):
                           ':app:lintWatchAndroidDebug', ':app:assembleWatchAndroidDebug',
                           ':companion:lintPhoneAndroidDebug', ':companion:assemblePhoneAndroidDebug'])
         self.assertTrue(all(call.kwargs['total_deadline'] == state['deadline_monotonic_seconds'] and
-                            call.kwargs['overall_limit_seconds'] == 1200 for call in calls))
+                            call.kwargs['overall_limit_seconds'] == 1500 for call in calls))
+        limits = calls[0].kwargs['limits']
+        self.assertEqual((limits.phase_seconds, limits.silent_seconds, limits.test_seconds,
+                          limits.termination_seconds, limits.heartbeat_seconds), (1500, 300, 240, 2, 30))
         self.assertEqual(json.loads((self.root / package_build.SESSION_FILE).read_text())['completed'],
                          ['test-debug', 'lint-build', 'seal'])
+
+    def test_cold_debug_outputs_can_finish_after_twenty_minutes_without_renewing_the_deadline(self):
+        self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
+        self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
+        self.commit('fixture admitted package inputs')
+        with patch.dict(os.environ, self.environment(), clear=True):
+            state, digest = package_build.start('debug', self.root, self.legacy)
+            digest = package_build.run_stage('test-debug', digest, self.root, self.legacy)
+            original_deadline = state['deadline_monotonic_seconds']
+            with patch.object(package_build.time, 'monotonic', return_value=state['started_monotonic_seconds'] + 1201):
+                digest = package_build.run_stage('lint-build', digest, self.root, self.legacy)
+                current = package_build.load_state(self.root, digest)
+            self.assertEqual(current['deadline_monotonic_seconds'], original_deadline)
+            self.assertEqual(current['overall_limit_seconds'], 1500)
+            self.assertEqual(current['completed'], ['test-debug', 'lint-build'])
+            with patch.object(package_build.time, 'monotonic', return_value=original_deadline):
+                with self.assertRaisesRegex(ValueError, 'overall cost deadline expired'):
+                    package_build.run_stage('seal', digest, self.root, self.legacy)
+        self.assertEqual(self.legacy.run_gradle.call_count, 1)
+        self.assertFalse((self.root / 'artifacts').exists())
 
     def test_measured_heap_changes_only_the_single_debug_daemon_command(self):
         self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
@@ -525,7 +549,7 @@ class PackageStageTests(unittest.TestCase):
                           ':app:lintWatchAndroidDebug', ':app:assembleWatchAndroidDebug',
                           ':companion:lintPhoneAndroidDebug', ':companion:assemblePhoneAndroidDebug'])
         self.assertEqual(call.kwargs['total_deadline'], state['deadline_monotonic_seconds'])
-        self.assertEqual(call.kwargs['overall_limit_seconds'], 1200)
+        self.assertEqual(call.kwargs['overall_limit_seconds'], 1500)
         self.assertNotIn('GH_TOKEN', call.kwargs['env'])
         self.assertNotIn('GITHUB_TOKEN', call.kwargs['env'])
         self.heap_probe.assert_called_once_with(self.root, ordinary_debug=True)
@@ -551,7 +575,7 @@ class PackageStageTests(unittest.TestCase):
                           ':companion:lintPhoneAndroidDebug', ':companion:assemblePhoneAndroidDebug'])
         self.assertEqual(call.args[0].count('-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8'), 1)
         self.assertEqual(call.args[0].count('-Dkotlin.daemon.jvm.options=-Xmx2g'), 1)
-        self.assertEqual(call.kwargs['overall_limit_seconds'], 1200)
+        self.assertEqual(call.kwargs['overall_limit_seconds'], 1500)
         self.assertEqual(call.kwargs['total_deadline'], state['deadline_monotonic_seconds'])
         self.assertFalse(any(item.startswith(('--max-workers', '-Dorg.gradle.workers', '-XX:')) for item in call.args[0]))
         self.assertEqual(self.legacy.run_gradle.call_count, 1)
@@ -583,7 +607,7 @@ class PackageStageTests(unittest.TestCase):
         self.assertEqual(call.kwargs['env']['CI_PACKAGE_SINGLE_DEBUG_GRAPH'], 'true')
         self.assertNotIn('GH_TOKEN', call.kwargs['env'])
         self.assertNotIn('GITHUB_TOKEN', call.kwargs['env'])
-        self.assertEqual(call.kwargs['overall_limit_seconds'], 1200)
+        self.assertEqual(call.kwargs['overall_limit_seconds'], 1500)
         self.assertEqual(call.kwargs['total_deadline'], state['deadline_monotonic_seconds'])
         self.assertEqual(output.getvalue(), 'MELOX_CI_GRADLE_HEAP {"heap":"4g","metaspace":"1g","reason":"measured-debug-large-host","schema_version":1}\n')
 
@@ -726,6 +750,11 @@ class PackageStageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'single-graph admission'):
                 package_build.run_stage('lint-build', changed_digest, self.root, self.legacy)
             changed['single_debug_graph'] = True
+            changed_digest = package_build.write_state(self.root, changed)
+            with self.assertRaisesRegex(ValueError, 'cost admission'):
+                package_build.run_stage('lint-build', changed_digest, self.root, self.legacy)
+            changed['overall_limit_seconds'] = package_build.SINGLE_DEBUG_GRAPH_SECONDS
+            changed['deadline_monotonic_seconds'] = changed['started_monotonic_seconds'] + changed['overall_limit_seconds']
             changed_digest = package_build.write_state(self.root, changed)
             with self.assertRaisesRegex(ValueError, 'reordered'):
                 package_build.run_stage('lint-build', changed_digest, self.root, self.legacy)
