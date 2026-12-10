@@ -21,7 +21,7 @@
     <string name="help_background_title">播放与后台</string>
     <string name="help_background_body">音乐通过媒体服务在离开页面或熄屏后继续播放。耳机断开或输出不安全时暂停。换后端先保存位置并释放旧内核，恢复时保持暂停；若设备限制后台播放，可检查系统的应用与媒体权限。</string>
     <string name="help_volume_title">无需表冠调节音量</string>
-    <string name="help_volume_body">打开播放页左上菜单，进入设置→音频与音效→媒体音量。点击降低媒体音量或提高媒体音量，或拖动滑杆预览后松手确认；暂停时同样可用，无需开启表冠控制。矩形播放页也可点音量按钮展开触摸音量轨。圆屏短按音量按钮会保留播放页并显示音量弧；触摸调整请使用媒体音量页。</string>
+    <string name="help_volume_body">打开播放页菜单，进入设置→音频与音效→媒体音量。拖动可用滑杆预览后松手确认，或点击可用的降低媒体音量、提高媒体音量按钮，按页面提示操作。暂停时同样可用，无需开启表冠控制。</string>
     <string name="help_formats_title">文件格式与后端</string>
     <string name="help_formats_body">下列行区分实际容器与编码、已实现路径和已保存观察。文件后缀、媒体类型标签或已安装解码器列表不证明已支持；本地播放不自动联网转码，保留原音频。</string>
     <string name="help_files_title">管理文件</string>
