@@ -342,12 +342,19 @@ class WatchTransformingListTest {
 
     private fun bounds(index: Int): Rect = checkNotNull(rows[index]).boundsInWindow()
 
+    private fun drawBounds(coordinates: LayoutCoordinates): Rect {
+        // Window-clipped fragments cannot prove the scale of a partly visible row.
+        val start = coordinates.localToWindow(Offset.Zero)
+        val end = coordinates.localToWindow(Offset(coordinates.size.width.toFloat(), coordinates.size.height.toFloat()))
+        return Rect(start.x, start.y, end.x, end.y)
+    }
+
     private fun assertMeasuredRows() {
         val root = viewport.boundsInWindow()
         var scaledRows = 0
         state.transformed.layoutInfo.visibleItems.forEach { item ->
-            val row = rows[item.index]?.takeIf { it.isAttached }?.boundsInWindow()
-            if (row != null && row.top >= root.top && row.bottom <= root.bottom &&
+            val row = rows[item.index]?.takeIf { it.isAttached }?.let(::drawBounds)
+            if (row != null && row.overlaps(root) &&
                 item.measuredHeight > 0 && item.transformedHeight > 0) {
                 assertEquals(item.transformedHeight.toFloat(), row.height, 1.1f)
                 assertEquals(160f * item.transformedHeight / item.measuredHeight, row.width, 1.1f)
@@ -360,7 +367,7 @@ class WatchTransformingListTest {
 
     private fun assertVisibleGaps(root: Rect) {
         val visible = state.transformed.layoutInfo.visibleItems.mapNotNull { item ->
-            rows[item.index]?.takeIf { it.isAttached }?.boundsInWindow()
+            rows[item.index]?.takeIf { it.isAttached }?.let(::drawBounds)
                 ?.takeIf { it.top >= root.top && it.bottom <= root.bottom && it.height > 0f }
         }
         assertTrue(visible.size >= 3)
