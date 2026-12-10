@@ -114,6 +114,9 @@ data class SourcesUiState(
     val fileIssue: FileOperationIssue? = null,
     val notice: SourcesNotice? = null,
 ) {
+    val playPreviewSelection: SourceSelection? get() = selected?.takeIf {
+        it.entry != null && relinkTrack == null && it.original == null
+    }
     val canChooseSource: Boolean get() = filterForeground && !working && !stopping && !awaitingPicker && !awaitingPickerForeground
     val filterEditable: Boolean get() = filterForeground && !working && !stopping && rules != null
     val canReviewFilter: Boolean get() = filterEditable && filterDraft != null && filterRequiresReview

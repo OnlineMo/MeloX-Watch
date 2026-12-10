@@ -83,6 +83,8 @@ internal class WatchListState(
         val viewport: Any, val isPresentedNow: () -> Boolean)
     internal var transforms by mutableStateOf(false)
         private set
+    internal var layoutBindingEpoch by mutableStateOf<Any>(Any())
+        private set
     private var geometryKey by mutableStateOf<Any?>(null)
     private var viewportKey: Any? = null
     private var viewportHeight = 1
@@ -166,6 +168,7 @@ internal class WatchListState(
     }
 
     private fun retire() {
+        val hadBinding = owner != null || layoutBinding != null
         requestJob?.cancel()
         requestJob = null
         readyLayout.cancel()
@@ -174,6 +177,7 @@ internal class WatchListState(
         viewportKey = null
         owner = null
         isPresentedNow = { false }
+        if (hadBinding) layoutBindingEpoch = Any()
     }
 
     suspend fun scrollToItem(index: Int) {
@@ -226,12 +230,12 @@ internal class WatchListState(
 }
 
 @Composable
-internal fun rememberWatchListState(): WatchListState {
+internal fun rememberWatchListState(scrollScope: CoroutineScope? = null): WatchListState {
     val plain = rememberLazyListState()
     val transformed = rememberTransformingLazyColumnState(
         initialAnchorItemScrollOffset = LocalWindowInfo.current.containerSize.height.coerceAtLeast(1))
     val lastActualMode = rememberSaveable { mutableStateOf<Boolean?>(null) }
-    val scope = rememberCoroutineScope()
+    val scope = scrollScope ?: rememberCoroutineScope()
     return remember(plain, transformed, lastActualMode, scope) { WatchListState(plain, transformed, lastActualMode, scope) }
 }
 

@@ -47,12 +47,13 @@ internal fun LazyListScope.sourcesContent(
     onTransfer: () -> Unit,
 ) {
     val selected = state.selected
+    val playPreview = state.playPreviewSelection
     // Playing a readable selection is independent of retaining its access or adding it to the library.
-    if (selected?.entry != null && state.relinkTrack == null && selected.original == null) {
+    if (playPreview != null) {
         item(key = "sources:play-selection") {
             WatchNavigationRow(stringResource(R.string.library_play_preview), WatchGlyph.PLAY,
                 enabled = !state.working && !commandPending,
-                detail = selected.metadata?.title ?: selected.observation.root.displayName,
+                detail = playPreview.metadata?.title ?: playPreview.observation.root.displayName,
                 disclosure = false) { model.playSelected(onPlayPreview) }
         }
     }
@@ -98,11 +99,12 @@ internal fun LazyListScope.sourcesContent(
             if (SourcesEntryAvailability.UNKNOWN in listOf(capabilities.file, capabilities.tree, capabilities.media)) {
                 LibraryText(stringResource(R.string.library_entry_unknown))
             }
+            // Keep one status-row identity while a foreground refresh restores its saved list anchor.
+            if (state.working) LibraryButton(stringResource(R.string.probe_cancel), !state.stopping, model::cancelRead)
         }
     }
     item(key = "sources:check-entries") { WatchNavigationRow(stringResource(R.string.library_check_entries), WatchGlyph.INFO,
         enabled = !state.working, disclosure = false, onClick = model::refreshEntryCapabilities) }
-    if (state.working) item(key = "sources:cancel-read") { LibraryButton(stringResource(R.string.probe_cancel), !state.stopping, model::cancelRead) }
     item(key = "sources:reload") { WatchNavigationRow(stringResource(R.string.library_reload_sources), WatchGlyph.REPEAT,
         enabled = !state.working, disclosure = false, onClick = model::reload) }
     if (state.relinkTrack != null) item(key = "sources:relink") {
