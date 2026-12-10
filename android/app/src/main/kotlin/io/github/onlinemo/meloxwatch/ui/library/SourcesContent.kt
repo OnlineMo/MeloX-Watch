@@ -46,12 +46,13 @@ internal fun LazyListScope.sourcesContent(
     onTransfer: () -> Unit,
 ) {
     val selected = state.selected
+    val playPreview = state.playPreviewSelection
     // Playing a readable selection is independent of retaining its access or adding it to the library.
-    if (selected?.entry != null && state.relinkTrack == null && selected.original == null) {
+    if (playPreview != null) {
         item(key = "sources:play-selection") {
             WatchNavigationRow(stringResource(R.string.library_play_preview), WatchGlyph.PLAY,
                 enabled = !state.working && !commandPending,
-                detail = selected.metadata?.title ?: selected.observation.root.displayName,
+                detail = playPreview.metadata?.title ?: playPreview.observation.root.displayName,
                 disclosure = false) { model.playSelected(onPlayPreview) }
         }
     }

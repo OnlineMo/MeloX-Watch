@@ -344,6 +344,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 private const val SYSTEM_DELETION_RESULT_STATE = "melox-system-original-deletion-result-v1"
 private const val STARTUP_READ_RECOVERY_DELAY_MS = 1_500L
@@ -2141,7 +2144,10 @@ private fun ProbeApp(
                     }
                     else -> 0
                 }
-                val pane = ProbeInnerPaneState(paneKey, paneDepth, libraryPanelKey, resetScroll, preferences,
+                val revealFirstItemId = if (page == ProbePage.LIBRARY && library.level == LibraryLevel.BROWSE &&
+                    library.screen == LibraryScreen.SOURCES && visibleFileManagement?.single == null &&
+                    visibleFileManagement?.batch == null) sources.playPreviewSelection?.entry?.queueEntryId else null
+                val pane = ProbeInnerPaneState(paneKey, paneDepth, libraryPanelKey, resetScroll, revealFirstItemId, preferences,
                     appearance, appearanceSection, about, library, appearanceLanguagePickerToken)
                 val listContent: @Composable (ProbeInnerPaneState, Boolean) -> Unit = { shown, paneActive ->
                     val preferences = shown.preferences
@@ -2188,6 +2194,7 @@ private fun ProbeApp(
                     ProbePageContent(screenShape, resetScroll, visible = visiblePage,
                         ownerKey = listNavigation ?: page,
                         physicalCircle = physicalCircle,
+                        revealFirstItemId = shown.revealFirstItemId,
                         onInputFocus = { within, direct ->
                             if (page in setOf(ProbePage.HOME, ProbePage.SEEK, ProbePage.VOLUME)) viewModel.setPlaybackInputFocused(page, within, direct)
                         },
@@ -2822,12 +2829,14 @@ private fun ProbeApp(
 }
 
 @Composable
-private fun ProbePageContent(
+internal fun ProbePageContent(
     screenShape: ScreenShape,
     resetScroll: Pair<String?, Long>?,
     visible: Boolean,
     ownerKey: Any?,
     physicalCircle: BackgroundRoundClip?,
+    revealFirstItemId: String? = null,
+    watchListState: io.github.onlinemo.meloxwatch.ui.watch.WatchListState? = null,
     onInputFocus: (Boolean, Boolean) -> Unit = { _, _ -> },
     onVisibleKeys: ((List<Any>) -> Unit)? = null,
     compactRows: Boolean = false,
@@ -2846,9 +2855,10 @@ private fun ProbePageContent(
     headerMayUse: () -> Boolean = { visible },
     content: LazyListScope.() -> Unit,
 ) {
-    val listState = io.github.onlinemo.meloxwatch.ui.watch.rememberWatchListState()
+    val listState = watchListState ?: io.github.onlinemo.meloxwatch.ui.watch.rememberWatchListState()
     var appliedScrollSource by rememberSaveable { mutableStateOf(resetScroll?.first) }
     var appliedScrollPage by rememberSaveable { mutableStateOf(resetScroll?.second) }
+    var revealedFirstItemId by rememberSaveable { mutableStateOf<String?>(null) }
     if (!visible && !LocalWatchPlaybackDrawing.current) {
         Box(Modifier.fillMaxSize().clearAndSetSemantics { })
         return
@@ -2863,13 +2873,35 @@ private fun ProbePageContent(
         if (visible && onVisibleKeys != null) snapshotFlow { listState.visibleKeys }
             .distinctUntilChanged().collect(onVisibleKeys)
     }
-    LaunchedEffect(resetScroll, visible) {
-        if (visible && resetScroll != null &&
+    // A moving pane can retire its viewport before an explicit reveal completes; consumed selections stop observing it.
+    val revealLayoutEpoch = if (visible && revealFirstItemId != null && revealFirstItemId != revealedFirstItemId)
+        listState.layoutBindingEpoch else null
+    LaunchedEffect(resetScroll, revealFirstItemId, visible, revealLayoutEpoch) {
+        val resetChanged = resetScroll != null &&
             (appliedScrollSource != resetScroll.first || appliedScrollPage != resetScroll.second)
-        ) {
-            listState.scrollToItem(0)
-            appliedScrollSource = resetScroll.first
-            appliedScrollPage = resetScroll.second
+        val firstItemChanged = revealFirstItemId != null && revealFirstItemId != revealedFirstItemId
+        if (visible && (resetChanged || firstItemChanged)) {
+            val requestLayoutEpoch = listState.layoutBindingEpoch
+            try {
+                listState.scrollToItem(0)
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                // An input interruption on the same viewport wins; it must not replay after a later layout change.
+                if (firstItemChanged && listState.layoutBindingEpoch === requestLayoutEpoch) {
+                    revealedFirstItemId = revealFirstItemId
+                    if (resetChanged) {
+                        appliedScrollSource = resetScroll?.first
+                        appliedScrollPage = resetScroll?.second
+                    }
+                }
+                throw cancelled
+            }
+            if (resetChanged) {
+                appliedScrollSource = resetScroll?.first
+                appliedScrollPage = resetScroll?.second
+            }
+            // Reading and grant refreshes may temporarily remove the row; only a new ready selection reveals it again.
+            if (firstItemChanged) revealedFirstItemId = revealFirstItemId
         }
     }
     BoxWithConstraints(
@@ -3307,6 +3339,7 @@ private data class ProbeInnerPaneState(
     val depth: Int,
     val librarySlot: String,
     val resetScroll: Pair<String?, Long>?,
+    val revealFirstItemId: String?,
     val preferences: PreferencesEditorState,
     val appearance: AppearanceEditorState,
     val appearanceSection: AppearanceSection,
