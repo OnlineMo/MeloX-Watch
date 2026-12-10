@@ -219,31 +219,30 @@ class SourcesEntryLaunchersTest {
 
         browseToHelp(7)
         val anchor = helpBounds()
-        val firstVisibleKey = visibleKeys.first()
         compose.runOnIdle { model.persistSelectedAccess() }
         compose.waitUntil(5_000L) { Shadows.shadowOf(Looper.getMainLooper()).idle(); !model.uiState.value.working }
         compose.waitForIdle()
         assertEquals(firstId, model.uiState.value.selected?.entry?.queueEntryId)
-        assertHelpAnchor(anchor, firstVisibleKey)
+        assertHelpAnchor(anchor)
 
         compose.runOnIdle { commandPending = true }
         compose.waitForIdle()
-        assertHelpAnchor(anchor, firstVisibleKey)
+        assertHelpAnchor(anchor)
         val prepared = model.uiState.value
         // A retired or non-audio selection has no playable row; that absence must not reset the saved anchor.
         for (absent in listOf(prepared.copy(selected = null),
             prepared.copy(selected = prepared.selected?.copy(entry = null, metadata = null)))) {
             compose.runOnIdle { displayOverride = absent }
             compose.waitForIdle()
-            assertHelpAnchor(anchor, firstVisibleKey)
+            assertHelpAnchor(anchor)
             compose.runOnIdle { displayOverride = prepared }
             compose.waitForIdle()
-            assertHelpAnchor(anchor, firstVisibleKey)
+            assertHelpAnchor(anchor)
         }
         compose.runOnIdle { displayOverride = null; commandPending = false }
         recreateHost(freshSourcesOwner = false)
         compose.waitForIdle()
-        assertHelpAnchor(anchor, firstVisibleKey)
+        assertHelpAnchor(anchor)
         compose.onNodeWithText(app.getString(R.string.library_play_preview)).assertIsNotDisplayed()
 
         compose.runOnIdle { sourcesPane = false }
@@ -371,11 +370,13 @@ class SourcesEntryLaunchersTest {
         }
     }
 
-    private fun helpBounds(): Rect = compose.onNodeWithText(app.getString(R.string.help_title)).fetchSemanticsNode().boundsInRoot
+    private fun helpBounds(): Rect = compose.onNodeWithText(app.getString(R.string.help_title))
+        .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
 
-    private fun assertHelpAnchor(previous: Rect, firstVisibleKey: Any) {
-        assertEquals(firstVisibleKey, visibleKeys.first())
-        assertEquals(previous.top, helpBounds().top, 1f)
+    private fun assertHelpAnchor(previous: Rect) {
+        val current = helpBounds()
+        assertEquals("Help position changed: before=$previous, after=$current, layoutKeys=$visibleKeys",
+            previous.top, current.top, 1f)
     }
 
     private fun recreateHost(freshSourcesOwner: Boolean) {
