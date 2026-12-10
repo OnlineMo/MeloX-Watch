@@ -106,8 +106,13 @@ val robolectricSdk by configurations.creating {
     isCanBeResolved = true
     isTransitive = false
 }
-// 同一模块的两个 SDK 版本须独立解析，避免冲突选择只留下其中一份。
+// 同一模块的各 SDK 版本须独立解析，避免冲突选择只留下其中一份。
 val robolectricSdk30 by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+val robolectricSdk32 by configurations.creating {
     isCanBeConsumed = false
     isCanBeResolved = true
     isTransitive = false
@@ -116,6 +121,7 @@ val robolectricSdkDirectory = layout.buildDirectory.dir("robolectric-sdk")
 val prepareRobolectricSdk by tasks.registering(Sync::class) {
     from(robolectricSdk)
     from(robolectricSdk30)
+    from(robolectricSdk32)
     into(robolectricSdkDirectory)
 }
 
@@ -183,7 +189,7 @@ tasks.withType<Test>().configureEach {
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.usePreinstrumentedJars", "true")
     systemProperty("robolectric.dependency.dir", robolectricSdkDirectory.get().asFile.absolutePath)
-    systemProperty("robolectric.enabledSdks", "26,30")
+    systemProperty("robolectric.enabledSdks", "26,30,32")
     systemProperty("androidx.sqlite.driver.bundled.path",
         bundledSqliteHostDirectory.get().dir("natives/${bundledSqliteHostPlatform.first}").asFile.absolutePath)
     systemProperty("androidx.sqlite.driver.bundled.name", bundledSqliteHostPlatform.second)
@@ -404,5 +410,6 @@ dependencies {
     kspTest(libs.room.compiler)
     add(robolectricSdk.name, libs.robolectric.sdk)
     add(robolectricSdk30.name, libs.robolectric.sdk30)
+    add(robolectricSdk32.name, libs.robolectric.sdk32)
     add(bundledSqliteHost.name, libs.sqlite.bundled.host)
 }

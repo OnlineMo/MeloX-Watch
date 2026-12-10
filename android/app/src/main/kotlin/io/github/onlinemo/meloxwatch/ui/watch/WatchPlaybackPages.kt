@@ -1,5 +1,10 @@
 package io.github.onlinemo.meloxwatch.ui.watch
 
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.os.LocaleList
+import android.text.TextPaint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
@@ -62,6 +67,7 @@ import androidx.compose.ui.input.rotary.RotaryScrollEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -70,6 +76,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -77,6 +85,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,6 +108,36 @@ import kotlinx.coroutines.isActive
 import kotlin.math.abs
 
 private data class WatchPagerPosition(val settled: Int, val current: Int, val scrolling: Boolean)
+
+/** Match the caption's resolved face and shaping inputs; fallback glyphs remain native Paint work. */
+internal fun watchHeroTextPaint(style: TextStyle, typeface: Typeface, density: Density, locales: LocaleList): TextPaint =
+    TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.typeface = typeface
+        textSize = with(density) { style.fontSize.toPx() }
+        textLocales = locales
+        fontFeatureSettings = style.fontFeatureSettings
+        style.textGeometricTransform?.let { textScaleX = it.scaleX; textSkewX = it.skewX }
+        letterSpacing = when {
+            style.letterSpacing.isSp -> with(density) { style.letterSpacing.toPx() } / (textSize * textScaleX)
+            style.letterSpacing.isEm -> style.letterSpacing.value
+            else -> 0f
+        }
+    }
+
+/** Visible glyph ink and a fixed line baseline are measured once per caption/font/window change. */
+internal fun watchHeroTextMeasurement(text: String, layout: TextLayoutResult, paint: TextPaint,
+    pixelsPerDp: Float, lineHeight: Float, baselinePaint: TextPaint = paint): HeroTextMeasurement {
+    val end = layout.getLineEnd(0, visibleEnd = true).coerceIn(0, text.length)
+    val visible = text.substring(0, end) + if (layout.isLineEllipsized(0)) "\u2026" else ""
+    val bounds = Rect()
+    paint.getTextBounds(visible, 0, visible.length, bounds)
+    val baseline = layout.firstBaseline / pixelsPerDp
+    val metrics = baselinePaint.fontMetrics
+    // The extra pixel covers offset rounding and antialiased edges, not paragraph leading.
+    return HeroTextMeasurement(layout.size.height / pixelsPerDp, baseline,
+        (lineHeight - (metrics.ascent + metrics.descent) / pixelsPerDp) / 2f,
+        baseline + (bounds.top - 1f) / pixelsPerDp, baseline + (bounds.bottom + 1f) / pixelsPerDp)
+}
 
 /** Only a presented, settled route owns visual work; the operation lock only disables swiping. */
 @Composable
@@ -373,6 +412,28 @@ internal fun WatchNowPlayingPage(
     val statusStyle = artistStyle.copy(color = colors.text, fontFamily = fonts.originalFamily,
         fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
     val displayedArtistStyle = if (statusActive) statusStyle else artistStyle
+    val fontResolver = LocalFontFamilyResolver.current
+    val resolvedTitleTypeface by fontResolver.resolve(fonts.originalFamily, fonts.originalWeight,
+        FontStyle.Normal, FontSynthesis.None)
+    val resolvedArtistTypeface by fontResolver.resolve(fonts.translationFamily, fonts.translationWeight,
+        FontStyle.Normal, FontSynthesis.None)
+    val resolvedSubtitleTypeface by fontResolver.resolve(
+        if (statusActive) fonts.originalFamily else fonts.translationFamily,
+        if (statusActive) FontWeight.SemiBold else fonts.translationWeight, FontStyle.Normal, FontSynthesis.None)
+    val titleTypeface = resolvedTitleTypeface as Typeface
+    val artistTypeface = resolvedArtistTypeface as Typeface
+    val subtitleTypeface = resolvedSubtitleTypeface as Typeface
+    val localeTags = androidx.compose.ui.text.intl.LocaleList.current.joinToString(",") { it.toLanguageTag() }
+    val textLocales = remember(localeTags) { LocaleList.forLanguageTags(localeTags) }
+    val titlePaint = remember(titleStyle, titleTypeface, density, textLocales) {
+        watchHeroTextPaint(titleStyle, titleTypeface, density, textLocales)
+    }
+    val artistPaint = remember(artistStyle, artistTypeface, density, textLocales) {
+        watchHeroTextPaint(artistStyle, artistTypeface, density, textLocales)
+    }
+    val subtitlePaint = remember(displayedArtistStyle, subtitleTypeface, density, textLocales) {
+        watchHeroTextPaint(displayedArtistStyle, subtitleTypeface, density, textLocales)
+    }
     val captionHorizontal = watchSpacing(4.dp)
     val captionVertical = watchSpacing(2.dp)
     val captionShape = RoundedCornerShape(watchSpacing(4.dp))
@@ -402,15 +463,33 @@ internal fun WatchNowPlayingPage(
             appearance.horizontalMarginDp.toFloat(), appearance.verticalMarginDp.toFloat())
         BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = margins.horizontalDp.dp,
             vertical = margins.verticalDp.dp), contentAlignment = AbsoluteAlignment.TopLeft) {
+            val titleConstraints = Constraints(maxWidth = with(density) {
+                (maxWidth - if (round) 60.dp else 24.dp).roundToPx().coerceAtLeast(1)
+            })
+            val artistConstraints = Constraints(maxWidth = with(density) {
+                (maxWidth - if (round) 76.dp else 24.dp).roundToPx().coerceAtLeast(1)
+            })
+            val titleMeasurement = remember(measurer, displayTitle, titleStyle, titlePaint, density, titleConstraints) {
+                val layout = measurer.measure(AnnotatedString(displayTitle), titleStyle, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, constraints = titleConstraints)
+                watchHeroTextMeasurement(displayTitle, layout, titlePaint, density.density, 19.5f)
+            }
+            val artistMeasurement = if (displayedArtist != null) remember(measurer, displayedArtist,
+                displayedArtistStyle, subtitlePaint, artistPaint, density, artistConstraints) {
+                val layout = measurer.measure(AnnotatedString(displayedArtist), displayedArtistStyle, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, constraints = artistConstraints)
+                watchHeroTextMeasurement(displayedArtist, layout, subtitlePaint, density.density, 17f, artistPaint)
+            } else null
             val reference = referenceNowPlayingGeometry(maxWidth.value, maxHeight.value, windowWidth, windowHeight,
-                leftInset + margins.horizontalDp, topInset + margins.verticalDp, round, titleHeight, artistHeight,
-                spacingScale = appearance.scale)
+                leftInset + margins.horizontalDp, topInset + margins.verticalDp, round, titleMeasurement.height, artistMeasurement?.height,
+                spacingScale = appearance.scale, fontScale = density.fontScale,
+                titleMeasurement = titleMeasurement, artistMeasurement = artistMeasurement)
             val geometry = reference ?: nowPlayingGeometry(maxWidth.value, maxHeight.value, windowWidth, windowHeight,
                 leftInset + margins.horizontalDp, topInset + margins.verticalDp, round, titleHeight, artistHeight,
                 spacingScale = appearance.scale)
-            if (BuildConfig.DEBUG && visible) {
+            if (BuildConfig.DEBUG && (visible || LocalWatchPlaybackDrawing.current)) {
                 val lastLayout = remember { arrayOfNulls<String>(1) }
-                val sample = "reference=${reference != null} round=$round viewport=${maxWidth.value},${maxHeight.value}" +
+                val sample = "reference=${reference != null} round=$round presented=$visible viewport=${maxWidth.value},${maxHeight.value}" +
                     " window=$windowWidth,$windowHeight inset=$leftInset,$topInset" +
                     " margin=${margins.horizontalDp},${margins.verticalDp}" +
                     " text=$titleHeight,${artistHeight ?: 0f} scale=${appearance.scale}"
@@ -446,24 +525,13 @@ internal fun WatchNowPlayingPage(
                 snapshotFlow { geometry == null || listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0 }
                     .distinctUntilChanged().collect { currentPriorityCallback(it) }
             }
-            val headerHeight = if (round) maxWidth * 0.1575f + watchSpacing(37.dp) else watchSpacing(60.dp)
-            val headerBackdrop = rememberWatchHeaderBackdrop(headerHeight, listState, reference != null && visible)
-            LaunchedEffect(headerBackdrop, listState, visible) {
-                if (!visible) return@LaunchedEffect
-                val exactBackdrop = headerBackdrop?.takeUnless { it.native } ?: return@LaunchedEffect
-                snapshotFlow {
-                    Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
-                        listState.layoutInfo.visibleItemsInfo.map { Triple(it.index, it.offset, it.size) })
-                }.distinctUntilChanged().collect { exactBackdrop.noteLayout() }
-            }
             // One focus scope includes the fixed volume controls and the scrolling page.
             val pageWidth = maxWidth
             val pageHeight = maxHeight
             Box(Modifier.fillMaxSize().watchRotaryInput(visible, "playback", onInputFocus) { event ->
                 if (!listHasPriority && onRotaryPlayback(event)) true else scrollRotary(event)
             }) {
-                WatchHeaderBackdropSource(headerBackdrop) {
-                LazyColumn(Modifier.fillMaxSize().watchHeaderBackdropChanges(), state = listState,
+                LazyColumn(Modifier.fillMaxSize().watchToastBackdropChanges().watchIdleBodyDraw(visible), state = listState,
                     contentPadding = PaddingValues(top = if (geometry == null) before else 0.dp,
                         bottom = if (reference != null) 0.dp else after),
                     verticalArrangement = Arrangement.spacedBy(gap), horizontalAlignment = AbsoluteAlignment.Left) {
@@ -522,9 +590,7 @@ internal fun WatchNowPlayingPage(
                             verticalArrangement = Arrangement.spacedBy(gap), content = content)
                     }
                 }
-                }
                 if (reference != null) {
-                    WatchPageTopFade(headerHeight, headerBackdrop, tintOpacity = 0f)
                     val topLabel = stringResource(R.string.watch_scroll_to_top)
                     WatchReferenceHeader(null, round, visible, menuLabel, leftGlyph = WatchGlyph.QUEUE,
                         onLeft = onMenu, clockDescription = { "$it, $topLabel" },
@@ -565,7 +631,7 @@ private fun WatchPlaybackProgressTrace(
     if (!round && geometry.artwork == null) return
     val colors = LocalWatchThemeColors.current
     var originInWindow by remember { mutableStateOf<Offset?>(null) }
-    Canvas(Modifier.fillMaxSize().watchHeaderBackdropChanges().clearAndSetSemantics { }
+    Canvas(Modifier.fillMaxSize().watchToastBackdropChanges().clearAndSetSemantics { }
         .onGloballyPositioned { coordinates ->
             val origin = coordinates.positionInWindow()
             if (origin != originInWindow) originInWindow = origin

@@ -1,5 +1,10 @@
 package io.github.onlinemo.meloxwatch.playback.resources.metadata
 
+import io.github.onlinemo.meloxwatch.data.formats.AudioContainer
+import io.github.onlinemo.meloxwatch.data.formats.AudioEncoding
+import io.github.onlinemo.meloxwatch.data.formats.AudioFormatParameters
+import io.github.onlinemo.meloxwatch.data.formats.AudioProfile
+
 /** WavHeaderReader 在 peek chunk header 后立即分配 fmt extraData，必须先核对长度。 */
 internal class WaveAdmission : ContainerAdmission {
     private var nextChunk: Long? = null
@@ -11,6 +16,8 @@ internal class WaveAdmission : ContainerAdmission {
     private var channels = 0
     private var bits = 0
     private var block = 0
+    var inputParameters: AudioFormatParameters? = null
+        private set
 
     override fun returned(position: Long, bytes: ByteArray, offset: Int, count: Int, peek: Boolean, length: Long) {
         if (audio) return
@@ -51,6 +58,13 @@ internal class WaveAdmission : ContainerAdmission {
             if (type == 17) admit(bits == 4 && block >= channels * 4 && fmtBytes >= 20)
             else admit(bits in setOf(8, 16, 24, 32) && block == channels * (bits / 8))
             if (type == 3) admit(bits == 32, MetadataAdmissionIssue.UNSUPPORTED_SURFACE)
+            inputParameters = AudioFormatParameters(AudioContainer.WAVE, when (type) {
+                1 -> AudioEncoding.PCM
+                3 -> AudioEncoding.PCM_FLOAT
+                17 -> AudioEncoding.IMA_ADPCM
+                else -> AudioEncoding.UNKNOWN
+            }, if (type == 1 || type == 3) AudioProfile.UNCOMPRESSED else AudioProfile.UNSPECIFIED,
+                sampleRate = rate.toInt(), bitsPerSample = bits, channels = channels)
             return
         }
         if (fmtStart != null && position == boundedAdd(checkNotNull(fmtStart), 16) && count == fmtBytes - 16) {

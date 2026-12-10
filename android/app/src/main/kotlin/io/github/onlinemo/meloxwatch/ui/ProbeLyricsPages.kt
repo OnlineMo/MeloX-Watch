@@ -130,7 +130,9 @@ private fun ProbeLyricsScreenBody(
 ) {
     val visible = page?.visibleNow == true && presentation?.isCurrent == true
     if (!visible) {
-        WatchLyricsPage(null, LyricsPageContent.Missing, -1L, null, shape, visible = presented,
+        val placeholder = if (state.playback.isConnected && !state.playback.hasMedia) LyricsPageContent.Missing
+            else LyricsPageContent.Loading
+        WatchLyricsPage(null, placeholder, -1L, null, shape, visible = false,
             fonts = LyricsFonts(), onBack = onBack, onChooseLyrics = onOptions, onSettings = onOptions, onMenu = onMenu)
         return
     }

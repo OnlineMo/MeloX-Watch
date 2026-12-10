@@ -5,6 +5,8 @@ import kotlin.math.hypot
 import kotlin.math.sqrt
 
 internal data class HeroText(val top: Float, val width: Float, val height: Float)
+internal data class HeroTextMeasurement(val height: Float, val baseline: Float, val lineBaseline: Float,
+    val inkTop: Float, val inkBottom: Float)
 internal data class HeroArtwork(val top: Float, val size: Float)
 internal data class HeroControl(val left: Float, val top: Float, val size: Float,
     val visualSize: Float, val visualOffsetX: Float = 0f, val visualOffsetY: Float = 0f)
@@ -40,12 +42,20 @@ internal data class NowPlayingGeometry(
 /** 最终稿的可见圆盘与触区分别定位；窗口、字形或缩放容不下时交给完整滚动路径。 */
 internal fun referenceNowPlayingGeometry(
     width: Float, height: Float, windowWidth: Float, windowHeight: Float, leftInset: Float, topInset: Float,
-    round: Boolean, titleHeight: Float, artistHeight: Float?, spacingScale: Float,
+    round: Boolean, titleHeight: Float, artistHeight: Float?, spacingScale: Float, fontScale: Float = 1f,
+    titleMeasurement: HeroTextMeasurement? = null, artistMeasurement: HeroTextMeasurement? = null,
 ): NowPlayingGeometry? {
-    if (listOf(width, height, windowWidth, windowHeight, leftInset, topInset, titleHeight, spacingScale)
+    if (listOf(width, height, windowWidth, windowHeight, leftInset, topInset, titleHeight, spacingScale, fontScale)
             .any { !it.isFinite() } || artistHeight?.isFinite() == false ||
         width < 176f || height < 176f || windowWidth <= 0f || windowHeight <= 0f || leftInset < 0f || topInset < 0f ||
-        titleHeight !in 1f..21.5f || artistHeight != null && artistHeight !in 1f..18.5f || abs(spacingScale - 1f) > 0.01f) return null
+        titleHeight < 1f || artistHeight != null && artistHeight < 1f ||
+        abs(spacingScale - 1f) > 0.01f || abs(fontScale - 1f) > 0.01f) return null
+    for ((measurement, height) in listOf(titleMeasurement to titleHeight, artistMeasurement to artistHeight)) {
+        if (measurement != null && (height == null || abs(measurement.height - height) > 0.01f ||
+            listOf(measurement.height, measurement.baseline, measurement.lineBaseline,
+                measurement.inkTop, measurement.inkBottom).any { !it.isFinite() } ||
+            measurement.inkTop > measurement.inkBottom)) return null
+    }
     val diameter = minOf(windowWidth, windowHeight)
     if (round && (abs(width - windowWidth) > 0.5f || abs(height - windowHeight) > 0.5f ||
             leftInset > 0.5f || topInset > 0.5f || abs(windowWidth - windowHeight) > 0.5f)) return null
@@ -62,9 +72,19 @@ internal fun referenceNowPlayingGeometry(
             val top = if (art > w - 111f) 58f else 44f
             top + maxOf(0f, (h - 60f - top - (art + 47.5f)) / 2f)
         })
-    val titleTop = artTop + art + if (artistHeight == null) (if (round) 12f else 18f) else (if (round) 5f else 10f)
-    val artistTop = artTop + art + if (round) 24.5f else 30.5f
-    if (artistHeight != null && titleTop + titleHeight > artistTop + 0.5f) return null
+    val preferredTitleTop = artTop + art + if (artistHeight == null) (if (round) 12f else 18f) else (if (round) 5f else 10f)
+    val artistLineTop = artTop + art + if (round) 24.5f else 30.5f
+    // A fixed CSS line box has a font baseline, not a fallback paragraph's geometric center.
+    // Keep that baseline while reserving the complete unclipped frame and its actual glyph ink.
+    val titleTop = preferredTitleTop + (titleMeasurement?.let { it.lineBaseline - it.baseline }
+        ?: ((19.5f - titleHeight) / 2f))
+    val artistTop = artistLineTop + (artistMeasurement?.let { it.lineBaseline - it.baseline } ?: 0f)
+    val titleInkTop = titleTop + (titleMeasurement?.inkTop ?: 0f)
+    val titleInkBottom = titleTop + (titleMeasurement?.inkBottom ?: titleHeight)
+    val artistInkTop = artistTop + (artistMeasurement?.inkTop ?: 0f)
+    val inkGap = if (titleMeasurement != null && artistMeasurement != null) 0.5f else 0f
+    if (titleInkTop < artTop + art + 0.5f ||
+        artistHeight != null && titleInkBottom + inkGap > artistInkTop) return null
     val primary = HeroControl(cx - 28f, originY + h - (if (round) 64f else 59f), 56f, 46f,
         visualOffsetY = if (round) 3f else 0f)
     val sideBottom = if (round) maxOf(28f, kotlin.math.ceil(w / 2f - 17f -
@@ -91,7 +111,8 @@ internal fun referenceNowPlayingGeometry(
         if (hypot(first.left + first.size / 2f - second.left - second.size / 2f,
                 first.top + first.size / 2f - second.top - second.size / 2f) < (first.size + second.size) / 2f) return null
     }
-    val lastTextBottom = artistHeight?.let { artistTop + it } ?: titleTop + titleHeight
+    val lastTextBottom = maxOf(titleInkBottom,
+        artistHeight?.let { artistTop + (artistMeasurement?.inkBottom ?: it) } ?: 0f)
     if (artTop < 0f || artTop + art > height || cx - art / 2f < 0f || cx + art / 2f > width ||
         lastTextBottom > primary.top + (primary.size - primary.visualSize) / 2f + primary.visualOffsetY - 2f) return null
     val titleWidth = minOf(width, w - if (round) 60f else 24f)

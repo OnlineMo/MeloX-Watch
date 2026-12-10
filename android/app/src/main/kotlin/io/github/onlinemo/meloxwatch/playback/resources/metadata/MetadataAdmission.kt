@@ -3,7 +3,7 @@ package io.github.onlinemo.meloxwatch.playback.resources.metadata
 import java.io.IOException
 import java.io.InterruptedIOException
 
-internal enum class MetadataAdmissionIssue { MALFORMED, RESOURCE_LIMIT, UNSUPPORTED_SURFACE }
+internal enum class MetadataAdmissionIssue { MALFORMED, RESOURCE_LIMIT, UNSUPPORTED_SURFACE, ENCRYPTED }
 
 internal class MetadataAdmissionException(val issue: MetadataAdmissionIssue) : IOException("Metadata admission: ${issue.name}")
 

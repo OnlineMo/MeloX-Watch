@@ -142,5 +142,11 @@ private fun radioIssueText(issue: QueuePlaybackIssue): Int = when (issue) {
     QueuePlaybackIssue.PERMISSION_DENIED -> R.string.local_radio_permission
     QueuePlaybackIssue.FILE_MISSING -> R.string.local_radio_missing
     QueuePlaybackIssue.SOURCE_UNSUPPORTED -> R.string.local_radio_unsupported
+    QueuePlaybackIssue.FORMAT_CONTAINER_UNSUPPORTED -> R.string.formats_error_container
+    QueuePlaybackIssue.FORMAT_ENCODING_UNSUPPORTED -> R.string.formats_error_encoding
+    QueuePlaybackIssue.FORMAT_CAPABILITY_EXCEEDED -> R.string.formats_error_parameters
+    QueuePlaybackIssue.FORMAT_ENCRYPTED -> R.string.formats_error_encrypted
+    QueuePlaybackIssue.FORMAT_INPUT_LIMIT -> R.string.formats_error_input_limit
+    QueuePlaybackIssue.FORMAT_POWER_RESTRICTED -> R.string.formats_error_low_power
     else -> R.string.local_radio_failed
 }

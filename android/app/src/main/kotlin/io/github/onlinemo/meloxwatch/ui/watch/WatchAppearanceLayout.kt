@@ -39,8 +39,11 @@ val LocalWatchRowEdgeContext = staticCompositionLocalOf<WatchRowEdgeContext?> { 
 /** The parent resolves forced layout and physical bounds once for row padding. */
 internal val LocalWatchListRound = staticCompositionLocalOf<Boolean?> { null }
 
-/** Explicit lazy content type for headings and other non-card content. */
+/** Complex controls retain their full-size touch areas. */
 internal object WatchStaticListItem
+
+/** Headings and footnotes follow the edge curve without requiring an interactive touch area. */
+internal object WatchTextListItem
 
 /** The frozen reference samples the original row height around its actual presented center. */
 internal fun watchReferenceRowRawScale(circle: BackgroundRoundClip, centerY: Double,

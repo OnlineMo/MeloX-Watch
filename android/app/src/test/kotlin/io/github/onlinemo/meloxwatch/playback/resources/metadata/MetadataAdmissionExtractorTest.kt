@@ -172,7 +172,7 @@ class MetadataAdmissionExtractorTest {
         }
         val piff = byteArrayOf(-94, 57, 79, 82, 90, -101, 79, 20, -94, 68, 108, 66, 124, 100, -115, -12)
         val raw = M4aMetadataFixtures.init() + M4aMetadataFixtures.fragment(0, uuid = AudioMetadataFixtures.box("uuid", piff))
-        expect(GuardedContainer.FRAGMENTED_MP4, raw, MetadataAdmissionIssue.UNSUPPORTED_SURFACE)
+        expect(GuardedContainer.FRAGMENTED_MP4, raw, MetadataAdmissionIssue.ENCRYPTED)
     }
 
     @Test fun inbandId3IsRejectedBeforeAnAdtsMetadataSampleIsCommitted() {
@@ -192,7 +192,12 @@ class MetadataAdmissionExtractorTest {
             action()
             fail("Expected admission before delegated allocation")
         } catch (error: MediaTransportException) {
-            assertEquals(if (issue == MetadataAdmissionIssue.MALFORMED) QueuePlaybackIssue.SOURCE_DAMAGED else QueuePlaybackIssue.SOURCE_UNSUPPORTED,
+            assertEquals(when (issue) {
+                MetadataAdmissionIssue.MALFORMED -> QueuePlaybackIssue.SOURCE_DAMAGED
+                MetadataAdmissionIssue.RESOURCE_LIMIT -> QueuePlaybackIssue.FORMAT_INPUT_LIMIT
+                MetadataAdmissionIssue.UNSUPPORTED_SURFACE -> QueuePlaybackIssue.FORMAT_CONTAINER_UNSUPPORTED
+                MetadataAdmissionIssue.ENCRYPTED -> QueuePlaybackIssue.FORMAT_ENCRYPTED
+            },
                 error.issue)
             assertEquals(issue, (error.cause as MetadataAdmissionException).issue)
         }

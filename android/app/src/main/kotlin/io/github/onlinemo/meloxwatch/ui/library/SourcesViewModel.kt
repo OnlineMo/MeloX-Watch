@@ -42,6 +42,8 @@ import io.github.onlinemo.meloxwatch.data.local.LocalSourceSpec
 import io.github.onlinemo.meloxwatch.data.local.ObservedCapability
 import io.github.onlinemo.meloxwatch.data.local.SourceReadException
 import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
+import io.github.onlinemo.meloxwatch.data.formats.AudioFormatReadIssue
+import io.github.onlinemo.meloxwatch.data.formats.audioFormatReadIssue
 import io.github.onlinemo.meloxwatch.data.scan.ScanState
 import io.github.onlinemo.meloxwatch.model.LocalAccess
 import io.github.onlinemo.meloxwatch.model.LocalLocationReference
@@ -106,11 +108,15 @@ data class SourcesUiState(
     val stopping: Boolean = false,
     val waitingForFileOperation: Boolean = false,
     val sourceIssue: SourceReadIssue? = null,
+    val formatReadIssue: AudioFormatReadIssue? = null,
     val libraryIssue: LibraryIssue? = null,
     val importIssue: ImportIssue? = null,
     val fileIssue: FileOperationIssue? = null,
     val notice: SourcesNotice? = null,
 ) {
+    val playPreviewSelection: SourceSelection? get() = selected?.takeIf {
+        it.entry != null && relinkTrack == null && it.original == null
+    }
     val canChooseSource: Boolean get() = filterForeground && !working && !stopping && !awaitingPicker && !awaitingPickerForeground
     val filterEditable: Boolean get() = filterForeground && !working && !stopping && rules != null
     val canReviewFilter: Boolean get() = filterEditable && filterDraft != null && filterRequiresReview
@@ -903,7 +909,7 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
             return
         }
         mutableState.update { it.copy(working = true, stopping = false, waitingForFileOperation = false, sourceIssue = null,
-            libraryIssue = null, importIssue = null, fileIssue = null, notice = null) }
+            libraryIssue = null, importIssue = null, fileIssue = null, formatReadIssue = null, notice = null) }
         action = viewModelScope.launch {
             try { block() }
             catch (error: CancellationException) {
@@ -927,16 +933,19 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
             discardPreview()
             mutableState.update { it.copy(selected = null) }
         }
-        mutableState.update { state -> when (error) {
-            is SourceReadException -> state.copy(sourceIssue = error.issue)
-            is LibraryException -> state.copy(libraryIssue = error.issue,
-                filterRequiresReview = state.filterRequiresReview ||
-                    error.issue == LibraryIssue.CONFLICT && state.filterDraft != null,
-                notice = if (error.issue == LibraryIssue.CONFLICT && state.filterDraft != null) SourcesNotice.RULES_CONFLICT else null)
-            is ImportException -> state.copy(importIssue = error.issue)
-            is FileOperationException -> state.copy(fileIssue = error.issue)
-            else -> state.copy(sourceIssue = SourceReadIssue.SOURCE_UNAVAILABLE)
-        } }
+        mutableState.update { previous ->
+            val state = previous.copy(formatReadIssue = audioFormatReadIssue(error))
+            when (error) {
+                is SourceReadException -> state.copy(sourceIssue = error.issue)
+                is LibraryException -> state.copy(libraryIssue = error.issue,
+                    filterRequiresReview = state.filterRequiresReview ||
+                        error.issue == LibraryIssue.CONFLICT && state.filterDraft != null,
+                    notice = if (error.issue == LibraryIssue.CONFLICT && state.filterDraft != null) SourcesNotice.RULES_CONFLICT else null)
+                is ImportException -> state.copy(importIssue = error.issue)
+                is FileOperationException -> state.copy(fileIssue = error.issue)
+                else -> state.copy(sourceIssue = SourceReadIssue.SOURCE_UNAVAILABLE)
+            }
+        }
     }
 
     private suspend fun refreshSelection(selection: SourceSelection): SourceSelection {

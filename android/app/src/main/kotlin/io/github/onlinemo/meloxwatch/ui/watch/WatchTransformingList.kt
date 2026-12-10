@@ -43,7 +43,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.wear.compose.foundation.LocalReduceMotion
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScope
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScrollProgress
@@ -51,6 +50,7 @@ import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
+import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchAppearance
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
@@ -82,6 +82,8 @@ internal class WatchListState(
     private class LayoutBinding(val owner: Any, val transforms: Boolean, val geometry: Any?,
         val viewport: Any, val isPresentedNow: () -> Boolean)
     internal var transforms by mutableStateOf(false)
+        private set
+    internal var layoutBindingEpoch by mutableStateOf<Any>(Any())
         private set
     private var geometryKey by mutableStateOf<Any?>(null)
     private var viewportKey: Any? = null
@@ -166,6 +168,7 @@ internal class WatchListState(
     }
 
     private fun retire() {
+        val hadBinding = owner != null || layoutBinding != null
         requestJob?.cancel()
         requestJob = null
         readyLayout.cancel()
@@ -174,6 +177,7 @@ internal class WatchListState(
         viewportKey = null
         owner = null
         isPresentedNow = { false }
+        if (hadBinding) layoutBindingEpoch = Any()
     }
 
     suspend fun scrollToItem(index: Int) {
@@ -226,12 +230,12 @@ internal class WatchListState(
 }
 
 @Composable
-internal fun rememberWatchListState(): WatchListState {
+internal fun rememberWatchListState(scrollScope: CoroutineScope? = null): WatchListState {
     val plain = rememberLazyListState()
     val transformed = rememberTransformingLazyColumnState(
         initialAnchorItemScrollOffset = LocalWindowInfo.current.containerSize.height.coerceAtLeast(1))
     val lastActualMode = rememberSaveable { mutableStateOf<Boolean?>(null) }
-    val scope = rememberCoroutineScope()
+    val scope = scrollScope ?: rememberCoroutineScope()
     return remember(plain, transformed, lastActualMode, scope) { WatchListState(plain, transformed, lastActualMode, scope) }
 }
 
@@ -242,29 +246,15 @@ private data class WatchListGeometry(
     val height: Float,
     val sample: Float,
     val inset: Float,
-    val spacing: Float,
-    val before: Float,
-    val after: Float,
-    val minimumRowHeight: Int,
 ) {
     private fun rawAt(center: Double, measuredHeight: Int): Double =
         watchReferenceRowRawScale(circle, center, measuredHeight, width, sample, inset)
 
-    fun scales(measuredHeight: Int): Boolean {
-        if (measuredHeight <= 0 || measuredHeight > height || width <= 0f) return false
-        val halfChord = width * 0.985 / 2.0 + inset
-        val squared = circle.radius.toDouble() * circle.radius - halfChord * halfChord
-        if (squared <= 0.0) return false
-        val band = sqrt(squared) - minOf(measuredHeight / 2.0, sample.toDouble())
-        val endsFullSize = rawAt(origin.y + before + measuredHeight / 2.0, measuredHeight) > 0.985 &&
-            rawAt(origin.y + height - after - measuredHeight / 2.0, measuredHeight) > 0.985
-        // Normal control rows keep the curve; taller mixed rows require a full-size anchor at both ends.
-        return measuredHeight <= minimumRowHeight ||
-            endsFullSize && measuredHeight / 2.0 + spacing < band
-    }
+    // Oversized content stays readable; ordinary multiline rows keep the same reference curve.
+    fun scales(measuredHeight: Int): Boolean = measuredHeight > 0 && measuredHeight <= height && width > 0f
 
-    fun height(measuredHeight: Int, progress: TransformingLazyColumnItemScrollProgress, card: Boolean): Int {
-        if (!card || !scales(measuredHeight) || progress.isUnspecified) return measuredHeight.coerceAtLeast(1)
+    fun height(measuredHeight: Int, progress: TransformingLazyColumnItemScrollProgress, rowScales: Boolean): Int {
+        if (!rowScales || !scales(measuredHeight) || progress.isUnspecified) return measuredHeight.coerceAtLeast(1)
         val top = progress.topOffsetFraction.toDouble() * height
         val bottom = progress.bottomOffsetFraction.toDouble() * height
         if (!top.isFinite() || !bottom.isFinite()) return measuredHeight
@@ -280,8 +270,8 @@ private data class WatchListGeometry(
             measuredHeight, width, sample, inset)
     }
 
-    fun alpha(measuredHeight: Int, offset: Int, presentedHeight: Int, card: Boolean): Float =
-        if (!card || !scales(measuredHeight)) 1f
+    fun alpha(measuredHeight: Int, offset: Int, presentedHeight: Int, rowScales: Boolean): Float =
+        if (!rowScales || !scales(measuredHeight)) 1f
         else watchReferenceRowAlpha(rawAt(origin.y + offset + presentedHeight / 2.0, measuredHeight))
 
     fun hasTouchArea(bounds: Rect, minimum: Float): Boolean {
@@ -324,13 +314,9 @@ internal fun WatchTransformingList(
     val circle = LocalWatchRowEdgeContext.current?.circleInWindow
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
-    val reduceMotion = LocalReduceMotion.current
+    val edgeScalingEnabled = LocalWatchAppearance.current.edgeScalingEnabled
     val sample = with(density) { watchSpacing(15.dp).toPx() }
     val inset = with(density) { watchSpacing(8.dp).toPx() }
-    val spacing = with(density) { verticalArrangement.spacing.roundToPx().toFloat() }
-    val before = with(density) { contentPadding.calculateTopPadding().roundToPx().toFloat() }
-    val after = with(density) { contentPadding.calculateBottomPadding().roundToPx().toFloat() }
-    val minimumRowHeight = with(density) { watchRowMinimum().roundToPx() }
     var origin by remember { mutableStateOf<Offset?>(null) }
     val window = LocalWindowInfo.current.containerSize
     var savedOrigin by rememberSaveable { mutableStateOf<FloatArray?>(null) }
@@ -362,14 +348,12 @@ internal fun WatchTransformingList(
         val leftPadding = with(density) { contentPadding.calculateLeftPadding(direction).roundToPx().toFloat() }
         val rightPadding = with(density) { contentPadding.calculateRightPadding(direction).roundToPx().toFloat() }
         val itemWidth = (width - leftPadding - rightPadding).coerceAtLeast(0f)
-        val geometry = remember(circle, actualOrigin, itemWidth, height, sample, inset, leftPadding,
-            spacing, before, after, minimumRowHeight) {
-            if (circle != null && actualOrigin != null && itemWidth > 0f && height > 0f)
-                WatchListGeometry(circle, actualOrigin + Offset(leftPadding, 0f), itemWidth, height, sample, inset,
-                    spacing, before, after, minimumRowHeight) else null
+        val needsGeometry = allowTransform && edgeScalingEnabled && density.fontScale <= 1f
+        val geometry = remember(needsGeometry, circle, actualOrigin, itemWidth, height, sample, inset, leftPadding) {
+            if (needsGeometry && circle != null && actualOrigin != null && itemWidth > 0f && height > 0f)
+                WatchListGeometry(circle, actualOrigin + Offset(leftPadding, 0f), itemWidth, height, sample, inset) else null
         }
         val viewport = remember(actualOrigin, constraints, contentPadding, density, direction) { Any() }
-        val needsGeometry = allowTransform && !reduceMotion && density.fontScale <= 1f
         val transform = needsGeometry && geometry != null
         val sourceContent = watchHeaderBackdropListContent(state, visible,
             if (transform) Alignment.Start else horizontalAlignment,
@@ -415,7 +399,7 @@ private class WatchTransformingScope(
         target.item(key, contentType) {
             val scope = this
             WatchTransformingItem(scope, state, index, key, geometry, isPresentedNow,
-                card = contentType !== WatchStaticListItem) {
+                rowScales = contentType !== WatchStaticListItem, interactive = contentType !== WatchTextListItem) {
                 content(WatchViewportItemScope(scope, parentWidth, parentHeight))
             }
         }
@@ -427,8 +411,9 @@ private class WatchTransformingScope(
         nextIndex = Math.addExact(nextIndex, count)
         target.items(count, key, contentType) { index ->
             val scope = this
+            val rowType = contentType?.invoke(index)
             WatchTransformingItem(scope, state, first + index, key?.invoke(index), geometry, isPresentedNow,
-                card = contentType?.invoke(index) !== WatchStaticListItem) {
+                rowScales = rowType !== WatchStaticListItem, interactive = rowType !== WatchTextListItem) {
                 itemContent(WatchViewportItemScope(scope, parentWidth, parentHeight), index)
             }
         }
@@ -443,33 +428,36 @@ private fun WatchTransformingItem(
     key: Any?,
     geometry: WatchListGeometry,
     isPresentedNow: () -> Boolean,
-    card: Boolean,
+    rowScales: Boolean,
+    interactive: Boolean,
     content: @Composable () -> Unit,
 ) {
-    val frame = remember(state, index, key, geometry, card) { WatchRowDrawFrame() }
-    var coordinates by remember(state, index, key, geometry, card) { mutableStateOf<LayoutCoordinates?>(null) }
-    var placedBounds by remember(state, index, key, geometry, card) { mutableStateOf<Rect?>(null) }
+    val frame = remember(state, index, key, geometry, rowScales, interactive) { WatchRowDrawFrame() }
+    var coordinates by remember(state, index, key, geometry, rowScales, interactive) { mutableStateOf<LayoutCoordinates?>(null) }
+    var placedBounds by remember(state, index, key, geometry, rowScales, interactive) { mutableStateOf<Rect?>(null) }
     val minimumTouchTarget = with(LocalDensity.current) { 48.dp.toPx() }
     fun liveBounds(): Rect? {
         val placed = coordinates?.takeIf { it.isAttached } ?: return null
         return try { placed.boundsInWindow() } catch (_: IllegalStateException) { null }
     }
-    fun currentVisibleControl(bounds: Rect?): Boolean {
+    fun currentVisibleContent(bounds: Rect?): Boolean {
         if (!state.transforms || !state.matchesGeometry(geometry) || !isPresentedNow()) return false
         val current = state.transformed.layoutInfo.visibleItems.firstOrNull { it.index == index } ?: return false
         if ((key != null && key != current.key) || current.measuredHeight <= 0 ||
-            (current.contentType !== WatchStaticListItem) != card) return false
+            (current.contentType !== WatchStaticListItem) != rowScales ||
+            (current.contentType !== WatchTextListItem) != interactive) return false
         if (coordinates?.isAttached != true || bounds == null || !state.itemVisible(current.key, bounds)) return false
-        return !card || (current.transformedHeight >= minimumTouchTarget && geometry.hasTouchArea(bounds, minimumTouchTarget))
+        return !rowScales || !interactive ||
+            (current.transformedHeight >= minimumTouchTarget && geometry.hasTouchArea(bounds, minimumTouchTarget))
     }
-    val enabled by remember(state, index, key, geometry, isPresentedNow, card, minimumTouchTarget) {
-        derivedStateOf { currentVisibleControl(placedBounds) }
+    val enabled by remember(state, index, key, geometry, isPresentedNow, rowScales, interactive, minimumTouchTarget) {
+        derivedStateOf { currentVisibleContent(placedBounds) }
     }
-    val interaction = remember(enabled, state, index, key, geometry, isPresentedNow, card, minimumTouchTarget) {
-        WatchItemInteraction(enabled) { currentVisibleControl(liveBounds()) }
+    val interaction = remember(enabled, state, index, key, geometry, isPresentedNow, rowScales, interactive, minimumTouchTarget) {
+        WatchItemInteraction(enabled && interactive) { interactive && currentVisibleContent(liveBounds()) }
     }
     val transformed = with(itemScope) {
-        Modifier.transformedHeight { measured, progress -> geometry.height(measured, progress, card) }
+        Modifier.transformedHeight { measured, progress -> geometry.height(measured, progress, rowScales) }
     }.graphicsLayer {
         val originalHeight = size.height.roundToInt()
         if (state.transforms && state.matchesGeometry(geometry) && isPresentedNow()) {
@@ -477,10 +465,11 @@ private fun WatchTransformingItem(
                 it.index == index && (key == null || key == it.key)
             }
             if (current != null && current.measuredHeight == originalHeight &&
-                (current.contentType !== WatchStaticListItem) == card) {
+                (current.contentType !== WatchStaticListItem) == rowScales &&
+                (current.contentType !== WatchTextListItem) == interactive) {
                 frame.original = originalHeight
                 frame.height = current.transformedHeight
-                frame.alpha = geometry.alpha(current.measuredHeight, current.offset, current.transformedHeight, card)
+                frame.alpha = geometry.alpha(current.measuredHeight, current.offset, current.transformedHeight, rowScales)
             }
         }
         // Layout and drawing use the same committed integer height; retired display lists keep their last drawn values.

@@ -13,20 +13,31 @@ import time
 
 from apk_verify import build_tools, certificate, inspect_apk, inspect_test_apk, require_unsigned
 from apk_licenses import verify_license_assets
+from build_process import BuildLimits
 from ci_common import ROOT, cloud_only, expected_identity, no_signing_secrets, properties, require, run_tool, sha256, write_checksums, write_json
 from package_contract import (DEPENDENCY_FILES, ROLES, SPECS, allowed_schema_paths, artifact_layout, committed_hash, exact_data, input_hashes,
                               native_abis, project_plan, required_inputs, room_declarations, safe_path, validate_artifacts)
 
 # These are hard admissions, not predictions that a build fits. They lower the old 2700/5400 budgets.
 NORMAL_SECONDS = 1200
+SINGLE_DEBUG_GRAPH_SECONDS = 1500
 COLLECTION_SECONDS = 1800
 CANDIDATE_SECONDS = 1800
 SESSION_FILE = 'android/build/ci-package-session.json'
 REQUEST_FILE = '.ci/dependency-migration-request.json'
 
 
-def debug_gradle_heap(root):
-    """Only a complete large-host snapshot admits the bounded 3 GiB daemon trial."""
+def session_seconds(mode, *, collection, lint_first):
+    if collection:
+        return COLLECTION_SECONDS
+    if mode == 'debug' and not lint_first:
+        # The shared graph also runs lint and cold DEX transforms after its tests finish.
+        return SINGLE_DEBUG_GRAPH_SECONDS
+    return NORMAL_SECONDS if mode == 'debug' else CANDIDATE_SECONDS
+
+
+def debug_gradle_heap(root, *, ordinary_debug=False):
+    """Admit bounded daemon tiers from complete fresh host measurements."""
     from probe_ci_resources import result_base
     process = None
     try:
@@ -110,6 +121,8 @@ def debug_gradle_heap(root):
                 'Heap resource snapshot memory limit conflicts')
         require(snapshot['cgroup_memory_available_bytes'] is None or available <= snapshot['cgroup_memory_available_bytes'],
                 'Heap resource snapshot available memory conflicts')
+        if ordinary_debug and cpu >= 2 and total >= 12 * 1024 ** 3 and available >= 10 * 1024 ** 3:
+            return '4g', 'measured-debug-large-host'
         if cpu >= 2 and total >= 12 * 1024 ** 3 and available >= 8 * 1024 ** 3:
             return '3g', 'measured-large-host'
         return '2g', 'insufficient-resources'
@@ -224,7 +237,7 @@ def start(mode, root=ROOT, legacy=None, *, lint_first=False):
                     'Normal dependency/schema inputs must match their frozen commit')
     if legacy is not None:
         legacy.check(require_android=True, release_snapshot=mode != 'debug', unit_checks=False)
-    limit = COLLECTION_SECONDS if collection else NORMAL_SECONDS if mode == 'debug' else CANDIDATE_SECONDS
+    limit = session_seconds(mode, collection=collection, lint_first=lint_first)
     state = {'schema_version': 1, 'mode': mode, 'lint_first': lint_first, 'binding': binding, 'plan': plan,
              'room_declarations': declarations,
              'version': properties(Path(root) / 'version.properties'), 'toolchain': properties(Path(root) / '.ci/toolchain.properties'),
@@ -261,7 +274,8 @@ def load_state(root, digest):
     require(exact_data(state['room_declarations'], room_declarations(root, state['binding']['build_sha'])),
             'Package Room declaration binding changed')
     require(state['source_input_hashes'] == source_hashes(root), 'Package source inputs changed between stages')
-    expected_limit = COLLECTION_SECONDS if state['collection'] is not None else NORMAL_SECONDS if state['mode'] == 'debug' else CANDIDATE_SECONDS
+    expected_limit = session_seconds(state['mode'], collection=state['collection'] is not None,
+                                     lint_first=state['lint_first'])
     require(type(state['overall_limit_seconds']) is int and state['overall_limit_seconds'] == expected_limit,
             'Package cost admission is invalid')
     require(type(state['started_monotonic_seconds']) in (int, float) and
@@ -365,10 +379,16 @@ def execute_stage(root, state, stage, before, legacy):
         command = legacy.gradle_command(tasks)
         if (stage == 'test-debug' and state['single_debug_graph']) or (
                 state['mode'] == 'candidate' and stage in ('test-debug', 'lint-build')):
-            heap, reason = debug_gradle_heap(root)
-            print('MELOX_CI_GRADLE_HEAP ' + json.dumps({'schema_version': 1, 'heap': heap, 'reason': reason},
-                                                     sort_keys=True, separators=(',', ':')))
-            if heap == '3g':
+            heap, reason = debug_gradle_heap(root, ordinary_debug=state['mode'] == 'debug')
+            heap_report = {'schema_version': 1, 'heap': heap, 'reason': reason}
+            if heap == '4g':
+                heap_report['metaspace'] = '1g'
+            print('MELOX_CI_GRADLE_HEAP ' + json.dumps(heap_report, sort_keys=True, separators=(',', ':')))
+            if heap == '4g':
+                # This ordinary Debug tier bounds metaspace separately; candidate resources stay unchanged.
+                command += ['-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8',
+                            '-Dkotlin.daemon.jvm.options=-Xmx2g']
+            elif heap == '3g':
                 # Keep Kotlin's inherited 2 GiB limit while admitting the bounded Gradle heap independently per stage.
                 command += ['-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8',
                             '-Dkotlin.daemon.jvm.options=-Xmx2g']
@@ -383,11 +403,14 @@ def execute_stage(root, state, stage, before, legacy):
         if stage == 'test-debug':
             # Keep independent application scopes in one invocation; its failure still gates later stages.
             command.append('--continue')
+        run_options = {}
+        if stage == 'test-debug' and state['single_debug_graph']:
+            run_options['limits'] = BuildLimits(phase_seconds=SINGLE_DEBUG_GRAPH_SECONDS)
         try:
             legacy.run_gradle(command, cwd=Path(root) / 'android', env=environment,
                               phase='package-' + stage, build_sha=state['binding']['build_sha'],
                               total_deadline=state['deadline_monotonic_seconds'],
-                              overall_limit_seconds=state['overall_limit_seconds'])
+                              overall_limit_seconds=state['overall_limit_seconds'], **run_options)
         except Exception:
             if stage == 'test-debug' and state['single_debug_graph']:
                 try:

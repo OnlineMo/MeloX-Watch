@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
 import android.view.WindowManager
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.annotation.MainThread
 import androidx.core.content.ContextCompat
@@ -17,6 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.Player
 import io.github.onlinemo.meloxwatch.ui.ProbePlaybackState
+import io.github.onlinemo.meloxwatch.BuildConfig
 import io.github.onlinemo.meloxwatch.data.themes.AppearanceOptions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -128,6 +130,7 @@ internal class WatchWindowRuntime(
             finally { displayRetiring = false }
         }
         mutableDisplayState.value = next
+        if (BuildConfig.DEBUG) Log.d("MeloXWatchWindow", "display=$previous->$next hardwareVisible=$displayHardwareVisible")
         onDisplayStateChanged(next)
     }
 
@@ -380,6 +383,8 @@ internal class WatchWindowRuntime(
         val visibilityChanged = mutableVisibility.value != snapshot
         mutableVisibility.value = snapshot
         if (visibilityChanged) {
+            if (BuildConfig.DEBUG) Log.d("MeloXWatchWindow", "resumed=${snapshot.resumed} focused=${snapshot.focused} " +
+                "interactive=${snapshot.interactive} unlocked=${snapshot.unlocked} display=${mutableDisplayState.value}")
             // The sole Window source retires memory before returning from focus/system callbacks.
             onVisibilityChanged(snapshot)
         }

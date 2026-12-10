@@ -76,6 +76,7 @@ internal fun LazyListScope.watchHelpContent(
             text("help:core-permission", R.string.help_permissions_title, R.string.help_permissions_body)
             text("help:core-background", R.string.help_background_title, R.string.help_background_body)
             text("help:core-formats", R.string.help_formats_title, R.string.help_formats_body)
+            watchAudioFormatsContent(state, model)
             text("help:core-files", R.string.help_files_title, R.string.help_files_body)
             text("help:core-fonts", R.string.help_fonts_title, R.string.help_fonts_body)
             item("help:open-library") { WatchActionRow(stringResource(R.string.help_open_library), primary = true, onClick = onLibrary) }

@@ -35,10 +35,17 @@ import org.junit.Test
 
 class PlaybackPageInputTest {
     @Test(timeout = 30000L) fun bothPermanentSurfacesShareAcquisitionPreviewAndCommitOccupancy() = runBlocking {
-        for (surface in SeekGestureSurface.entries) {
-            val fixture = Fixture(this, holdBinding = true, holdSeek = true)
+        val menu = PAGE.copy(focusToken = "menu-focus", mainVisible = false, independentVisible = true,
+            listHasPriority = true, rotaryFocused = false)
+        for ((surface, page) in SeekGestureSurface.entries.map { it to PAGE } +
+            (SeekGestureSurface.INDEPENDENT_CONTROLS to menu)) {
+            val fixture = Fixture(this, initialContext = page, holdBinding = true, holdSeek = true)
             try {
                 val other = otherSurface(surface)
+                assertTrue(fixture.input.progressContext(surface).foreground)
+                if (page == menu) {
+                    assertFalse(fixture.input.progressContext(other).foreground)
+                }
                 val id = requireNotNull(fixture.input.begin(surface))
                 assertTrue(fixture.input.busy)
                 assertEquals(PlaybackProgressInputPhase.ACQUIRING, fixture.state(surface).value.phase)

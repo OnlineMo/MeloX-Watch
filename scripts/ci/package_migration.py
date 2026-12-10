@@ -60,7 +60,7 @@ def runtime_components(root):
     catalog = tomllib.loads(safe_path(root, 'android/gradle/libs.versions.toml', file=True).read_text(encoding='utf-8'))
     result = {}
     for name, alias in [('bundledSqliteHost', 'sqlite-bundled-host'), ('robolectricSdk', 'robolectric-sdk'),
-                        ('robolectricSdk30', 'robolectric-sdk30')]:
+                        ('robolectricSdk30', 'robolectric-sdk30'), ('robolectricSdk32', 'robolectric-sdk32')]:
         library = catalog['libraries'][alias]
         version = library['version']
         if isinstance(version, dict):
@@ -245,7 +245,7 @@ def consumers(request):
             for first, last in [('lintAnalyze', ''), ('lintAnalyze', 'UnitTest'), ('lintReport', '')]:
                 result[prefix + first + variant + last] = 'task-input-archives'
             result[prefix + 'test' + variant + 'UnitTest'] = 'test-classpath-archives'
-    result.update({':app:' + name: 'configuration-artifacts' for name in ('bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30')})
+    result.update({':app:' + name: 'configuration-artifacts' for name in ('bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30', 'robolectricSdk32')})
     result[':companion:robolectricSdk'] = 'configuration-artifacts'
     result.update({name: 'buildscript-artifacts' for name in (':buildscript:classpath', ':app:buildscript:classpath', ':companion:buildscript:classpath')})
     return result

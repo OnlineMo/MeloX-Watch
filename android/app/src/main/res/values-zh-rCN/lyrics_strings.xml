@@ -8,6 +8,10 @@
     <string name="lyrics_current_line">当前歌词行</string>
     <string name="lyrics_loading">正在读取歌词…</string>
     <string name="lyrics_missing">未找到歌词。</string>
+    <string name="lyrics_status_missing">暂无歌词</string>
+    <string name="lyrics_status_failed">读取失败</string>
+    <string name="lyrics_status_local_missing">这首本地曲目还没有关联歌词。</string>
+    <string name="lyrics_status_online_missing">当前歌曲暂无滚动歌词。</string>
     <string name="lyrics_empty">此歌词来源没有可读文本。</string>
     <string name="lyrics_plain_text">纯文本 · 可自由浏览，没有播放时间。</string>
     <string name="lyrics_following">正在跟随播放</string>

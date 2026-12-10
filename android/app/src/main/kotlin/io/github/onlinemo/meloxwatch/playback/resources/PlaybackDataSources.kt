@@ -16,7 +16,6 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import io.github.onlinemo.meloxwatch.playback.QueuePlaybackIssue
 import io.github.onlinemo.meloxwatch.data.codec.LocalPcmDataSources
 import io.github.onlinemo.meloxwatch.data.codec.CodecReadException
-import io.github.onlinemo.meloxwatch.data.codec.CodecReadIssue
 import java.io.File
 
 /** No backend gets a raw remote URL; both use the same app-controlled acquisition policy. */
@@ -86,11 +85,7 @@ private class RoutedDataSource(private val localPcm: LocalPcmDataSources, privat
         checkNotNull(active).read(buffer, offset, length)
     } catch (failure: CodecReadException) { throw codecFailure(failure) }
     private fun codecFailure(failure: CodecReadException): MediaTransportException {
-        val issue = when (failure.issue) {
-            CodecReadIssue.INVALID_CONTAINER -> QueuePlaybackIssue.SOURCE_DAMAGED
-            CodecReadIssue.SOURCE_CHANGED -> QueuePlaybackIssue.SOURCE_CHANGED
-            else -> QueuePlaybackIssue.SOURCE_UNSUPPORTED
-        }
+        val issue = checkNotNull(mediaTransportIssue(failure))
         return MediaTransportException(issue).also { it.initCause(failure) }
     }
     override fun getUri(): Uri? = active?.uri

@@ -40,7 +40,7 @@ import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 
 /** A 36dp visual capsule sits inside its own unscaled 48dp operation target. */
 @Composable
-internal fun WatchActionCapsule(label: String, glyph: WatchGlyph, onClick: (() -> Unit)?,
+internal fun WatchActionCapsule(label: String, glyph: WatchGlyph?, onClick: (() -> Unit)?,
     modifier: Modifier = Modifier, enabled: Boolean = true, selected: Boolean = false, actionLabel: String = label) {
     val colors = LocalWatchThemeColors.current
     val fonts = LocalWatchThemeFonts.current
@@ -71,7 +71,7 @@ internal fun WatchActionCapsule(label: String, glyph: WatchGlyph, onClick: (() -
             .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier),
             horizontalArrangement = Arrangement.spacedBy(watchSpacing(5.dp), Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {
-            WatchSymbol(glyph, foreground, Modifier.size(watchSpacing(if (glyph == WatchGlyph.PLAY) 13.dp else 14.dp)))
+            if (glyph != null) WatchSymbol(glyph, foreground, Modifier.size(watchSpacing(if (glyph == WatchGlyph.PLAY) 13.dp else 14.dp)))
             Text(label, color = foreground, style = TextStyle(
                 fontFamily = fonts.originalFamily, fontWeight = FontWeight.SemiBold, fontSynthesis = FontSynthesis.None,
                 fontSize = 14.sp, lineHeight = 16.8.sp, letterSpacing = 0.1.sp), maxLines = 1)

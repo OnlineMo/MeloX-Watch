@@ -17,7 +17,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -31,10 +33,14 @@ internal class WatchIdleViewport(private val view: View) : AutoCloseable {
     var frame by mutableStateOf<Bitmap?>(null)
         private set
     private var capturing = false
+    private var scene: Any? = null
+    private var generation: Any? = null
+    private var wake by mutableStateOf<Any?>(null)
 
-    fun capture() {
+    fun capture(currentScene: Any?) {
         if (capturing || view.width <= 0 || view.height <= 0) return
         capturing = true
+        wake = null
         var pending: Bitmap? = null
         try {
             val scale = minOf(1f, 1024f / maxOf(view.width, view.height).toFloat())
@@ -45,12 +51,14 @@ internal class WatchIdleViewport(private val view: View) : AutoCloseable {
             val canvas = Canvas(bitmap)
             canvas.scale(scale, scale)
             view.draw(canvas)
+            scene = currentScene
+            generation = Any()
             frame = bitmap
             pending = null
         } catch (_: RuntimeException) {
-            frame = null
+            close()
         } catch (_: OutOfMemoryError) {
-            frame = null
+            close()
         } finally {
             pending?.recycle()
             capturing = false
@@ -58,11 +66,38 @@ internal class WatchIdleViewport(private val view: View) : AutoCloseable {
     }
 
     // 已提交的位图由最后一个显示列表自然释放；唤醒不 recycle 正在被 HWUI 读取的像素。
-    override fun close() { frame = null }
+    fun beginWake(currentScene: Any?) {
+        if (frame != null && currentScene != null && scene == currentScene) wake = generation
+        else close()
+    }
+
+    fun sceneChanged(currentScene: Any?) { if (frame != null && scene != currentScene) close() }
+
+    fun pendingWake(currentScene: Any?): Any? = wake.takeIf { frame != null && scene == currentScene }
+
+    fun visibleFrame(currentScene: Any?, active: Boolean): Bitmap? =
+        frame.takeIf { scene == currentScene && (!active || pendingWake(currentScene) != null) }
+
+    /** Only the current scene's completed live draw can retire its wake cover. */
+    fun didDrawBody(token: Any, currentScene: Any?) {
+        if (wake === token && generation === token && scene == currentScene) close()
+    }
+
+    override fun close() { wake = null; frame = null; scene = null; generation = null }
+}
+
+internal val LocalWatchBodyDrawn = staticCompositionLocalOf<() -> Unit> { {} }
+
+/** Install inside the live source; replaying a retained native layer cannot acknowledge a wake. */
+@Composable
+internal fun Modifier.watchIdleBodyDraw(enabled: Boolean): Modifier {
+    val complete = LocalWatchBodyDrawn.current
+    return drawWithContent { drawContent(); if (enabled) complete() }
 }
 
 @Composable
-internal fun WatchIdleSurface(state: WatchDisplayState, hardwareVisible: Boolean, viewport: WatchIdleViewport) {
+internal fun WatchIdleSurface(state: WatchDisplayState, hardwareVisible: Boolean, viewport: WatchIdleViewport,
+    currentScene: Any?) {
     if (!hardwareVisible) {
         Box(Modifier.fillMaxSize().background(Color.Black).clearAndSetSemantics { })
         return
@@ -71,10 +106,12 @@ internal fun WatchIdleSurface(state: WatchDisplayState, hardwareVisible: Boolean
     val dim by animateFloatAsState(if (state == WatchDisplayState.OFF) 1f
         else if (state == WatchDisplayState.DIMMED) 0.38f else 0f,
         tween(if (reduced) 0 else 600, easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)), label = "watch-idle-dim")
-    if (hardwareVisible && state != WatchDisplayState.ACTIVE) {
-        val bitmap = viewport.frame
+    if (hardwareVisible) {
+        val bitmap = viewport.visibleFrame(currentScene, state == WatchDisplayState.ACTIVE)
         if (bitmap != null) Image(remember(bitmap) { bitmap.asImageBitmap() }, null,
-            Modifier.fillMaxSize().clearAndSetSemantics { }, contentScale = ContentScale.FillBounds)
+            Modifier.fillMaxSize().drawWithContent {
+                if (viewport.visibleFrame(currentScene, state == WatchDisplayState.ACTIVE) === bitmap) drawContent()
+            }.clearAndSetSemantics { }, contentScale = ContentScale.FillBounds)
     }
     if (dim > 0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dim)).clearAndSetSemantics { })
 }

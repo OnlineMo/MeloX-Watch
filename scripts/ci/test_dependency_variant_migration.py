@@ -17,7 +17,7 @@ ACQUIRE = tuple('migration-acquire-' + mode for mode in MODES)
 STRICT = tuple('strict-' + mode for mode in MODES)
 PHASES = (*ACQUIRE, *STRICT)
 SHARED = {':app:prepareRobolectricSdk', ':app:prepareBundledSqliteHost', ':app:bundledSqliteHost',
-          ':app:robolectricSdk', ':app:robolectricSdk30', ':buildscript:classpath', ':app:buildscript:classpath'}
+          ':app:robolectricSdk', ':app:robolectricSdk30', ':app:robolectricSdk32', ':buildscript:classpath', ':app:buildscript:classpath'}
 
 
 def writer_tasks(mode, instrumentation=False):
@@ -37,7 +37,7 @@ def consumers(mode, instrumentation=False):
     for prefix, suffix in (('lintAnalyze', ''), ('lintAnalyze', 'UnitTest'), ('lintReport', '')):
         result[':app:' + prefix + 'WatchAndroid' + variant + suffix] = 'task-input-archives'
     result[':app:testWatchAndroid' + variant + 'UnitTest'] = 'test-classpath-archives'
-    result.update({':app:' + name: 'configuration-artifacts' for name in ('bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30')})
+    result.update({':app:' + name: 'configuration-artifacts' for name in ('bundledSqliteHost', 'robolectricSdk', 'robolectricSdk30', 'robolectricSdk32')})
     result.update({name: 'buildscript-artifacts' for name in (':buildscript:classpath', ':app:buildscript:classpath')})
     return result
 

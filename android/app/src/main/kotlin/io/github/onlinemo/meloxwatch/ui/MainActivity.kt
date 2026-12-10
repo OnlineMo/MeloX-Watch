@@ -169,7 +169,7 @@ import io.github.onlinemo.meloxwatch.ui.playback.PlaybackProgressInputIssue
 import io.github.onlinemo.meloxwatch.ui.playback.PlaybackProgressInputPhase
 import io.github.onlinemo.meloxwatch.ui.playback.PlaybackProgressInputState
 import io.github.onlinemo.meloxwatch.ui.playback.SleepTimerControls
-import io.github.onlinemo.meloxwatch.ui.playback.SleepTimerSummaryPreferences
+import io.github.onlinemo.meloxwatch.ui.playback.rememberSleepTimerSummaryListContent
 import io.github.onlinemo.meloxwatch.ui.playback.sleepTimerCommandIssueText
 import io.github.onlinemo.meloxwatch.ui.preferences.watchPreferencesControls
 import io.github.onlinemo.meloxwatch.ui.preferences.PreferencesPicker
@@ -216,6 +216,8 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchWindowRuntime
 import io.github.onlinemo.meloxwatch.ui.watch.WatchDisplayState
 import io.github.onlinemo.meloxwatch.ui.watch.WatchIdleViewport
 import io.github.onlinemo.meloxwatch.ui.watch.WatchIdleSurface
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchBodyDrawn
+import io.github.onlinemo.meloxwatch.ui.watch.watchIdleBodyDraw
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionFeedbackOwner
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionFeedbackKind
 import io.github.onlinemo.meloxwatch.ui.watch.watchVolumeAccent
@@ -242,9 +244,10 @@ import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
 import io.github.onlinemo.meloxwatch.ui.themes.PlaybackBackgroundViewModel
 import io.github.onlinemo.meloxwatch.ui.themes.PlaybackBackgroundSurface
 import io.github.onlinemo.meloxwatch.ui.themes.readingMaskForPalette
-import io.github.onlinemo.meloxwatch.ui.themes.WatchAppearanceSettings
+import io.github.onlinemo.meloxwatch.ui.themes.rememberWatchAppearanceListContent
+import io.github.onlinemo.meloxwatch.ui.themes.rememberWatchAppearanceLanguageListContent
 import io.github.onlinemo.meloxwatch.ui.themes.AppearanceSection
-import io.github.onlinemo.meloxwatch.ui.themes.WatchPlaybackDisplayEntries
+import io.github.onlinemo.meloxwatch.ui.themes.watchPlaybackDisplayEntriesContent
 import io.github.onlinemo.meloxwatch.ui.themes.WatchThemeScope
 import io.github.onlinemo.meloxwatch.ui.fonts.ProbeFontPickerViewModel
 import io.github.onlinemo.meloxwatch.ui.fonts.WatchSystemFontControls
@@ -259,6 +262,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.compactPlaybackTitle
 import io.github.onlinemo.meloxwatch.ui.watch.lyricsDisplayOptions
 import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
 import io.github.onlinemo.meloxwatch.ui.watch.WatchStaticListItem
+import io.github.onlinemo.meloxwatch.ui.watch.WatchTextListItem
 import io.github.onlinemo.meloxwatch.ui.watch.WatchReferenceHeader
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPageTopFade
 import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdropHost
@@ -340,6 +344,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 private const val SYSTEM_DELETION_RESULT_STATE = "melox-system-original-deletion-result-v1"
 private const val STARTUP_READ_RECOVERY_DELAY_MS = 1_500L
@@ -393,6 +400,25 @@ class MainActivity : ComponentActivity() {
     private lateinit var lyricsDisplayViewModel: ProbeLyricsDisplayViewModel
     private var watchWindowRuntime: WatchWindowRuntime? = null
     internal val idleViewport by lazy { WatchIdleViewport(window.decorView) }
+    private var idlePane: Pair<ProbePage, Any>? = null
+    internal fun currentIdleScene(): Any? {
+        if (!::probeViewModel.isInitialized) return null
+        val state = probeViewModel.uiState.value
+        val appearance = if (::appearanceViewModel.isInitialized) appearanceViewModel.state.value else null
+        // A wake picture stores display identities only; the retired Page/Window never supplies ownership.
+        return listOf(ProbePageRuntime.SourceStamp.of(state), idlePane?.takeIf { it.first == state.page }?.second,
+            if (state.page == ProbePage.LIBRARY && ::libraryViewModel.isInitialized)
+                libraryViewModel.navigation.value.savedStateId else null,
+            appearance?.theme?.revision, appearance?.appearance?.settings?.revision, appearance?.background?.settings?.revision,
+            window.decorView.width, window.decorView.height, resources.displayMetrics.density,
+            resources.configuration.fontScale, resources.configuration.isScreenRound)
+    }
+    internal fun noteIdlePane(page: ProbePage, pane: Any) {
+        if (probeViewModel.uiState.value.page == page && idlePane != (page to pane)) {
+            idlePane = page to pane
+            idleViewport.sceneChanged(currentIdleScene())
+        }
+    }
     private var consumingWakeTouch = false
     private var toastPresentation: WatchToastPresentation? = null
     private var pageRuntime: ProbePageRuntime? = null
@@ -518,9 +544,9 @@ class MainActivity : ComponentActivity() {
         })[PlaylistEntryViewModel::class.java]
         var exactCallbacks: ProbeActivityUiCallbacks? = null
         val exactWindow = WatchWindowRuntime(this, onPowerChanged = { toastPresentation?.policyChanged() },
-            onDisplayRetiring = { idleViewport.capture() },
+            onDisplayRetiring = { idleViewport.capture(currentIdleScene()) },
             onDisplayStateChanged = { display ->
-                if (display == WatchDisplayState.ACTIVE) idleViewport.close()
+                if (display == WatchDisplayState.ACTIVE) idleViewport.beginWake(currentIdleScene())
                 else {
                     if (::libraryViewModel.isInitialized) libraryViewModel.onHidden()
                     if (::sourcesViewModel.isInitialized) sourcesViewModel.onHidden()
@@ -566,6 +592,7 @@ class MainActivity : ComponentActivity() {
             update = { state ->
                 try { callbacks.onUiStateChanged(state) }
                 finally {
+                    idleViewport.sceneChanged(currentIdleScene())
                     edgeBackAdmission?.recheck()
                     transferViewModel.visibilityChanged()
                     updateFeatureVisibility()
@@ -1817,7 +1844,9 @@ private fun ProbeApp(
             var libraryLyricsStarted = false
             var trackPlaylistsStarted = false
             val registration = exactPage?.installOverviewObservers {
-                headerBackdropHost.close()
+                // Ordinary overview rebinding keeps the current page's header owner alive.
+                // Its actual Page/Window retirement still drops native resources synchronously.
+                if (exactPage?.visibleNow != true) headerBackdropHost.close()
                 if (trackPlaylistsStarted) {
                     trackPlaylistsStarted = false
                     libraryTrackPlaylistsViewModel.hide()
@@ -2001,13 +2030,28 @@ private fun ProbeApp(
                 else -> null
             }
             val renderContent: @Composable () -> Unit = {
+            if (page in setOf(ProbePage.BACKUP, ProbePage.LYRICS, ProbePage.PLAYBACK_ACTIONS, ProbePage.PLAYBACK)) {
+                SideEffect { if (visiblePage) activity.noteIdlePane(page, page) }
+            }
             val protectsRoundRows = screenShape == ScreenShape.ROUND || LocalConfiguration.current.isScreenRound
             val rowEdges = remember(exactPage, fullWindowCircle, protectsRoundRows) {
                 fullWindowCircle?.takeIf { protectsRoundRows }?.let { circle ->
                     WatchRowEdgeContext(circle) { exactPage?.visibleNow == true }
                 }
             }
+            val idleScene = activity.currentIdleScene()
+            val wake = activity.idleViewport.pendingWake(idleScene)
+            val drawnWindow = exactPage?.windowEpoch
+            val bodyDrawn = {
+                if (wake != null && exactPage?.visibleNow == true &&
+                    watchWindowRuntime.visibility.value.visible && watchWindowRuntime.displayState.value == WatchDisplayState.ACTIVE &&
+                    pageRuntime.windowEpoch.value === drawnWindow && viewModel.uiState.value.page == page &&
+                    !activity.edgeBackInProgress && activity.currentIdleScene() == idleScene) {
+                    activity.idleViewport.didDrawBody(wake, idleScene)
+                }
+            }
             CompositionLocalProvider(LocalWatchRowEdgeContext provides rowEdges,
+                LocalWatchBodyDrawn provides bodyDrawn,
                 LocalWatchPowerSnapshot provides powerSnapshot,
                 LocalWatchHeaderBackdropHost provides headerBackdropHost,
                 LocalWatchPlaybackVisualMemory provides playbackVisualMemory.takeIf { page == ProbePage.PLAYBACK },
@@ -2081,6 +2125,7 @@ private fun ProbeApp(
                     page == ProbePage.LIBRARY -> libraryPanelKey
                     else -> page
                 }
+                SideEffect { if (visiblePage) activity.noteIdlePane(page, paneKey) }
                 val paneDepth = when {
                     page.isPreferencesEditorPage() -> if (preferences.picker == null) 0 else 1
                     page == ProbePage.APPEARANCE -> if (appearanceLanguagePickerToken != null) 2
@@ -2099,7 +2144,10 @@ private fun ProbeApp(
                     }
                     else -> 0
                 }
-                val pane = ProbeInnerPaneState(paneKey, paneDepth, libraryPanelKey, resetScroll, preferences,
+                val revealFirstItemId = if (page == ProbePage.LIBRARY && library.level == LibraryLevel.BROWSE &&
+                    library.screen == LibraryScreen.SOURCES && visibleFileManagement?.single == null &&
+                    visibleFileManagement?.batch == null) sources.playPreviewSelection?.entry?.queueEntryId else null
+                val pane = ProbeInnerPaneState(paneKey, paneDepth, libraryPanelKey, resetScroll, revealFirstItemId, preferences,
                     appearance, appearanceSection, about, library, appearanceLanguagePickerToken)
                 val listContent: @Composable (ProbeInnerPaneState, Boolean) -> Unit = { shown, paneActive ->
                     val preferences = shown.preferences
@@ -2116,30 +2164,42 @@ private fun ProbeApp(
                     val hasOperationStatus = state.notice != null || state.fileIssue != null ||
                         (state.queueIssue ?: state.sessionQueueIssue) != null || state.startupRecoveryRequired ||
                         state.listeningIssue != null || state.isReading
+                    val appearanceRows = if (page == ProbePage.APPEARANCE) {
+                        val languageToken = shown.languageToken
+                        if (languageToken != null) rememberWatchAppearanceLanguageListContent(
+                            appearance, appearanceViewModel, visiblePage, languageToken,
+                            onClose = { token -> if (appearanceLanguagePickerToken === token) appearanceLanguagePickerToken = null })
+                        else rememberWatchAppearanceListContent(appearance, appearanceViewModel, visiblePage, launchAppearancePicker,
+                            onOpenScreenShape = {
+                                if (exactPage?.visibleNow == true) {
+                                    preferencesViewModel.enterEditor()
+                                    shapePickerFromAppearance = true
+                                    shapePickerPending = true
+                                    viewModel.showPage(ProbePage.SETTINGS_WATCH)
+                                }
+                            }, onBack = back,
+                            preview = {
+                                if (exactPage != null) ProbeCandidateThemeFontPreview(app, exactPage, appearance, appearanceViewModel)
+                            }, section = appearanceSection, onSectionChange = {
+                                if (exactPage?.visibleNow == true) appearanceSectionName = it.name
+                            }, hostOwnsHeader = true,
+                            onOpenLanguagePicker = { if (exactPage?.visibleNow == true) appearanceLanguagePickerToken = Any() })
+                    } else null
+                    val powerRows = if (page == ProbePage.SETTINGS_BATTERY)
+                        io.github.onlinemo.meloxwatch.ui.watch.rememberWatchPowerSettingsListContent(appearance, appearanceViewModel, visiblePage)
+                        else null
+                    val sleepSummaryRows = if (page == ProbePage.SLEEP_TIMER_NOTIFICATIONS)
+                        rememberSleepTimerSummaryListContent(preferencesViewModel) { viewModel.showPage(ProbePage.SLEEP_TIMER) }
+                        else null
                     ProbePageContent(screenShape, resetScroll, visible = visiblePage,
                         ownerKey = listNavigation ?: page,
                         physicalCircle = physicalCircle,
+                        revealFirstItemId = shown.revealFirstItemId,
                         onInputFocus = { within, direct ->
                             if (page in setOf(ProbePage.HOME, ProbePage.SEEK, ProbePage.VOLUME)) viewModel.setPlaybackInputFocused(page, within, direct)
                         },
                         onVisibleKeys = listVisibleKeys,
-                        compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE, ProbePage.LISTEN_NOW, ProbePage.SEARCH, ProbePage.OUTPUT) || page.isSettingsRoute(),
-                        ordinaryCardMenu = (page == ProbePage.LIBRARY &&
-                            (library.level != LibraryLevel.BROWSE || library.layout == LibraryLayout.LIST &&
-                                library.screen in setOf(LibraryScreen.ALL, LibraryScreen.RECENT, LibraryScreen.SEARCH)) ||
-                            page == ProbePage.SEARCH && library.searchSubmitted &&
-                                online.screen in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG) &&
-                                !online.busy && online.issue == null && online.searchHistoryIssue == null && online.submission == null) &&
-                            !hasOperationStatus && !library.loading && !library.showingPreviousData &&
-                            library.issue == null && library.importRecoveryIssue == null && !library.hasNewData &&
-                            library.searchInputValid && !library.playPreparing && library.playDraft == null &&
-                            library.playIssue == null && library.sortEdit == null &&
-                            library.favoriteProjectionIssue == null &&
-                            visibleFileManagement?.let {
-                                if (it.batch != null) !it.selectionCleanup
-                                else !it.busy && it.preview == null && it.editor == null && it.draft == null && it.issue == null
-                            } != false &&
-                            (library.level != LibraryLevel.LOCAL_HOME || (!listening.loading && !listening.previousData && listening.issue == null)),
+                        compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE, ProbePage.LISTEN_NOW, ProbePage.SEARCH, ProbePage.OUTPUT, ProbePage.APPEARANCE) || page.isSettingsRoute(),
                         transparent = page == ProbePage.QUEUE,
                         headerTitle = when {
                             page.isPreferencesEditorPage() && preferences.picker != null -> preferencesPickerTitle(preferences.picker.kind)
@@ -2269,13 +2329,13 @@ private fun ProbeApp(
                                         }
                                     }
                                 }
-                                if (resultsVisible) item(key = "search:online-title", contentType = WatchStaticListItem) {
+                                if (resultsVisible) item(key = "search:online-title", contentType = WatchTextListItem) {
                                     WatchSectionTitle(stringResource(R.string.watch_search_online))
                                 }
                                 onlineContent(online, onlineViewModel, visiblePage, visibleKeys = visibleKeys, sharedSearch = true,
                                     onSearchHistorySelection = libraryViewModel::updateSearch)
                                 if (resultsVisible) {
-                                    item(key = "search:local-title", contentType = WatchStaticListItem) { WatchSectionTitle(stringResource(R.string.watch_search_local)) }
+                                    item(key = "search:local-title", contentType = WatchTextListItem) { WatchSectionTitle(stringResource(R.string.watch_search_local)) }
                                     librarySearchResults(library, libraryViewModel, state.playbackCommandPending || !state.playback.isConnected,
                                         dispatchLibraryPlay, currentTrackKey = libraryCurrentTrackKey(state, playlistEntry),
                                         isPlaying = state.playback.isPlaying, onDetail = { track -> if (exactPage?.visibleNow == true) {
@@ -2398,9 +2458,9 @@ private fun ProbeApp(
                             }
                             ProbePage.APPEARANCE -> {
                                 appearance.receivedTheme?.let { received ->
-                                    item { BodyText(stringResource(R.string.transfer_received_theme, received.displayName)) }
+                                    item(contentType = WatchTextListItem) { BodyText(stringResource(R.string.transfer_received_theme, received.displayName)) }
                                     if (appearance.discardReceivedTheme?.operationId == received.operationId) {
-                                        item { BodyText(stringResource(R.string.transfer_received_discard_confirm)) }
+                                        item(contentType = WatchTextListItem) { BodyText(stringResource(R.string.transfer_received_discard_confirm)) }
                                         item {
                                             ProbeButton(stringResource(R.string.transfer_received_discard_yes), enabled = visiblePage && appearance.editable) {
                                                 if (exactPage?.visibleNow == true) appearanceViewModel.confirmDiscardReceivedTheme(received.operationId)
@@ -2423,46 +2483,19 @@ private fun ProbeApp(
                                         }
                                     }
                                 }
-                                item {
-                                    WatchSystemFontControls {
-                                        val languageToken = shown.languageToken
-                                        if (languageToken != null) io.github.onlinemo.meloxwatch.ui.themes.WatchAppearanceLanguagePicker(
-                                            appearance, appearanceViewModel, visiblePage, languageToken,
-                                            onClose = { token -> if (appearanceLanguagePickerToken === token) appearanceLanguagePickerToken = null })
-                                        else WatchAppearanceSettings(appearance, appearanceViewModel, visiblePage, launchAppearancePicker,
-                                            onOpenScreenShape = {
-                                                if (exactPage?.visibleNow == true) {
-                                                    preferencesViewModel.enterEditor()
-                                                    shapePickerFromAppearance = true
-                                                    shapePickerPending = true
-                                                    viewModel.showPage(ProbePage.SETTINGS_WATCH)
-                                                }
-                                            }, onBack = back,
-                                            preview = {
-                                                if (exactPage != null) ProbeCandidateThemeFontPreview(app, exactPage, appearance, appearanceViewModel)
-                                            }, section = appearanceSection, onSectionChange = {
-                                                if (exactPage?.visibleNow == true) appearanceSectionName = it.name
-                                            },
-                                            hostOwnsHeader = true,
-                                            onOpenLanguagePicker = { if (exactPage?.visibleNow == true) appearanceLanguagePickerToken = Any() })
-                                    }
-                                }
+                                appearanceRows?.invoke(this)
                             }
                             ProbePage.TRANSFER -> watchTransferContent(transfer, transferViewModel, visiblePage,
                                 onAppearance = { openAppearance(AppearanceSection.OVERVIEW) })
                             ProbePage.DEVICE -> item { DeviceDetails() }
-                            ProbePage.SETTINGS_BATTERY -> item(contentType = WatchStaticListItem) {
-                                io.github.onlinemo.meloxwatch.ui.watch.WatchPowerSettings(appearance, appearanceViewModel, visiblePage)
-                            }
+                            ProbePage.SETTINGS_BATTERY -> powerRows?.invoke(this)
                             ProbePage.SEEK -> item(contentType = WatchStaticListItem) { SeekControls(state, viewModel) }
                             ProbePage.VOLUME -> item(contentType = WatchStaticListItem) { MediaVolumeControls(viewModel) }
                             ProbePage.OUTPUT -> outputSelectionContent(outputs, viewModel.mediaOutput, visiblePage) { exactPage?.visibleNow == true }
                             ProbePage.SLEEP_TIMER -> item(contentType = WatchStaticListItem) {
                                 SleepTimerControls(state, viewModel) { viewModel.showPage(ProbePage.SLEEP_TIMER_NOTIFICATIONS) }
                             }
-                            ProbePage.SLEEP_TIMER_NOTIFICATIONS -> item(contentType = WatchStaticListItem) {
-                                SleepTimerSummaryPreferences(preferencesViewModel) { viewModel.showPage(ProbePage.SLEEP_TIMER) }
-                            }
+                            ProbePage.SLEEP_TIMER_NOTIFICATIONS -> sleepSummaryRows?.invoke(this)
                             ProbePage.SETTINGS -> {
                                 settingsRootContent(viewModel, visiblePage, { exactPage?.visibleNow == true }, openAppearance)
                             }
@@ -2501,7 +2534,7 @@ private fun ProbeApp(
                                 watchPreferencesControls(preferences, preferencesViewModel, onCancel = back,
                                     section = PreferencesSection.CONTROLS,
                                     controlsDisplayEntries = {
-                                        WatchPlaybackDisplayEntries(appearance, visiblePage && !preferences.isSaving && !appearance.busy,
+                                        watchPlaybackDisplayEntriesContent(appearance, visiblePage && !preferences.isSaving && !appearance.busy,
                                             model = appearanceViewModel) {
                                             if (exactPage?.visibleNow == true && viewModel.canUsePage(ProbePage.SETTINGS_CONTROLS)) {
                                                 openAppearance(AppearanceSection.LAYOUT)
@@ -2790,21 +2823,24 @@ private fun ProbeApp(
     }
     }
     }
-    WatchIdleSurface(idleDisplayState, hardwarePresented, activity.idleViewport)
+    SideEffect { activity.idleViewport.sceneChanged(activity.currentIdleScene()) }
+    WatchIdleSurface(idleDisplayState, hardwarePresented, activity.idleViewport, activity.currentIdleScene())
     }
 }
 
 @Composable
-private fun ProbePageContent(
+internal fun ProbePageContent(
     screenShape: ScreenShape,
     resetScroll: Pair<String?, Long>?,
     visible: Boolean,
     ownerKey: Any?,
     physicalCircle: BackgroundRoundClip?,
+    revealFirstItemId: String? = null,
+    watchListState: io.github.onlinemo.meloxwatch.ui.watch.WatchListState? = null,
     onInputFocus: (Boolean, Boolean) -> Unit = { _, _ -> },
     onVisibleKeys: ((List<Any>) -> Unit)? = null,
     compactRows: Boolean = false,
-    ordinaryCardMenu: Boolean = false,
+    allowTransform: Boolean = true,
     transparent: Boolean = false,
     headerTitle: String? = null,
     showHeaderTitle: Boolean = true,
@@ -2819,9 +2855,10 @@ private fun ProbePageContent(
     headerMayUse: () -> Boolean = { visible },
     content: LazyListScope.() -> Unit,
 ) {
-    val listState = io.github.onlinemo.meloxwatch.ui.watch.rememberWatchListState()
+    val listState = watchListState ?: io.github.onlinemo.meloxwatch.ui.watch.rememberWatchListState()
     var appliedScrollSource by rememberSaveable { mutableStateOf(resetScroll?.first) }
     var appliedScrollPage by rememberSaveable { mutableStateOf(resetScroll?.second) }
+    var revealedFirstItemId by rememberSaveable { mutableStateOf<String?>(null) }
     if (!visible && !LocalWatchPlaybackDrawing.current) {
         Box(Modifier.fillMaxSize().clearAndSetSemantics { })
         return
@@ -2836,15 +2873,9 @@ private fun ProbePageContent(
         if (visible && onVisibleKeys != null) snapshotFlow { listState.visibleKeys }
             .distinctUntilChanged().collect(onVisibleKeys)
     }
-    LaunchedEffect(resetScroll, visible) {
-        if (visible && resetScroll != null &&
-            (appliedScrollSource != resetScroll.first || appliedScrollPage != resetScroll.second)
-        ) {
-            listState.scrollToItem(0)
-            appliedScrollSource = resetScroll.first
-            appliedScrollPage = resetScroll.second
-        }
-    }
+    // A moving pane can retire its viewport before an explicit reveal completes; consumed selections stop observing it.
+    val revealLayoutEpoch = if (visible && revealFirstItemId != null && revealFirstItemId != revealedFirstItemId)
+        listState.layoutBindingEpoch else null
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().then(if (transparent) Modifier else Modifier.background(Background))
             .safeDrawingPadding().imePadding(),
@@ -2859,6 +2890,36 @@ private fun ProbePageContent(
         val fixedHeader = headerTitle != null && onHeaderLeft != null && supportsWatchReferenceHeader(
             maxWidth.value, maxHeight.value, protectsRoundBounds, density.fontScale,
             with(density) { fullWindowSize.width.toDp().value }, with(density) { fullWindowSize.height.toDp().value })
+        val firstContentIndex = if (!fixedHeader && headerTitle != null && onHeaderLeft != null) 1 else 0
+        LaunchedEffect(resetScroll, revealFirstItemId, visible, revealLayoutEpoch, firstContentIndex) {
+            val resetChanged = resetScroll != null &&
+                (appliedScrollSource != resetScroll.first || appliedScrollPage != resetScroll.second)
+            val firstItemChanged = revealFirstItemId != null && revealFirstItemId != revealedFirstItemId
+            if (visible && (resetChanged || firstItemChanged)) {
+                val requestLayoutEpoch = listState.layoutBindingEpoch
+                try {
+                    // A scrolling header precedes the first action on constrained windows.
+                    listState.scrollToItem(if (firstItemChanged) firstContentIndex else 0)
+                } catch (cancelled: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    // An input interruption on the same viewport wins; it must not replay after a later layout change.
+                    if (firstItemChanged && listState.layoutBindingEpoch === requestLayoutEpoch) {
+                        revealedFirstItemId = revealFirstItemId
+                        if (resetChanged) {
+                            appliedScrollSource = resetScroll?.first
+                            appliedScrollPage = resetScroll?.second
+                        }
+                    }
+                    throw cancelled
+                }
+                if (resetChanged) {
+                    appliedScrollSource = resetScroll?.first
+                    appliedScrollPage = resetScroll?.second
+                }
+                // Reading and grant refreshes may temporarily remove the row; only a new ready selection reveals it again.
+                if (firstItemChanged) revealedFirstItemId = revealFirstItemId
+            }
+        }
         val baseWidth = if (fixedHeader) maxWidth - watchSpacing(if (protectsRoundBounds) 44.dp else 4.dp)
             else if (protectsRoundBounds) maxWidth * 0.78f else maxWidth - watchSpacing(24.dp)
         val requestedWidth = baseWidth - appearance.horizontalMarginDp.dp * 2
@@ -2871,18 +2932,13 @@ private fun ProbePageContent(
         } else if (protectsRoundBounds) roundInset else watchSpacing(12.dp)) + appearance.verticalMarginDp.dp
         val footerInset = if (!fixedHeader) verticalInset + watchSpacing(12.dp)
             else watchSpacing(if (protectsRoundBounds) 72.dp else 30.dp) + appearance.verticalMarginDp.dp
-        // Forms and attention states keep full-size input; one item root transforms each ordinary card.
-        val transformRows = fixedHeader && protectsRoundBounds && appearance.scale == 1f && (ordinaryCardMenu || ownerKey in setOf(
-            ProbePage.HOME, ProbePage.RADIO, ProbePage.SETTINGS,
-            ProbePage.SETTINGS_PLAYER, ProbePage.SETTINGS_APPEARANCE, ProbePage.SETTINGS_LYRICS,
-            ProbePage.SETTINGS_LIBRARY, ProbePage.SETTINGS_WATCH, ProbePage.SETTINGS_DATA,
-            ProbePage.SETTINGS_BATTERY, ProbePage.QUEUE, ProbePage.OUTPUT, ProbePage.MEDIA,
-            ProbePage.TREE, ProbePage.HELP, ProbePage.SLEEP_TIMER_NOTIFICATIONS))
+        // Row types protect complex controls; the explicit switch changes only the transform engine.
+        val transformRows = allowTransform && fixedHeader && protectsRoundBounds
         val headerBackdrop = rememberWatchHeaderBackdrop(verticalInset, listState, fixedHeader && !transparent && visible)
         androidx.compose.runtime.CompositionLocalProvider(io.github.onlinemo.meloxwatch.ui.watch.LocalWatchListRound provides protectsRoundBounds) {
             WatchHeaderBackdropSource(headerBackdrop) {
                 io.github.onlinemo.meloxwatch.ui.watch.WatchTransformingList(
-                    modifier = Modifier.width(contentWidth).height(maxHeight).align(Alignment.TopCenter),
+                    modifier = Modifier.width(contentWidth).height(maxHeight).align(Alignment.TopCenter).watchIdleBodyDraw(visible),
                     state = listState, allowTransform = transformRows, visible = visible, ownerKey = ownerKey,
                     onInputFocus = onInputFocus, isPresentedNow = headerMayUse,
                     contentPadding = PaddingValues(top = verticalInset, bottom = footerInset),
@@ -2927,7 +2983,7 @@ private fun queueHeaderDescription(snapshot: QueueSnapshot?): String {
 }
 
 private fun LazyListScope.homeSection(key: String, title: Int) {
-    item(key = key, contentType = WatchStaticListItem) {
+    item(key = key, contentType = WatchTextListItem) {
         WatchSectionTitle(stringResource(title))
     }
 }
@@ -3035,10 +3091,8 @@ private fun LazyListScope.homeContent(
     }
     homeSection("menu:group:listen", R.string.watch_menu_listen)
     item(key = "menu:playback:progress") {
-        Column(verticalArrangement = Arrangement.spacedBy(watchSpacing(4.dp))) {
-            WatchText(playbackMetadataLabels(state, entry).title, primary = true)
-            PlaybackProgressControl(state, viewModel, SeekGestureSurface.INDEPENDENT_CONTROLS)
-        }
+        PlaybackProgressControl(state, viewModel, SeekGestureSurface.INDEPENDENT_CONTROLS,
+            menuTitle = playbackMetadataLabels(state, entry).title, visibleNow = visibleNow)
     }
     item(key = "menu:playback:favorite") {
         val expectedEntry = state.playback.mediaId
@@ -3287,6 +3341,7 @@ private data class ProbeInnerPaneState(
     val depth: Int,
     val librarySlot: String,
     val resetScroll: Pair<String?, Long>?,
+    val revealFirstItemId: String?,
     val preferences: PreferencesEditorState,
     val appearance: AppearanceEditorState,
     val appearanceSection: AppearanceSection,
@@ -3299,7 +3354,7 @@ private data class ProbeInnerPaneState(
 private class QueueDrawingValues(var state: QueueViewerState)
 
 /** 仅保存已绘制值；没有队列、资源请求或媒体控制所有权。 */
-private class NowPlayingDrawingValues(var entry: PlaylistEntryUiState) {
+internal class NowPlayingDrawingValues(var entry: PlaylistEntryUiState) {
     var probeState: ProbeUiState? = null
     var volume = ServiceMediaVolumeUiState()
     var volumeMode = false
@@ -3307,7 +3362,7 @@ private class NowPlayingDrawingValues(var entry: PlaylistEntryUiState) {
 }
 
 @Composable
-private fun NowPlayingContent(
+internal fun NowPlayingContent(
     screenShape: ScreenShape,
     state: ProbeUiState,
     viewModel: ProbeViewModel,
@@ -3320,6 +3375,15 @@ private fun NowPlayingContent(
     visibleNow: () -> Boolean,
     onMenu: () -> Unit,
 ) {
+    if (!visible && retained.probeState == null) {
+        // A newly mounted pager has no normal frame to replay until its PageBinding is admitted.
+        // Keep the launch mark through that handoff; media availability never gates the real page.
+        BoxWithConstraints(Modifier.fillMaxSize().background(Background).safeDrawingPadding(), contentAlignment = Alignment.Center) {
+            Image(painterResource(R.drawable.ic_launcher), contentDescription = null,
+                modifier = Modifier.size(minOf(108.dp, maxWidth, maxHeight)))
+        }
+        return
+    }
     val incomingState = state
     val state = if (visible) incomingState else retained.probeState ?: incomingState
     SideEffect { if (visible) retained.probeState = incomingState }
@@ -3331,7 +3395,7 @@ private fun NowPlayingContent(
     val labels = playbackMetadataLabels(state, shownEntry)
     val appearance = LocalWatchAppearance.current
     val heroTitle = compactPlaybackTitle(labels.title, appearance.compactPlaybackTitle)
-    // A required output decision must be reachable before the full-height cover surface.
+    // Debug diagnostics use their own card; release confirmations stay on the standard player.
     val confirmation = state.outputSafety?.confirmationId
     val failedNotice = when (state.notice) {
         null, ProbeNotice.READING, ProbeNotice.READY, ProbeNotice.CANCELLED -> false
@@ -3342,10 +3406,18 @@ private fun NowPlayingContent(
     val backendNeedsAttention = state.backend?.let {
         it.switching || it.speed.pending || it.issue != null || it.speed.issue != null
     } == true
-    val needsAttention = confirmation != null || playback.hasError || state.queueIssue != null ||
-        state.sessionQueueIssue != null || state.startupRecoveryRequired || state.isReading || state.playbackCommandPending ||
-        state.fileIssue != null || state.listeningIssue != null || failedNotice || backendNeedsAttention ||
-        (playback.hasMedia && state.outputSafety?.issue != null)
+    val diagnosticConfirmation = BuildConfig.DEBUG && confirmation != null
+    val outputNeedsAttention = playback.hasMedia && (confirmation == null || BuildConfig.DEBUG) && when (state.outputSafety?.issue) {
+        PlaybackOutputSafetyIssue.HEADPHONES_DISCONNECTED, PlaybackOutputSafetyIssue.OUTPUT_CHANGED -> true
+        PlaybackOutputSafetyIssue.OBSERVATION_UNAVAILABLE, PlaybackOutputSafetyIssue.CONFIRM_OUTPUT -> BuildConfig.DEBUG
+        null -> false
+    }
+    val needsAttention = diagnosticConfirmation || playback.hasError || state.queueIssue != null ||
+        state.sessionQueueIssue != null || state.startupRecoveryRequired || state.isReading ||
+        (BuildConfig.DEBUG && state.playbackCommandPending) ||
+        state.fileIssue != null || state.listeningIssue != null ||
+        (failedNotice && (confirmation == null || BuildConfig.DEBUG)) || backendNeedsAttention ||
+        outputNeedsAttention
     if (needsAttention) {
         val attentionStage = when {
             confirmation != null -> 0L
@@ -3353,11 +3425,11 @@ private fun NowPlayingContent(
             else -> 2L
         }
         ProbePageContent(screenShape, "playback-attention" to attentionStage, visible,
-            ownerKey = ProbePage.PLAYBACK, physicalCircle = physicalCircle, compactRows = true,
+            ownerKey = ProbePage.PLAYBACK, physicalCircle = physicalCircle, compactRows = true, transparent = true,
             headerTitle = stringResource(R.string.watch_music_title), showHeaderTitle = false,
             headerLeftLabel = stringResource(R.string.watch_open_menu), headerLeftGlyph = WatchGlyph.MENU,
             onHeaderLeft = onMenu, headerMayUse = visibleNow) {
-            confirmation?.let { token ->
+            confirmation?.takeIf { BuildConfig.DEBUG }?.let { token ->
                 item(key = "playback:confirm-output") {
                     ProbeButton(stringResource(R.string.playback_output_confirm_play),
                         enabled = visible && !state.playbackCommandPending && playback.isConnected) {
@@ -3373,7 +3445,7 @@ private fun NowPlayingContent(
                     onRetryQueue = { if (visibleNow()) viewModel.retryQueueRestore() })
                 BackendOperationStatus(state.backend)
             }
-            if (confirmation == null && !state.isReading && !state.playbackCommandPending) {
+            if ((confirmation == null || !BuildConfig.DEBUG) && !state.isReading && !state.playbackCommandPending) {
                 item(key = "playback:attention-transport") {
                     WatchTransport(state, viewModel, 48.dp, horizontal = true, visibleNow = visibleNow)
                 }
@@ -3412,6 +3484,7 @@ private fun NowPlayingContent(
         progress.previewFraction?.let { (it * total.toDouble()).toLong().coerceIn(0L, total) }
     } ?: playback.positionMs
     val status = when {
+        !BuildConfig.DEBUG && confirmation != null -> stringResource(R.string.watch_confirm_play)
         volumeMode -> volumeStatus
         scrubbing -> stringResource(R.string.watch_playback_position_status, elapsedTime(progressPosition),
             duration?.let(::elapsedTime) ?: stringResource(R.string.probe_unknown_duration))
@@ -3501,15 +3574,15 @@ private fun PlaybackStatus(state: ProbeUiState, viewModel: ProbeViewModel, visib
         val reason = when (safety.issue) {
             PlaybackOutputSafetyIssue.HEADPHONES_DISCONNECTED -> R.string.playback_output_headphones_removed
             PlaybackOutputSafetyIssue.OUTPUT_CHANGED -> R.string.playback_output_changed
-            PlaybackOutputSafetyIssue.OBSERVATION_UNAVAILABLE -> R.string.playback_output_unavailable
+            PlaybackOutputSafetyIssue.OBSERVATION_UNAVAILABLE -> if (BuildConfig.DEBUG) R.string.playback_output_unavailable else null
             PlaybackOutputSafetyIssue.CONFIRM_OUTPUT, null -> null
         }
         reason?.let { BodyText(stringResource(it), isError = true) }
-        if (!safety.deviceObservationAvailable) BodyText(stringResource(R.string.playback_output_observation_missing))
-        if (playback.hasMedia && !safety.actualOutputKnown && safety.confirmationId == null) {
+        if (BuildConfig.DEBUG && !safety.deviceObservationAvailable) BodyText(stringResource(R.string.playback_output_observation_missing))
+        if (BuildConfig.DEBUG && playback.hasMedia && !safety.actualOutputKnown && safety.confirmationId == null) {
             BodyText(stringResource(if (safety.expectedOutputKnown) R.string.playback_output_expected else R.string.playback_output_unverified))
         }
-        if (showConfirmation) safety.confirmationId?.let { token ->
+        if (BuildConfig.DEBUG && showConfirmation) safety.confirmationId?.let { token ->
             BodyText(stringResource(R.string.playback_output_confirmation))
             ProbeButton(stringResource(R.string.playback_output_confirm_play), enabled = !state.playbackCommandPending && playback.isConnected) {
                 if (visibleNow()) viewModel.confirmOutputAndPlay(token)
@@ -3528,8 +3601,9 @@ internal fun PlaybackActionsPage(screenShape: ScreenShape, state: ProbeUiState, 
     visible: Boolean, visibleNow: () -> Boolean, physicalCircle: BackgroundRoundClip?, onBack: () -> Unit,
     actions: @Composable () -> Unit) {
     val reviewId = state.selectedQueueEntry?.queueEntryId.takeIf { state.selectedAudio != null }
+    // A grouped document review can exceed the viewport; plain scrolling preserves its top and controls.
     ProbePageContent(screenShape, reviewId?.let { "selected-audio:$it" to 0L }, visible,
-        ownerKey = ProbePage.PLAYBACK_ACTIONS, physicalCircle = physicalCircle,
+        ownerKey = ProbePage.PLAYBACK_ACTIONS, physicalCircle = physicalCircle, allowTransform = false,
         headerTitle = stringResource(R.string.watch_playback_actions),
         headerLeftLabel = stringResource(R.string.probe_back), onHeaderLeft = onBack,
         headerMayUse = visibleNow) {
@@ -3645,6 +3719,17 @@ private fun NowPlayingArtwork(track: LibraryTrack?, path: ArtworkReadPath, artwo
     } else TrackArtwork(track, path, revision = artworkRevision, size = size, visible = visible, cornerRadius = 7.dp)
 }
 
+/** A release confirmation remains an explicit press on the same player, never an automatic retry. */
+private fun playbackPrimaryAction(viewModel: ProbeViewModel) {
+    val state = viewModel.uiState.value
+    val confirmation = state.outputSafety?.confirmationId
+    when {
+        state.playback.playWhenReady -> viewModel.pause()
+        !BuildConfig.DEBUG && confirmation != null -> viewModel.confirmOutputAndPlay(confirmation)
+        else -> viewModel.resumeCurrent()
+    }
+}
+
 @Composable
 internal fun WatchTransport(state: ProbeUiState, viewModel: ProbeViewModel,
     centerSize: androidx.compose.ui.unit.Dp, horizontal: Boolean, reference: HeroTransport? = null,
@@ -3652,7 +3737,9 @@ internal fun WatchTransport(state: ProbeUiState, viewModel: ProbeViewModel,
     val playback = state.playback
     val previousLabel = stringResource(R.string.playback_previous)
     val nextLabel = stringResource(R.string.playback_next)
-    val centerLabel = stringResource(if (playback.playWhenReady) R.string.probe_pause else R.string.probe_play)
+    val centerLabel = stringResource(if (playback.playWhenReady) R.string.probe_pause
+        else if (!BuildConfig.DEBUG && state.outputSafety?.confirmationId != null) R.string.watch_confirm_play
+        else R.string.probe_play)
     if (reference != null) {
         val controls = listOf(Triple(reference.previous, previousLabel, WatchGlyph.PREVIOUS),
             Triple(reference.center, centerLabel, if (playback.playWhenReady) WatchGlyph.PAUSE else WatchGlyph.PLAY),
@@ -3670,7 +3757,7 @@ internal fun WatchTransport(state: ProbeUiState, viewModel: ProbeViewModel,
                     if (visibleNow() && viewModel.canUsePage(ProbePage.PLAYBACK)) when (index) {
                         0 -> viewModel.previous()
                         2 -> viewModel.next()
-                        else -> if (playback.playWhenReady) viewModel.pause() else viewModel.resumeCurrent()
+                        else -> playbackPrimaryAction(viewModel)
                     }
                 }
             }
@@ -3682,7 +3769,7 @@ internal fun WatchTransport(state: ProbeUiState, viewModel: ProbeViewModel,
             enabled = playback.isConnected && (playback.hasMedia || playback.playWhenReady) &&
                 (!state.playbackCommandPending || playback.playWhenReady),
             size = centerSize, emphasized = true) {
-            if (visibleNow()) { if (playback.playWhenReady) viewModel.pause() else viewModel.resumeCurrent() }
+            if (visibleNow()) playbackPrimaryAction(viewModel)
         }
     }
     val previous: @Composable () -> Unit = {
@@ -3749,7 +3836,8 @@ private fun SeekControls(state: ProbeUiState, viewModel: ProbeViewModel) {
 }
 
 @Composable
-private fun PlaybackProgressControl(state: ProbeUiState, model: ProbeViewModel, surface: SeekGestureSurface) {
+private fun PlaybackProgressControl(state: ProbeUiState, model: ProbeViewModel, surface: SeekGestureSurface,
+    menuTitle: String? = null, visibleNow: () -> Boolean = { true }) {
     val main by model.playbackInput.mainState.collectAsStateWithLifecycle()
     val independent by model.playbackInput.independentState.collectAsStateWithLifecycle()
     val rotary by model.playbackInput.rotaryPending.collectAsStateWithLifecycle()
@@ -3772,6 +3860,48 @@ private fun PlaybackProgressControl(state: ProbeUiState, model: ProbeViewModel, 
         !context.foreground || context.ownerId == null && state.seekAuthority?.ownerId != null -> R.string.input_seek_unfocused
         else -> R.string.probe_seek_unavailable
     })
+    if (menuTitle != null) {
+        if (BuildConfig.DEBUG) {
+            val last = remember { arrayOfNulls<String>(1) }
+            val rowEnabled = io.github.onlinemo.meloxwatch.ui.watch.LocalWatchItemInteraction.current?.enabled != false
+            val sample = "enabled=$enabled foreground=${context.foreground} owner=${context.ownerId != null}" +
+                " authority=${state.seekAuthority?.ownerId != null} canSeek=${context.canSeek}" +
+                " duration=${duration != null} phase=${progress.phase} other=${other.phase}" +
+                " rotary=$rotary command=${state.playbackCommandPending} row=$rowEnabled mode=${context.settings.mode}"
+            SideEffect { if (last[0] != sample) {
+                last[0] = sample
+                android.util.Log.d("MeloXWatchMenuSeek", sample)
+            } }
+        }
+        val shownPosition = preview ?: state.playback.positionMs
+        io.github.onlinemo.meloxwatch.ui.watch.WatchMenuPlaybackProgress(menuTitle, elapsedTime(shownPosition),
+            duration?.let { "-${elapsedTime((it - shownPosition).coerceAtLeast(0L))}" }
+                ?: stringResource(R.string.probe_unknown_duration),
+            fraction, context.settings.mode, enabled, context.ownerId to context.controlsStateKey,
+            stringResource(R.string.input_seek_progress), reason,
+            onBegin = {
+                val id = if (visibleNow()) model.playbackInput.begin(surface) else null
+                if (BuildConfig.DEBUG) android.util.Log.d("MeloXWatchMenuSeek", "begin admitted=${id != null}")
+                id
+            },
+            onDrag = { id, value ->
+                val accepted = visibleNow() && model.playbackInput.drag(surface, id, value)
+                if (BuildConfig.DEBUG && !accepted) android.util.Log.d("MeloXWatchMenuSeek", "drag rejected")
+                accepted
+            },
+            onRelease = { id ->
+                val accepted = visibleNow() && model.playbackInput.release(surface, id)
+                if (BuildConfig.DEBUG) android.util.Log.d("MeloXWatchMenuSeek", "release accepted=$accepted")
+                accepted
+            },
+            onTap = { id, value -> visibleNow() && model.playbackInput.tap(surface, id, value) },
+            onCancel = { model.playbackInput.cancel(surface, it) },
+            onSetProgress = { visibleNow() && model.playbackInput.setProgress(surface, it) })
+        progress.issue?.takeIf { progress.issueOwnerId == context.ownerId }?.let {
+            WatchText(stringResource(progressIssueText(it)), error = true)
+        }
+        return
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         BodyText(stringResource(R.string.probe_position, elapsedTime(state.playback.positionMs),
             duration?.let(::elapsedTime) ?: stringResource(R.string.probe_unknown_duration)))
@@ -4136,6 +4266,12 @@ private fun queueIssueText(issue: QueuePlaybackIssue): Int = when (issue) {
     QueuePlaybackIssue.STORAGE_UNAVAILABLE -> R.string.playback_storage_unavailable
     QueuePlaybackIssue.RECOVERY_REQUIRED -> R.string.playback_recovery_required
     QueuePlaybackIssue.SOURCE_UNSUPPORTED -> R.string.playback_source_unsupported
+    QueuePlaybackIssue.FORMAT_CONTAINER_UNSUPPORTED -> R.string.formats_error_container
+    QueuePlaybackIssue.FORMAT_ENCODING_UNSUPPORTED -> R.string.formats_error_encoding
+    QueuePlaybackIssue.FORMAT_CAPABILITY_EXCEEDED -> R.string.formats_error_parameters
+    QueuePlaybackIssue.FORMAT_ENCRYPTED -> R.string.formats_error_encrypted
+    QueuePlaybackIssue.FORMAT_INPUT_LIMIT -> R.string.formats_error_input_limit
+    QueuePlaybackIssue.FORMAT_POWER_RESTRICTED -> R.string.formats_error_low_power
     QueuePlaybackIssue.LOCATION_MISSING -> R.string.playback_location_missing
     QueuePlaybackIssue.PERMISSION_DENIED -> R.string.playback_permission_denied
     QueuePlaybackIssue.FILE_MISSING -> R.string.playback_file_missing

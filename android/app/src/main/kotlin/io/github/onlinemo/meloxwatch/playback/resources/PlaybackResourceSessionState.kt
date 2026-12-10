@@ -2,6 +2,8 @@ package io.github.onlinemo.meloxwatch.playback.resources
 
 import android.os.Bundle
 import io.github.onlinemo.meloxwatch.playback.QueuePlaybackIssue
+import io.github.onlinemo.meloxwatch.data.codec.CodecReadException
+import io.github.onlinemo.meloxwatch.data.codec.CodecReadIssue
 
 /** A Media3 wrapper can add causes; only our stable transport issue is projected to service/UI state. */
 internal fun mediaTransportIssue(error: Throwable): QueuePlaybackIssue? {
@@ -9,6 +11,16 @@ internal fun mediaTransportIssue(error: Throwable): QueuePlaybackIssue? {
     repeat(8) {
         val inspected = current ?: return null
         if (inspected is MediaTransportException) return inspected.issue
+        if (inspected is CodecReadException) return when (inspected.issue) {
+            CodecReadIssue.INVALID_CONTAINER -> QueuePlaybackIssue.SOURCE_DAMAGED
+            CodecReadIssue.UNSUPPORTED_VERSION -> QueuePlaybackIssue.FORMAT_CONTAINER_UNSUPPORTED
+            CodecReadIssue.UNSUPPORTED_ENCODING -> QueuePlaybackIssue.FORMAT_ENCODING_UNSUPPORTED
+            CodecReadIssue.UNSUPPORTED_RATE, CodecReadIssue.UNSUPPORTED_CHANNELS -> QueuePlaybackIssue.FORMAT_CAPABILITY_EXCEEDED
+            CodecReadIssue.RESOURCE_LIMIT -> QueuePlaybackIssue.FORMAT_INPUT_LIMIT
+            CodecReadIssue.LOW_POWER_RESTRICTED -> QueuePlaybackIssue.FORMAT_POWER_RESTRICTED
+            CodecReadIssue.UNKNOWN_LENGTH -> QueuePlaybackIssue.CONTENT_UNKNOWN
+            CodecReadIssue.SOURCE_CHANGED -> QueuePlaybackIssue.SOURCE_CHANGED
+        }
         if (inspected.message?.startsWith("RESOURCE_") == true) {
             val name = inspected.message?.removePrefix("RESOURCE_")
             QueuePlaybackIssue.entries.firstOrNull { it.name == name && it in MEDIA_ISSUES }?.let { return it }

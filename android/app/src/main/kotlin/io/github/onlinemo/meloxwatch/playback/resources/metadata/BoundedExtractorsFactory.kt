@@ -3,6 +3,8 @@ package io.github.onlinemo.meloxwatch.playback.resources.metadata
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.Metadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
@@ -24,6 +26,10 @@ import androidx.media3.extractor.ts.AdtsExtractor
 import androidx.media3.extractor.wav.WavExtractor
 import io.github.onlinemo.meloxwatch.data.codec.CodecPcmObservation
 import io.github.onlinemo.meloxwatch.data.codec.CodecPcmResponseHeaders
+import io.github.onlinemo.meloxwatch.data.formats.AudioContainer
+import io.github.onlinemo.meloxwatch.data.formats.AudioEncoding
+import io.github.onlinemo.meloxwatch.data.formats.AudioFormatParameters
+import io.github.onlinemo.meloxwatch.data.formats.AudioProfile
 import io.github.onlinemo.meloxwatch.playback.QueuePlaybackIssue
 import io.github.onlinemo.meloxwatch.playback.resources.MediaTransportException
 
@@ -31,9 +37,12 @@ import io.github.onlinemo.meloxwatch.playback.resources.MediaTransportException
 @UnstableApi
 internal class BoundedExtractorsFactory(private var delegate: ExtractorsFactory = DefaultExtractorsFactory()) : ExtractorsFactory {
     override fun createExtractors(): Array<Extractor> = wrap(delegate.createExtractors())
-    override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =
-        wrap(delegate.createExtractors(uri, responseHeaders),
-            (responseHeaders as? CodecPcmResponseHeaders)?.forSource(uri))
+    override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> {
+        val codec = (responseHeaders as? CodecPcmResponseHeaders)?.forSource(uri)
+        // 转换流失去原来源证明时只能继续读其 PCM，不能把虚拟 WAVE 当原文件格式。
+        val canObserveInput = codec != null || responseHeaders.keys.none { it.startsWith("X-MeloX-Input-", ignoreCase = true) }
+        return wrap(delegate.createExtractors(uri, responseHeaders), codec, uri.takeIf { canObserveInput })
+    }
     override fun setSubtitleParserFactory(subtitleParserFactory: SubtitleParser.Factory): ExtractorsFactory {
         delegate = delegate.setSubtitleParserFactory(subtitleParserFactory)
         return this
@@ -49,7 +58,7 @@ internal class BoundedExtractorsFactory(private var delegate: ExtractorsFactory 
         delegate = delegate.experimentalSetCodecsToParseWithinGopSampleDependencies(codecsToParseWithinGopSampleDependencies)
         return this
     }
-    private fun wrap(extractors: Array<Extractor>, observation: CodecPcmObservation? = null): Array<Extractor> = extractors.mapNotNull { extractor ->
+    private fun wrap(extractors: Array<Extractor>, observation: CodecPcmObservation? = null, source: Uri? = null): Array<Extractor> = extractors.mapNotNull { extractor ->
         val kind = when (extractor.underlyingImplementation) {
             is Mp3Extractor -> GuardedContainer.MP3
             is FlacExtractor -> GuardedContainer.FLAC
@@ -62,7 +71,7 @@ internal class BoundedExtractorsFactory(private var delegate: ExtractorsFactory 
             else -> null
         }
         val guarded: Extractor? = if (kind != null) {
-            BoundedExtractor(extractor, kind, observation.takeIf { kind == GuardedContainer.WAVE })
+            BoundedExtractor(extractor, kind, observation.takeIf { kind == GuardedContainer.WAVE }, source)
         } else {
             // factory 创建但不会交给 adapter 的实例，由这里释放。
             extractor.release()
@@ -79,6 +88,7 @@ internal class BoundedExtractor(
     private val delegate: Extractor,
     private val kind: GuardedContainer,
     private var codecObservation: CodecPcmObservation? = null,
+    private val source: Uri? = null,
 ) : Extractor {
     private var budget = MetadataBudget()
     private var id3 = Id3Admission(budget)
@@ -109,18 +119,47 @@ internal class BoundedExtractor(
     override fun init(output: ExtractorOutput) = delegate.init(object : ExtractorOutput {
         override fun track(id: Int, type: Int): TrackOutput {
             val track = output.track(id, type)
-            if (kind != GuardedContainer.WAVE || type != C.TRACK_TYPE_AUDIO || codecObservation == null) return track
+            if (type != C.TRACK_TYPE_AUDIO || codecObservation == null && source?.scheme != "content") return track
             return object : ForwardingTrackOutput(track) {
                 override fun format(format: Format) {
-                    val originalTags = codecObservation?.metadataFor(format)
-                    if (originalTags == null) {
+                    admit(format.drmInitData == null, MetadataAdmissionIssue.ENCRYPTED)
+                    val codec = codecObservation
+                    val originalTags = codec?.metadataFor(format)
+                    val original = codec?.formatFor(format)
+                    if (codec != null && original == null) {
+                        // 原转换参数不匹配时保留原格式与标签，不能退而宣称虚拟 WAVE 是原输入。
                         super.format(format)
                         return
                     }
-                    admit(originalTags.length() <= MetadataLimits.ENTRIES, MetadataAdmissionIssue.RESOURCE_LIMIT)
-                    admit((format.metadata?.length() ?: 0) <= MetadataLimits.ENTRIES - originalTags.length(),
+                    val input = if (original != null) AudioFormatParameters(
+                        AudioContainer.valueOf(original.container),
+                        if (original.container == "APE") AudioEncoding.APE else AudioEncoding.DSD,
+                        when (original.compressionLevel) {
+                            1000 -> AudioProfile.APE_FAST
+                            2000 -> AudioProfile.APE_NORMAL
+                            else -> AudioProfile.UNCOMPRESSED
+                        }, original.inputSampleRate, original.inputBitsPerSample, original.channels,
+                        original.pcm.sampleRate, original.pcm.bitsPerSample,
+                    ) else {
+                        val parsed = (admission as? WaveAdmission)?.inputParameters ?: extractedAudioParameters(kind, format)
+                        val extracted = extractedAudioParameters(kind, format)
+                        if (format.sampleMimeType == MimeTypes.AUDIO_RAW) parsed.copy(
+                            pcmSampleRate = extracted.sampleRate, pcmBitsPerSample = extracted.bitsPerSample,
+                        ) else parsed
+                    }
+                    val added = originalTags?.length() ?: 0
+                    admit(added <= MetadataLimits.ENTRIES, MetadataAdmissionIssue.RESOURCE_LIMIT)
+                    admit((format.metadata?.length() ?: 0) <= MetadataLimits.ENTRIES - added,
                         MetadataAdmissionIssue.RESOURCE_LIMIT)
-                    val merged = format.metadata?.copyWithAppendedEntriesFrom(originalTags) ?: originalTags
+                    var merged = format.metadata
+                    if (originalTags != null) merged = merged?.copyWithAppendedEntriesFrom(originalTags) ?: originalTags
+                    // 可选观察不能挤掉已准入的原标签，或把正常音频变成预算失败。
+                    val observation = source?.takeIf { it.scheme == "content" && (merged?.length() ?: 0) < MetadataLimits.ENTRIES }
+                        ?.let { InputAudioFormatObservation(it, input) }
+                    if (observation != null) {
+                        val item = Metadata(observation)
+                        merged = merged?.copyWithAppendedEntriesFrom(item) ?: item
+                    }
                     super.format(format.buildUpon().setMetadata(merged).build())
                 }
             }
@@ -166,7 +205,12 @@ internal class BoundedExtractor(
     }
     private fun <T> translate(action: () -> T): T = try { action() }
     catch (error: MetadataAdmissionException) {
-        val issue = if (error.issue == MetadataAdmissionIssue.MALFORMED) QueuePlaybackIssue.SOURCE_DAMAGED else QueuePlaybackIssue.SOURCE_UNSUPPORTED
+        val issue = when (error.issue) {
+            MetadataAdmissionIssue.MALFORMED -> QueuePlaybackIssue.SOURCE_DAMAGED
+            MetadataAdmissionIssue.RESOURCE_LIMIT -> QueuePlaybackIssue.FORMAT_INPUT_LIMIT
+            MetadataAdmissionIssue.UNSUPPORTED_SURFACE -> QueuePlaybackIssue.FORMAT_CONTAINER_UNSUPPORTED
+            MetadataAdmissionIssue.ENCRYPTED -> QueuePlaybackIssue.FORMAT_ENCRYPTED
+        }
         throw MediaTransportException(issue).also { it.initCause(error) }
     }
 }
