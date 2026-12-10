@@ -796,19 +796,6 @@ class MainActivity : ComponentActivity() {
         return super.dispatchGenericMotionEvent(event)
     }
 
-    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (BuildConfig.DEBUG && event.action == android.view.KeyEvent.ACTION_DOWN) {
-            when (event.keyCode) {
-                android.view.KeyEvent.KEYCODE_DPAD_UP, android.view.KeyEvent.KEYCODE_DPAD_DOWN,
-                android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
-                android.view.KeyEvent.KEYCODE_VOLUME_UP, android.view.KeyEvent.KEYCODE_VOLUME_DOWN ->
-                    if (debugInputMayRecord()) android.util.Log.d("MeloXInput",
-                        "kind=key source=${event.source} code=${event.keyCode} focused=${window.decorView.hasWindowFocus()}")
-            }
-        }
-        return super.dispatchKeyEvent(event)
-    }
-
     private fun recordDebugStartup(phase: String) {
         if (BuildConfig.DEBUG) android.util.Log.d("MeloXStartup",
             "phase=$phase elapsed_ms=${SystemClock.elapsedRealtime() - debugStartupStartedMs}")
