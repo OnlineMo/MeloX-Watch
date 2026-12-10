@@ -20,6 +20,8 @@
     <string name="help_permissions_body">只开放你选择的文件或文件夹。单文件授权不包含同目录歌词。授权失效时重新选择来源；取消扫描和暂时不可达会保留原有音乐库。没有系统选择器时，音乐库会说明当前可用的接入方式。</string>
     <string name="help_background_title">播放与后台</string>
     <string name="help_background_body">音乐通过媒体服务在离开页面或熄屏后继续播放。耳机断开或输出不安全时暂停。换后端先保存位置并释放旧内核，恢复时保持暂停；若设备限制后台播放，可检查系统的应用与媒体权限。</string>
+    <string name="help_volume_title">无需表冠调节音量</string>
+    <string name="help_volume_body">打开播放页菜单，进入设置→音频与音效→媒体音量。拖动可用滑杆预览后松手确认，或点击可用的降低媒体音量、提高媒体音量按钮，按页面提示操作。暂停时同样可用，无需开启表冠控制。</string>
     <string name="help_formats_title">文件格式与后端</string>
     <string name="help_formats_body">下列行区分实际容器与编码、已实现路径和已保存观察。文件后缀、媒体类型标签或已安装解码器列表不证明已支持；本地播放不自动联网转码，保留原音频。</string>
     <string name="help_files_title">管理文件</string>
@@ -44,6 +46,8 @@
     <string name="help_update_checking">正在检查项目发布记录…</string>
     <string name="help_update_available">可用版本 %1$s</string>
     <string name="help_update_current">当前已是 %1$s</string>
+    <string name="help_update_preview_different">项目已发布不同的 %1$s 预览构建</string>
+    <string name="help_update_preview_unknown">已核验预览 %1$s，暂无法比较安装构建</string>
     <string name="help_update_prerelease">这是预发布版本。</string>
     <string name="help_update_release_page">打开项目发布页</string>
     <string name="help_update_check">检查更新</string>

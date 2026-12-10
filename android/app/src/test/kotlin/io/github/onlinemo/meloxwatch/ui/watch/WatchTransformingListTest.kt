@@ -80,6 +80,8 @@ class WatchTransformingListTest {
     private var paneMayUse = false
     private var paneDrawing = false
     private var rowKeyVersion by mutableStateOf(0)
+    private var staticDrawing by mutableStateOf(false)
+    private var viewportExtent by mutableStateOf(192)
 
     @Before
     fun createHost() {
@@ -104,15 +106,17 @@ class WatchTransformingListTest {
         compose.runOnUiThread {
             checkNotNull(controller).get().setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f, 1f), LocalReduceMotion provides reducedMotion,
-                    LocalWatchAppearance provides AppearanceOptions(edgeScalingEnabled = edgeScalingEnabled)) {
+                    LocalWatchAppearance provides AppearanceOptions(edgeScalingEnabled = edgeScalingEnabled),
+                    LocalWatchPlaybackDrawing provides staticDrawing) {
                     var origin by remember { mutableStateOf<Offset?>(null) }
-                    Box(Modifier.size(192.dp).testTag("viewport").onGloballyPositioned {
+                    Box(Modifier.size(viewportExtent.dp).testTag("viewport").onGloballyPositioned {
                         viewport = it
                         val next = it.positionInWindow()
                         if (origin != next) origin = next
                     }, contentAlignment = Alignment.TopCenter) {
                         val edge = origin?.let { position -> WatchRowEdgeContext(
-                            BackgroundRoundClip(position.x + 96f, position.y + 96f, 96f), { true }) }
+                            BackgroundRoundClip(position.x + viewportExtent / 2f,
+                                position.y + viewportExtent / 2f, viewportExtent / 2f), { true }) }
                         ProbePaneTransition(ProbePage.LIBRARY, presented, contentKey = { it }, isReturning = { _, _ -> false }) { _, paneActive ->
                             val listState = rememberWatchListState()
                             val drawing = LocalWatchPlaybackDrawing.current
@@ -177,10 +181,52 @@ class WatchTransformingListTest {
         compose.onNodeWithTag("viewport").performTouchInput {
             down(scaledPoint)
             moveTo(scaledPoint - Offset(0f, 40f))
-            up()
         }
         compose.waitForIdle()
+        compose.runOnIdle {
+            assertTrue(state.transforms)
+            assertTrue(state.scrollable.isScrollInProgress)
+            assertMeasuredRows()
+            assertVisibleGaps(viewport.boundsInWindow())
+            assertEquals(listOf(4, 4), actions)
+        }
+        compose.onNodeWithTag("viewport").performTouchInput { up() }
+        compose.waitForIdle()
         compose.runOnIdle { assertEquals(listOf(4, 4), actions) }
+
+        placeScaledControl()
+        lateinit var motionState: WatchListState
+        compose.runOnIdle {
+            motionState = state
+            staticDrawing = true
+            presented = false
+            viewportExtent = 184
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertSame(motionState, state)
+            assertFalse(paneMayUse)
+            assertTrue(paneDrawing)
+            assertTrue(state.transforms)
+            assertEquals(184f, viewport.boundsInWindow().height, 0.1f)
+            assertMeasuredRows()
+            assertVisibleGaps(viewport.boundsInWindow())
+        }
+        compose.onNodeWithTag("row-action:4").assertDoesNotExist()
+        clickVisualCenter(4)
+        compose.runOnIdle {
+            assertEquals(listOf(4, 4), actions)
+            viewportExtent = 192
+            presented = true
+            staticDrawing = false
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertSame(motionState, state)
+            assertTrue(paneMayUse)
+            assertFalse(paneDrawing)
+            assertMeasuredRows()
+        }
 
         placeScaledControl()
         val hiddenPoint = visualCenter(4)
@@ -296,9 +342,32 @@ class WatchTransformingListTest {
 
     private fun bounds(index: Int): Rect = checkNotNull(rows[index]).boundsInWindow()
 
+    private fun drawBounds(coordinates: LayoutCoordinates): Rect {
+        // Window-clipped fragments cannot prove the scale of a partly visible row.
+        val start = coordinates.localToWindow(Offset.Zero)
+        val end = coordinates.localToWindow(Offset(coordinates.size.width.toFloat(), coordinates.size.height.toFloat()))
+        return Rect(start.x, start.y, end.x, end.y)
+    }
+
+    private fun assertMeasuredRows() {
+        val root = viewport.boundsInWindow()
+        var scaledRows = 0
+        state.transformed.layoutInfo.visibleItems.forEach { item ->
+            val row = rows[item.index]?.takeIf { it.isAttached }?.let(::drawBounds)
+            if (row != null && row.overlaps(root) &&
+                item.measuredHeight > 0 && item.transformedHeight > 0) {
+                assertEquals(item.transformedHeight.toFloat(), row.height, 1.1f)
+                assertEquals(160f * item.transformedHeight / item.measuredHeight, row.width, 1.1f)
+                assertEquals(root.center.x, row.center.x, 1.1f)
+                if (item.transformedHeight < item.measuredHeight) scaledRows++
+            }
+        }
+        assertTrue(scaledRows > 0)
+    }
+
     private fun assertVisibleGaps(root: Rect) {
         val visible = state.transformed.layoutInfo.visibleItems.mapNotNull { item ->
-            rows[item.index]?.takeIf { it.isAttached }?.boundsInWindow()
+            rows[item.index]?.takeIf { it.isAttached }?.let(::drawBounds)
                 ?.takeIf { it.top >= root.top && it.bottom <= root.bottom && it.height > 0f }
         }
         assertTrue(visible.size >= 3)
