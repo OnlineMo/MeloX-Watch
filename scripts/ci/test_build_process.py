@@ -664,6 +664,33 @@ class OverallBuildBudgetTests(unittest.TestCase):
         self.assertEqual(record['overall_remaining_seconds_at_start'], 20)
         self.assertEqual(record['elapsed_seconds'], 20)
 
+    def test_shared_debug_graph_can_finish_after_twenty_minutes_but_stops_at_its_original_limit(self):
+        deadline = self.now + 1500
+        limits = monitor.BuildLimits(phase_seconds=1500)
+        self.finish_at = self.now + 1201
+        with patch.object(monitor.os, 'read', side_effect=[b'late DEX progress\n', b'']):
+            self.run_phase('shared-debug-completed', total_deadline=deadline,
+                           overall_limit_seconds=1500, limits=limits)
+        completed = self.report('shared-debug-completed')
+        self.assertEqual(completed['status'], 'completed')
+        self.assertEqual(completed['elapsed_seconds'], 1201)
+        self.assertEqual(completed['limits_seconds'], {'phase_seconds': 1500, 'silent_seconds': 300,
+            'test_seconds': 240, 'termination_seconds': 2, 'heartbeat_seconds': 30})
+        self.now, self.finish_at, self.exit_code = 1000.0, deadline, None
+        monitor._stop_owned_processes.reset_mock()
+        with self.assertRaises(monitor.BuildTimeout) as caught:
+            self.run_phase('shared-debug-cutoff', total_deadline=deadline,
+                           overall_limit_seconds=1500, limits=limits)
+        self.assertEqual(caught.exception.reason, 'overall build deadline')
+        stopped = self.report('shared-debug-cutoff')
+        self.assertEqual(stopped['status'], 'timed-out')
+        self.assertEqual(stopped['elapsed_seconds'], 1500)
+        self.assertEqual(stopped['overall_remaining_seconds_at_start'], 1500)
+        self.assertTrue(stopped['termination']['parent_reaped'])
+        self.assertTrue(stopped['termination']['ownership_verified'])
+        self.assertEqual(stopped['termination']['remaining_live_owned_processes'], [])
+        monitor._stop_owned_processes.assert_called_once_with(self.process, 2)
+
     def test_expired_explicit_deadline_rejects_before_launch_with_the_selected_timeout_text(self):
         with self.assertRaises(monitor.BuildTimeout) as caught:
             self.run_phase(total_deadline=999.0, overall_limit_seconds=5400)
