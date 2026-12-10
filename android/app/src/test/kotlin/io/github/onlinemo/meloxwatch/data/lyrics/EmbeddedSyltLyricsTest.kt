@@ -3,6 +3,7 @@ package io.github.onlinemo.meloxwatch.data.lyrics
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -160,7 +161,7 @@ class EmbeddedSyltLyricsTest {
         val result = readEvents(listOf("" to 0L, "" to 1_000L))
         assertEquals(LyricsKind.EMPTY, result.candidates.single().document.kind)
         assertEquals(0, result.candidates.single().document.timeline.size)
-        assertNull(result.defaultCandidate)
+        assertSame(result.candidates.single(), result.defaultCandidate)
     }
 
     @Test fun synchronizedSeekUsesTheSharedClockAndDisabledOutOfRangeRule() = runBlocking {

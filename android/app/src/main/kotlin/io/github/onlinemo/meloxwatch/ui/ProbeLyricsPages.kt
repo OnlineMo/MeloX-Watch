@@ -192,7 +192,7 @@ private fun ProbeLyricsScreenBody(
                     canSeek = state.playback.canSeek && !state.playbackCommandPending && !current.loading && !current.saving,
                     onPreviewPlayFromLine = { if (page?.visibleNow == true) entry.previewPlay(it) },
                     onBack = onBack, onChooseLyrics = onOptions.takeIf { current.identity?.trackKey?.providerId != "netease" }, onSettings = onOptions,
-                    onRetry = { if (page?.visibleNow == true) entry.retry() }, statusLabel = statusLabel,
+                    statusLabel = statusLabel,
                     onMenu = { if (page?.visibleNow == true) onMenu() })
             }
             if (ready != null) ProbePersonalLyricsFonts(app, page, ready) { body(it.fonts) }

@@ -4,7 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -70,7 +70,7 @@ class EmbeddedId3LyricsTest {
         val result = readEmbedded(binary.id3(binary.frame("USLT", binary.uslt("", encoding = 1, terminateBody = true))))
         assertTrue(result.metadataComplete)
         assertEquals(LyricsKind.EMPTY, result.candidates.single().document.kind)
-        assertNull(result.defaultCandidate)
+        assertSame(result.candidates.single(), result.defaultCandidate)
     }
 
     @Test fun utf16FieldByteOrderCannotChangeBetweenDescriptorAndBody() = runBlocking {

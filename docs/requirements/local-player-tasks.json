@@ -135,7 +135,7 @@
         "LP-05",
         "LP-03"
       ],
-      "status": "not_started"
+      "status": "in_progress"
     },
     {
       "id": "LP-07",
@@ -222,7 +222,7 @@
         "LP-03",
         "LP-04"
       ],
-      "status": "not_started"
+      "status": "in_progress"
     },
     {
       "id": "LP-11",
@@ -235,7 +235,7 @@
         "LP-00",
         "LP-09"
       ],
-      "status": "not_started"
+      "status": "in_progress"
     },
     {
       "id": "LP-12",
@@ -270,7 +270,7 @@
         "LP-01",
         "LP-00"
       ],
-      "status": "not_started"
+      "status": "in_progress"
     },
     {
       "id": "LP-14",
@@ -288,7 +288,7 @@
         "LP-12",
         "LP-10"
       ],
-      "status": "not_started"
+      "status": "in_progress"
     },
     {
       "id": "LP-15",

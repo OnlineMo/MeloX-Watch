@@ -2398,7 +2398,6 @@ private fun ProbeApp(
                                         onDisplay = { viewModel.showPage(ProbePage.LYRICS_SETTINGS) },
                                         onFonts = { viewModel.showPage(ProbePage.LYRICS_FONTS) },
                                         onLookup = { if (exactPage?.visibleNow == true) viewModel.showPage(ProbePage.LOCAL_LYRICS_LOOKUP) },
-                                        onRetry = { if (exactPage?.visibleNow == true) lyricsEntryViewModel.retry() },
                                         displayPreferences = displaySettings.confirmedPreferences(),
                                         onBack = back)
                                 }

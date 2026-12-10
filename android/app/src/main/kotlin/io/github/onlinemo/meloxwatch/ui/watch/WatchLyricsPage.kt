@@ -123,7 +123,6 @@ fun WatchLyricsPage(
     onBack: (() -> Unit)? = null,
     onChooseLyrics: (() -> Unit)? = null,
     onSettings: (() -> Unit)? = null,
-    onRetry: (() -> Unit)? = null,
     /** Localized fixed status text from the source owner, never raw responses or credentials. */
     statusLabel: String? = null,
     onMenu: (() -> Unit)? = null,
@@ -148,7 +147,7 @@ fun WatchLyricsPage(
     val statusContent = content.takeIf { it !is LyricsPageContent.Ready || it.document.kind == LyricsKind.EMPTY }
     if (statusContent != null) {
         WatchLyricsStatusPage(identity, statusContent, screenShape, visible, modifier, pageState,
-            onBack, onChooseLyrics, onSettings, onRetry, statusLabel, onMenu)
+            onBack, onChooseLyrics, onSettings, statusLabel, onMenu)
         return
     }
     val colors = LocalWatchThemeColors.current
@@ -302,7 +301,7 @@ fun WatchLyricsPage(
                                     })
                             }
                             LyricsContext(content, visible, browsing, canSeek && onPreviewPlayFromLine != null,
-                                onChooseLyrics, onSettings.takeIf { onMenu == null }, onRetry, statusLabel)
+                                onChooseLyrics, onSettings.takeIf { onMenu == null }, statusLabel)
                             if (onBack != null && onMenu == null) WatchActionRow(backLabel, enabled = visible, onClick = onBack)
                             if (browsing) WatchActionRow(returnLabel, enabled = visible, primary = true,
                                 onClick = pageState::returnToCurrent)
@@ -424,7 +423,7 @@ fun WatchLyricsPage(
 private fun WatchLyricsStatusPage(
     identity: LyricsPageIdentity?, content: LyricsPageContent, screenShape: ScreenShape, visible: Boolean,
     modifier: Modifier, state: LyricsPageState, onBack: (() -> Unit)?, onChoose: (() -> Unit)?,
-    onSettings: (() -> Unit)?, onRetry: (() -> Unit)?, statusLabel: String?, onMenu: (() -> Unit)?,
+    onSettings: (() -> Unit)?, statusLabel: String?, onMenu: (() -> Unit)?,
 ) {
     val colors = LocalWatchThemeColors.current
     val fonts = LocalWatchThemeFonts.current
@@ -461,6 +460,7 @@ private fun WatchLyricsStatusPage(
     val measure = rememberTextMeasurer()
     val captionStyle = TextStyle(fontFamily = fonts.originalFamily, fontWeight = FontWeight.SemiBold,
         fontSynthesis = FontSynthesis.None, fontSize = 14.sp, lineHeight = 16.8.sp, letterSpacing = 0.1.sp)
+    // 选择入口沿既有宽度基线，避免动作收敛改变圆屏排版。
     val captionWidth = with(density) {
         listOf(chooseLabel, retryLabel).maxOf { label ->
             measure.measure(AnnotatedString(label), captionStyle, maxLines = 1).size.width.toDp()
@@ -512,11 +512,6 @@ private fun WatchLyricsStatusPage(
                                 Modifier.width(actionWidth), enabled = visible)
                             else WatchActionRow(chooseLabel, enabled = visible, onClick = onChoose)
                         }
-                        if (content is LyricsPageContent.Failed && onRetry != null) {
-                            if (density.fontScale <= 1f) WatchActionCapsule(retryLabel, null, onRetry,
-                                Modifier.width(actionWidth), enabled = visible)
-                            else WatchActionRow(retryLabel, enabled = visible, onClick = onRetry)
-                        }
                         if (!header && onMenu == null && onSettings != null) {
                             WatchActionRow(settingsLabel, enabled = visible, onClick = onSettings)
                         }
@@ -543,7 +538,6 @@ private fun LyricsContext(
     canPreviewPlay: Boolean,
     onChoose: (() -> Unit)?,
     onSettings: (() -> Unit)?,
-    onRetry: (() -> Unit)?,
     statusLabel: String?,
 ) {
     val message = when (content) {
@@ -575,9 +569,6 @@ private fun LyricsContext(
     }
     if (onChoose != null) WatchActionRow(stringResource(R.string.lyrics_choose), enabled = visible, onClick = onChoose)
     if (onSettings != null) WatchActionRow(stringResource(R.string.lyrics_settings), enabled = visible, onClick = onSettings)
-    if ((content is LyricsPageContent.Failed || content is LyricsPageContent.Ready && !statusLabel.isNullOrBlank()) && onRetry != null) {
-        WatchActionRow(stringResource(R.string.lyrics_retry), enabled = visible, onClick = onRetry)
-    }
 }
 
 @Composable
