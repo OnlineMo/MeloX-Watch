@@ -316,10 +316,10 @@ private data class WatchRowMeasurement(val original: Int, val height: Int, val a
 
 private class WatchRowDrawFrame(previous: WatchRowDrawFrame?) {
     // A geometry handoff copies the last drawn values; a retired native frame keeps its own object.
-    var original = previous?.original ?: 0
-    var height = previous?.height ?: 0
-    var alpha = previous?.alpha ?: 1f
-    var scale = previous?.scale ?: 1f
+    var original: Int = previous?.original ?: 0
+    var height: Int = previous?.height ?: 0
+    var alpha: Float = previous?.alpha ?: 1f
+    var scale: Float = previous?.scale ?: 1f
     var measurement by mutableStateOf<WatchRowMeasurement?>(null)
 }
 
