@@ -5,6 +5,7 @@ import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.os.Bundle
 import android.os.Looper
+import android.os.Parcel
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -293,7 +294,7 @@ class SourcesEntryLaunchersTest {
     private fun mountHost(state: Bundle?) {
         val host = Robolectric.buildActivity(ComponentActivity::class.java)
         controller = host
-        host.create(state).start().resume().visible()
+        host.create(state)
         val exact = host.get()
         currentActivity = exact
         val sources = model
@@ -341,6 +342,9 @@ class SourcesEntryLaunchersTest {
                 }
             }
         }
+        host.start()
+        if (state != null) host.restoreInstanceState(state)
+        host.postCreate(state).resume().visible()
     }
 
     private fun browseToHelp(index: Int) {
@@ -384,6 +388,15 @@ class SourcesEntryLaunchersTest {
             val state = Bundle()
             val old = checkNotNull(controller)
             old.pause().stop().saveInstanceState(state)
+            // Freeze the same parcel boundary before outgoing saveable holders finish disposal.
+            val parcel = Parcel.obtain()
+            val restoredState = try {
+                parcel.writeBundle(state)
+                parcel.setDataPosition(0)
+                requireNotNull(parcel.readBundle(app.classLoader))
+            } finally {
+                parcel.recycle()
+            }
             currentActivity = null
             launchers.set(null)
             old.destroy()
@@ -394,7 +407,7 @@ class SourcesEntryLaunchersTest {
                 saved = restored
                 createModels()
             }
-            mountHost(state)
+            mountHost(restoredState)
         }
         awaitReady()
     }
