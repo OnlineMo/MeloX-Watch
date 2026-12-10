@@ -40,6 +40,7 @@ internal interface ProbeEdgeBackSurfaceLease : AutoCloseable {
 internal class ProbeEdgeBackDrawing(
     private var layer: GraphicsLayer?,
     private val readScope: () -> ProbeEdgeBackScope?,
+    private val isDrawingOnly: () -> Boolean = { false },
 ) : AutoCloseable {
     internal class Frame(val scope: ProbeEdgeBackScope, val selection: ProbePageRuntime.SelectionBinding,
         val geometry: WatchEdgeBackGeometry, val density: Density, val layoutDirection: LayoutDirection,
@@ -141,9 +142,19 @@ internal class ProbeEdgeBackDrawing(
         val exactLayer = layer
         val hardware = scope.drawContext.canvas.nativeCanvas.isHardwareAccelerated
         if (holding) {
-            val lease = claimed ?: return
+            val lease = claimed
+            if (lease == null) {
+                val actual = readScope()
+                if (actual != null && selection?.selectedNow(actual.route) == true) scope.drawContent()
+                return
+            }
             if (exactLayer == null || !hardware || !offsetPx.isFinite() || !lease.valid) {
+                val original = frame
                 onLost(lease)
+                val actual = readScope()
+                // Only cancellation restored this same route; a replacement or hidden Window cannot draw.
+                if (!isDrawingOnly() && actual != null && original?.scope?.matches(actual) == true &&
+                    selection?.selectedNow(actual.route) == true) scope.drawContent()
                 return
             }
             exactLayer.translationX = offsetPx
@@ -174,16 +185,19 @@ internal class ProbeEdgeBackDrawing(
                 // DrawScope's overload retargets the canvas and preserves the current draw node.
                 exactLayer.record(size = captured.size) {
                     val now = readScope()
-                    if (frame === captured && claimed == null && ready.visibleNow &&
-                        now != null && captured.scope.matches(now) && selection.selectedNow(now.route)) {
-                        // HWUI may re-record after the initial draw returns. Current page ownership,
-                        // rather than that call's temporary recording slot, permits its live content.
+                    val exactClaim = claimed
+                    val retained = exactClaim != null && isDrawingOnly() &&
+                        exactClaim.matches(captured.scope, selection, captured.geometry)
+                    if (frame === captured && now != null && captured.scope.matches(now) &&
+                        (retained || exactClaim == null && ready.visibleNow && selection.selectedNow(now.route))) {
+                        // HWUI can re-record the original draw-only tree after its Page work retires.
+                        // The exact held surface still validates source, Window, selection and pinned resources.
                         val previousRecording = recording
                         recording = captured
                         try { scope.drawContent() }
                         finally { if (recording === captured) recording = previousRecording }
                     } else if (frame === captured) {
-                        // A claimed or retired display list cannot traverse live or replacement UI.
+                        // An unmatched or retired display list cannot traverse replacement UI.
                         captured.reRecordRejected = true
                     }
                 }

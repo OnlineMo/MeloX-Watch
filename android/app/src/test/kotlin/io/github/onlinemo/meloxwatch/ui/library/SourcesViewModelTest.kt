@@ -13,6 +13,13 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.ViewModelStore
 import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.data.backup.BackupStartupState
+import io.github.onlinemo.meloxwatch.data.artwork.embeddedPng
+import io.github.onlinemo.meloxwatch.data.artwork.png
+import io.github.onlinemo.meloxwatch.data.lyrics.load.LocalLyricsLoadResult
+import io.github.onlinemo.meloxwatch.data.lyrics.load.LyricsLoadBinding
+import io.github.onlinemo.meloxwatch.data.lyrics.load.LyricsLoadRequest
+import io.github.onlinemo.meloxwatch.data.lyrics.load.LyricsLoadSelection
+import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
 import io.github.onlinemo.meloxwatch.data.local.FixtureAudioProvider
 import io.github.onlinemo.meloxwatch.data.local.LocalInputLimits
 import io.github.onlinemo.meloxwatch.data.local.LocalSourceKind
@@ -341,6 +348,9 @@ class SourcesViewModelTest {
     @Test
     fun aStableWeakPreviewNeedsAnExplicitPlayAndRetainsItsQueueIdentityOnRefresh() = runBlocking {
         val selectedFile = fixture("explicit-play")
+        selectedFile.file.writeBytes(directPlaybackTags())
+        val sourceCount = app.library.overview().sourceCount
+        val trackCount = app.library.overview().totalTracks
         val played = mutableListOf<QueueEntry>()
         select(selectedFile)
         val preview = requireNotNull(awaitState { !it.working && it.selected != null }.selected)
@@ -355,6 +365,47 @@ class SourcesViewModelTest {
         assertEquals(preview.entry?.trackKey, played.single().trackKey)
         assertEquals(preview.verifiedContentToken, current.verifiedContentToken)
         assertNull(state.sourceIssue)
+        app.queues.initialize()
+        assertNull(app.directPlaybackReads.metadata(played.single()))
+        val command = PlaybackCommands.readLocal(PlaybackCommands.localArguments(played.single(), app.queues.snapshot(), "direct-read"))
+        app.queues.replace(command.request, command.source)
+        // Delayed first resource use must not expire a still-current direct playback selection.
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(61_000L, TimeUnit.MILLISECONDS)
+        val metadata = requireNotNull(app.directPlaybackReads.metadata(played.single()))
+        assertEquals(current.metadata, metadata.metadata)
+        val context = app.lyricsContexts.resolve(played.single())
+        assertTrue(context.directPlayback)
+        assertNull(context.siblingScope)
+        assertEquals(metadata.read, context.audio)
+        app.artworks.acquire(context.audio, ArtworkReadPath.LOCAL_EXTRACT)!!.use { image ->
+            assertEquals(10, image.bitmap.width)
+            assertEquals(5, image.bitmap.height)
+        }
+        val read = context.audio
+        val request = LyricsLoadRequest(LyricsLoadBinding(read.trackKey, read.location.locationId,
+            read.location.contentRevision, read.source.spec.sourceId, read.source.revision, read.source.authEpoch, 1L, 1L),
+            LyricsLoadSelection.Automatic())
+        app.lyricsAuthority.install(request)
+        try { assertTrue(app.lyricsLoader.load(request) is LocalLyricsLoadResult.Loaded) }
+        finally { app.lyricsAuthority.retire(request) }
+        assertEquals(sourceCount, app.library.overview().sourceCount)
+        assertEquals(trackCount, app.library.overview().totalTracks)
+        val replacement = played.single().copy(queueEntryId = java.util.UUID.randomUUID().toString())
+        val other = PlaybackCommands.readLocal(PlaybackCommands.localArguments(replacement, app.queues.snapshot(), "direct-retire"))
+        app.queues.replace(other.request, other.source)
+        assertNull(app.directPlaybackReads.metadata(played.single()))
+        assertFalse(app.lyricsContexts.isCurrent(context))
+        // A second direct play of the same file selects its new entry rather than an older matching slot.
+        app.directPlaybackReads.register(replacement, current.observation, requireNotNull(current.metadata), current.verifiedContentToken)
+        val replacedMetadata = requireNotNull(app.directPlaybackReads.metadata(replacement))
+        val replacedContext = app.lyricsContexts.resolve(replacement)
+        assertTrue(replacedContext.directPlayback)
+        assertEquals(replacedMetadata.read, replacedContext.audio)
+        assertEquals("direct-v1:${replacement.queueEntryId}", replacedMetadata.read.aliasId)
+        assertNull(app.directPlaybackReads.metadata(played.single()))
+        assertFalse(app.lyricsContexts.isCurrent(context))
+        assertEquals(sourceCount, app.library.overview().sourceCount)
+        assertEquals(trackCount, app.library.overview().totalTracks)
     }
 
     @Test
@@ -939,6 +990,16 @@ class SourcesViewModelTest {
             state = viewModel.uiState.value
         }
         state
+    }
+
+    private fun directPlaybackTags(): ByteArray {
+        fun syncSafe(size: Int) = ByteArray(4) { ((size shr ((3 - it) * 7)) and 127).toByte() }
+        val pictureTag = embeddedPng(png(10, 5))
+        val picture = pictureTag.copyOfRange(10, pictureTag.size)
+        val text = byteArrayOf(3) + "eng\u0000First line\nSecond line".toByteArray(Charsets.UTF_8)
+        val lyrics = "USLT".toByteArray(Charsets.US_ASCII) + syncSafe(text.size) + byteArrayOf(0, 0) + text
+        val frames = picture + lyrics
+        return "ID3".toByteArray(Charsets.US_ASCII) + byteArrayOf(4, 0, 0) + syncSafe(frames.size) + frames + ByteArray(64) { 3 }
     }
 
     private fun fixture(name: String): AudioFixture {

@@ -2702,3 +2702,16 @@ button.mx-ccb:active {
   line-height: 16px;
   color: var(--ink2);
 }
+
+/* The global dynamic-blur switch keeps stored background and lyric parameters intact. */
+.mx-screen[data-blur-off] * {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.mx-screen[data-blur-off] .mx-glass {
+  background: #1a1a1a;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.14);
+}
+.mx-screen[data-blur-off] .mx-glass::before {
+  display: none;
+}

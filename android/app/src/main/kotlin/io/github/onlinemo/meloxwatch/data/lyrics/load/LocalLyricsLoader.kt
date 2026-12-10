@@ -397,8 +397,10 @@ class LocalLyricsLoader internal constructor(
             sources: AndroidLocalSources,
             isCurrent: (LyricsLoadRequest) -> Boolean,
             limits: LocalLyricsLoadLimits = LocalLyricsLoadLimits(),
+            resolveAudio: suspend (TrackKey, String?, Long?) -> LocalReadDescriptor = library::resolveLocalRead,
+            validateAudio: suspend (LocalReadDescriptor) -> LocalReadDescriptor = sources::validateRead,
         ): LocalLyricsLoader = LocalLyricsLoader(
-            io, library::resolveLocalRead, sources::validateRead, sources, sources::verifyObservedCandidate,
+            io, resolveAudio, validateAudio, sources, sources::verifyObservedCandidate,
             AndroidLocalLyricsStream(context.applicationContext.contentResolver), isCurrent, limits,
         )
     }

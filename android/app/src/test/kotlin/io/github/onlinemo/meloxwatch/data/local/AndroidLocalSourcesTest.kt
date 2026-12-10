@@ -4,6 +4,10 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.provider.MediaStore
+import io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor
+import io.github.onlinemo.meloxwatch.data.library.LibrarySource
+import io.github.onlinemo.meloxwatch.data.library.LibrarySourceState
+import io.github.onlinemo.meloxwatch.model.TrackKey
 import io.github.onlinemo.meloxwatch.data.library.LocalContentValidation
 import io.github.onlinemo.meloxwatch.model.LocalAccess
 import io.github.onlinemo.meloxwatch.model.LocalLocationReference
@@ -191,10 +195,21 @@ class AndroidLocalSourcesTest {
         assertEquals("fixture-version:17", candidate.providerContentToken)
         sources.verifyObservedCandidate(source, candidate)
         sources.verifyMetadataCandidate(source, candidate)
+        val selected = sources.observe(LocalSourceSpec("single-media", LocalSourceKind.DOCUMENT,
+            "content://media/external/audio/media/7"))
+        assertEquals("media-item-v1:external_primary:7:4:fixture-version:17", selected.root.providerContentToken)
+        val selectedSource = LibrarySource(selected.source, selected.access, "direct", 0L, 0L,
+            LibrarySourceState.ACTIVE, null, null)
+        val selectedRead = LocalReadDescriptor(TrackKey(TrackKey.LOCAL_PROVIDER, "direct"), selectedSource, "direct",
+            LocalLocationReference("direct", selected.root.uri), selected.root.objectId,
+            selected.root.providerContentToken, selected.root.sizeBytes)
+        assertEquals(LocalContentValidation.VERIFIED, sources.validateRead(selectedRead).contentValidation)
         provider.generationModified = 18L
+        expect(SourceReadIssue.SOURCE_CHANGED) { sources.validateRead(selectedRead) }
         expect(SourceReadIssue.SOURCE_CHANGED) { sources.verifyObservedCandidate(source, candidate) }
         expect(SourceReadIssue.SOURCE_CHANGED) { sources.verifyMetadataCandidate(source, candidate) }
         provider.generationModified = null
+        expect(SourceReadIssue.CONTENT_UNKNOWN) { sources.validateRead(selectedRead) }
         expect(SourceReadIssue.CONTENT_UNKNOWN) { sources.verifyObservedCandidate(source, candidate) }
         expect(SourceReadIssue.CONTENT_UNKNOWN) { sources.verifyMetadataCandidate(source, candidate) }
     }

@@ -86,6 +86,8 @@ import io.github.onlinemo.meloxwatch.data.library.RoomPlaylistFences
 import io.github.onlinemo.meloxwatch.data.library.RoomPlaylistQueueMapper
 import io.github.onlinemo.meloxwatch.data.library.RoomPlaylistRecoveryController
 import io.github.onlinemo.meloxwatch.data.listening.RoomListeningRepository
+import io.github.onlinemo.meloxwatch.data.local.SourceReadException
+import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
 import io.github.onlinemo.meloxwatch.data.local.AndroidLocalSources
 import io.github.onlinemo.meloxwatch.data.cue.AndroidCueLocalDocuments
 import io.github.onlinemo.meloxwatch.data.cue.CuePathMatcher
@@ -453,16 +455,33 @@ class MeloXApplication : Application() {
         catch (error: TimeoutCancellationException) { throw PlaylistException(PlaylistIssue.BUSY, error) }
     }
     val localSources by lazy { AndroidLocalSources(this, localProviderIo) }
+    internal val directPlaybackReads by lazy { io.github.onlinemo.meloxwatch.data.local.DirectPlaybackReadOwner(queues) }
+
+    suspend fun resolvePlaybackRead(key: io.github.onlinemo.meloxwatch.model.TrackKey, locationId: String?, revision: Long?):
+        io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor =
+        directPlaybackReads.resolve(key, locationId, revision) ?: library.resolveLocalRead(key, locationId, revision)
+
+    suspend fun validatePlaybackRead(read: io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor):
+        io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor {
+        val direct = io.github.onlinemo.meloxwatch.data.local.DirectPlaybackReadOwner.isDirect(read)
+        if (direct && !directPlaybackReads.isCurrent(read)) throw SourceReadException(SourceReadIssue.SOURCE_CHANGED)
+        val verified = localSources.validateRead(read)
+        if (direct && !directPlaybackReads.isCurrent(read)) throw SourceReadException(SourceReadIssue.SOURCE_CHANGED)
+        return verified
+    }
     val lyricsAuthority by lazy { LyricsLoadAuthority() }
     val lyricsCopies by lazy { LyricsDocumentCopies(this, localProviderIo, backupBarrier = backupMutationBarrier) }
-    val lyricsContexts by lazy { RoomLyricsContextResolver(database, library, cueReadValidator = localSources::validateCueRead) }
+    val lyricsContexts by lazy { RoomLyricsContextResolver(database, library, cueReadValidator = localSources::validateCueRead,
+        directRead = { entry -> directPlaybackReads.metadata(entry)?.read },
+        directCurrent = directPlaybackReads::isCurrent) }
     private val rawLyricsTracks by lazy { RoomLyricsTrackStore(database, database.lyricsDao()) }
     val lyricsTracks: LyricsTrackStore by lazy { ReferenceGatedLyricsTrackStore(rawLyricsTracks, lyricsCopies) }
     val lyricsDocuments: LyricsDocuments by lazy {
         SavedLyricsDocumentResolver(this, localSources, lyricsCopies, localSources::verifyObservedCandidate)
     }
     val lyricsLoader by lazy {
-        LocalLyricsLoader.android(this, localProviderIo, library, localSources, lyricsAuthority::isCurrent)
+        LocalLyricsLoader.android(this, localProviderIo, library, localSources, lyricsAuthority::isCurrent,
+            resolveAudio = ::resolvePlaybackRead, validateAudio = ::validatePlaybackRead)
     }
     internal val metadataArtworkFiles by lazy {
         LocalMetadataArtworkFiles(this, localProviderIo, backupMutationBarrier, bitmaps = themeBitmaps)
@@ -537,8 +556,13 @@ class MeloXApplication : Application() {
         transferUploads.awaitIdle()
     }
     private val artworkOwner = lazy {
-        LocalArtworkRepository(this, localProviderIo, validateRead = localSources::validateRead, bitmaps = themeBitmaps,
-            confirmedArtwork = { descriptor, edge -> metadataAssociations.acquireArtwork(descriptor, edge, artworks) })
+        LocalArtworkRepository(this, localProviderIo, validateRead = ::validatePlaybackRead, bitmaps = themeBitmaps,
+            confirmedArtwork = { descriptor, edge ->
+                if (io.github.onlinemo.meloxwatch.data.local.DirectPlaybackReadOwner.isDirect(descriptor)) {
+                    if (!directPlaybackReads.isCurrent(descriptor)) throw SourceReadException(SourceReadIssue.SOURCE_CHANGED)
+                    null
+                } else metadataAssociations.acquireArtwork(descriptor, edge, artworks)
+            })
     }
     val artworks: LocalArtworkRepository get() = artworkOwner.value
     private val recoveryLock = Mutex()

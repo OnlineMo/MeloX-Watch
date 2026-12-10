@@ -258,7 +258,6 @@ private fun rememberAppearanceRows(
             else text("saved-background-unavailable", stringResource(R.string.appearance_saved_unavailable))
             action("themes", stringResource(R.string.appearance_themes)) { onSectionChange(AppearanceSection.THEMES) }
             action("background", stringResource(R.string.appearance_background)) { onSectionChange(AppearanceSection.BACKGROUND) }
-            action("layout", stringResource(R.string.appearance_layout)) { onSectionChange(AppearanceSection.LAYOUT) }
         } else {
             action("saved-values-toggle", stringResource(if (showSavedValues) R.string.appearance_hide_saved else R.string.appearance_show_saved)) {
                 showSavedValues = !showSavedValues
@@ -272,7 +271,7 @@ private fun rememberAppearanceRows(
             }
             when (section) {
                 AppearanceSection.THEMES -> ThemeSettings(state, model, onLaunchPicker)
-                AppearanceSection.BACKGROUND -> BackgroundSettings(state, model, onLaunchPicker)
+                AppearanceSection.BACKGROUND -> BackgroundSettings(state, model, onLaunchPicker) { onSectionChange(AppearanceSection.LAYOUT) }
                 AppearanceSection.LAYOUT -> LayoutSettings(state, model, onOpenScreenShape, onOpenLanguagePicker)
                 AppearanceSection.OVERVIEW -> Unit
             }
@@ -286,97 +285,40 @@ private fun rememberAppearanceRows(
     return rows.entries
 }
 
-/** 控件页读取同一份已保存外观；编辑仍进入原资源与草稿所有者。 */
-@Composable
-fun WatchPlaybackDisplayEntries(state: AppearanceEditorState, enabled: Boolean, model: AppearanceViewModel? = null, onOpen: () -> Unit) {
-    for (row in playbackDisplayRows(state, enabled, model, onOpen)) key(row.key) { row.content() }
-}
-
-internal fun LazyListScope.watchPlaybackDisplayEntriesContent(
+/** Lyrics display behavior keeps the appearance editor's persistence and recovery owner. */
+internal fun LazyListScope.watchLyricsKeepBrightContent(
     state: AppearanceEditorState,
     enabled: Boolean,
-    model: AppearanceViewModel? = null,
-    onOpen: () -> Unit,
+    model: AppearanceViewModel,
 ) {
-    for (row in playbackDisplayRows(state, enabled, model, onOpen)) {
-        item(key = row.key, contentType = row.contentType) { row.content() }
+    val options = state.draftAppearance
+    val editable = enabled && state.editable
+    item(key = "playback-display:lyrics-bright") {
+        WatchSwitchRow(stringResource(R.string.appearance_lyrics_bright), options.lyricsKeepBright, editable) {
+            if (model.changeAppearance(options.copy(lyricsKeepBright = it))) model.saveAppearance()
+        }
     }
-}
-
-private fun playbackDisplayRows(state: AppearanceEditorState, enabled: Boolean, model: AppearanceViewModel?, onOpen: () -> Unit): List<AppearanceRow> {
-    val rows = AppearanceRows("playback-display:")
-    if (model != null) {
-        val options = state.draftAppearance
-        val editable = enabled && state.editable
-        rows.textContent("volume-title") { WatchSectionTitle(stringResource(R.string.watch_settings_volume)) }
-        rows.control("volume-button") {
-            WatchSwitchRow(stringResource(R.string.appearance_show_volume_button), options.showVolumeButton, editable) {
-                if (model.changeAppearance(options.copy(showVolumeButton = it))) model.saveAppearance()
-            }
-        }
-        rows.textContent("volume-help") {
-            val round = LocalWatchListRound.current ?: LocalConfiguration.current.isScreenRound
-            WatchPreferenceFoot(stringResource(if (round) R.string.watch_controls_volume_help_round else R.string.watch_controls_volume_help_square))
-        }
-        rows.textContent("local-list-title") { WatchSectionTitle(stringResource(R.string.watch_settings_local_list)) }
-        rows.control("compact-title") {
-            WatchSwitchRow(stringResource(R.string.appearance_compact_title), options.compactPlaybackTitle, editable) {
-                if (model.changeAppearance(options.copy(compactPlaybackTitle = it))) model.saveAppearance()
-            }
-        }
-        rows.control("lyrics-bright") {
-            WatchSwitchRow(stringResource(R.string.appearance_lyrics_bright), options.lyricsKeepBright, editable) {
-                if (model.changeAppearance(options.copy(lyricsKeepBright = it))) model.saveAppearance()
-            }
-        }
-        rows.textContent("compact-help") { WatchPreferenceFoot(stringResource(R.string.watch_controls_compact_title_help)) }
-        rows.control("dynamic-blur") {
-            WatchSwitchRow(stringResource(R.string.appearance_dynamic_blur), options.dynamicBlurEnabled, editable) {
-                if (model.changeAppearance(options.copy(dynamicBlurEnabled = it))) model.saveAppearance()
-            }
-        }
-        rows.control("scale-navigation") {
-            WatchNavigationRow(stringResource(R.string.watch_appearance_ui_scale_title), WatchGlyph.SETTINGS,
-                enabled = enabled, detail = stringResource(R.string.watch_appearance_ui_scale_saved, options.scalePercent), onClick = onOpen)
-        }
-        state.appearanceIssue?.let { issue ->
-            rows.textContent("issue") { WatchPreferenceFoot(stringResource(appearanceIssueMessage(issue)), error = true) }
-            rows.control("retry-read") {
-                WatchActionRow(stringResource(R.string.appearance_retry_read), !state.busy && state.foreground, onClick = { model.retryRead() })
-            }
-        }
-        if (state.appearance.settings != null && state.appearanceBaseRevision != state.appearance.settings.revision) {
-            rows.textContent("conflict") { WatchPreferenceFoot(stringResource(R.string.appearance_options_conflict_help), error = true) }
-            rows.control("review") {
-                WatchActionRow(stringResource(R.string.appearance_review_changes), state.editable, onClick = { model.reviewAppearanceDraft() })
-            }
-        }
-        return rows.entries
+    item(key = "playback-display:lyrics-bright-help", contentType = WatchTextListItem) {
+        WatchPreferenceFoot(stringResource(R.string.appearance_lyrics_bright_help))
     }
-    val options = state.appearance.settings?.options
-    rows.textContent("title") { WatchSectionTitle(stringResource(R.string.watch_settings_playback_display)) }
-    rows.control("volume-navigation") {
-        WatchNavigationRow(if (options == null) stringResource(R.string.appearance_show_volume_button)
-            else stringResource(R.string.appearance_current_volume_button,
-                stringResource(if (options.showVolumeButton) R.string.appearance_on else R.string.appearance_off)),
-            WatchGlyph.VOLUME, enabled = enabled, onClick = onOpen)
+    state.appearanceIssue?.let { issue ->
+        item(key = "playback-display:issue", contentType = WatchTextListItem) {
+            WatchPreferenceFoot(stringResource(appearanceIssueMessage(issue)), error = true)
+        }
+        item(key = "playback-display:retry-read") {
+            WatchActionRow(stringResource(R.string.appearance_retry_read), !state.busy && state.foreground,
+                onClick = { model.retryRead() })
+        }
     }
-    rows.textContent("volume-help") { WatchText(stringResource(R.string.appearance_volume_button_help)) }
-    rows.control("compact-navigation") {
-        WatchNavigationRow(if (options == null) stringResource(R.string.appearance_compact_title)
-            else stringResource(R.string.appearance_current_compact,
-                stringResource(if (options.compactPlaybackTitle) R.string.appearance_on else R.string.appearance_off)),
-            WatchGlyph.MUSIC, enabled = enabled, onClick = onOpen)
+    if (state.appearance.settings != null && state.appearanceBaseRevision != state.appearance.settings.revision) {
+        item(key = "playback-display:conflict", contentType = WatchTextListItem) {
+            WatchPreferenceFoot(stringResource(R.string.appearance_options_conflict_help), error = true)
+        }
+        item(key = "playback-display:review") {
+            WatchActionRow(stringResource(R.string.appearance_review_changes), state.editable,
+                onClick = { model.reviewAppearanceDraft() })
+        }
     }
-    rows.textContent("compact-help") { WatchText(stringResource(R.string.appearance_compact_title_help)) }
-    rows.control("lyrics-navigation") {
-        WatchNavigationRow(if (options == null) stringResource(R.string.appearance_lyrics_bright)
-            else stringResource(R.string.appearance_current_bright,
-                stringResource(if (options.lyricsKeepBright) R.string.appearance_on else R.string.appearance_off)),
-            WatchGlyph.LYRICS, enabled = enabled, onClick = onOpen)
-    }
-    if (options == null) rows.textContent("saved-unavailable") { WatchText(stringResource(R.string.appearance_saved_unavailable)) }
-    return rows.entries
 }
 
 @Composable
@@ -488,12 +430,16 @@ private fun AppearanceRows.ThemeLicenses(preview: ThemePreview) {
 }
 
 @Composable
-private fun AppearanceRows.BackgroundSettings(state: AppearanceEditorState, model: AppearanceViewModel, onLaunchPicker: (AppearancePickerTicket) -> Unit) {
+private fun AppearanceRows.BackgroundSettings(state: AppearanceEditorState, model: AppearanceViewModel,
+    onLaunchPicker: (AppearancePickerTicket) -> Unit, onOpenLayout: () -> Unit) {
     title("background-title", stringResource(R.string.appearance_background))
     text("background-help", stringResource(R.string.appearance_background_help))
     if (state.needsImageSelection && !state.busy) text("image-reselect", stringResource(R.string.appearance_image_reselect), error = true)
     val options = state.draftBackground
     BackgroundParameters(state, model)
+    val display = state.draftAppearance
+    switch("dynamic-blur", stringResource(R.string.appearance_dynamic_blur), display.dynamicBlurEnabled, state.editable,
+        onChange = { if (model.changeAppearance(display.copy(dynamicBlurEnabled = it))) model.saveAppearance() })
     ThemeBackgroundMode.entries.forEach { mode ->
         choice("background-mode:${mode.name}", "background-mode", stringResource(backgroundModeLabel(mode)),
             options.mode == mode, state.editable) {
@@ -539,7 +485,11 @@ private fun AppearanceRows.BackgroundSettings(state: AppearanceEditorState, mode
         onChange = { if (model.changeAppearance(appearance.copy(showArtist = it))) model.saveAppearance() })
     switch("queue-after-lyrics", stringResource(R.string.appearance_queue_after_lyrics), appearance.queueAfterLyrics, state.editable,
         onChange = { if (model.changeAppearance(appearance.copy(queueAfterLyrics = it))) model.saveAppearance() })
+    PlaybackDisplaySettings(state, model)
     text("cover-information-help", stringResource(R.string.appearance_cover_information_help))
+    navigation("scale-navigation", stringResource(R.string.watch_appearance_ui_scale_title), WatchGlyph.SETTINGS,
+        enabled = state.editable, detail = stringResource(R.string.watch_appearance_ui_scale_saved, appearance.scalePercent),
+        onClick = onOpenLayout)
     if (state.appearance.settings != null && state.appearanceBaseRevision != state.appearance.settings.revision) {
         text("appearance-conflict", stringResource(R.string.appearance_options_conflict_help), error = true)
         action("appearance-review", stringResource(R.string.appearance_review_changes), state.editable) { model.reviewAppearanceDraft() }
@@ -580,7 +530,6 @@ private fun AppearanceRows.LayoutSettings(state: AppearanceEditorState, model: A
     control("interface-scale-reset") { WatchInterfaceScaleReset(state, model) }
     switch("edge-scaling", stringResource(R.string.appearance_edge_scaling), options.edgeScalingEnabled, state.editable,
         onChange = { if (model.changeAppearance(options.copy(edgeScalingEnabled = it))) model.saveAppearance() })
-    PlaybackDisplaySettings(state, model)
     slider("margin-horizontal", stringResource(R.string.appearance_margin_horizontal), stringResource(R.string.appearance_dp, options.horizontalMarginDp),
         options.horizontalMarginDp.toFloat(), 0f..24f, 2f, state.editable,
         onValueChange = { model.changeAppearance(model.state.value.draftAppearance.copy(horizontalMarginDp = it.roundToInt())) },
@@ -605,17 +554,13 @@ private fun AppearanceRows.LayoutSettings(state: AppearanceEditorState, model: A
 @Composable
 private fun AppearanceRows.PlaybackDisplaySettings(state: AppearanceEditorState, model: AppearanceViewModel) {
     val options = state.draftAppearance
-    switch("dynamic-blur", stringResource(R.string.appearance_dynamic_blur), options.dynamicBlurEnabled, state.editable,
-        onChange = { if (model.changeAppearance(options.copy(dynamicBlurEnabled = it))) model.saveAppearance() })
     switch("show-volume-button", stringResource(R.string.appearance_show_volume_button), options.showVolumeButton, state.editable,
         onChange = { if (model.changeAppearance(options.copy(showVolumeButton = it))) model.saveAppearance() })
-    text("volume-button-help", stringResource(R.string.appearance_volume_button_help))
+    val round = LocalWatchListRound.current ?: LocalConfiguration.current.isScreenRound
+    text("volume-button-help", stringResource(if (round) R.string.watch_controls_volume_help_round else R.string.watch_controls_volume_help_square))
     switch("compact-title", stringResource(R.string.appearance_compact_title), options.compactPlaybackTitle, state.editable,
         onChange = { if (model.changeAppearance(options.copy(compactPlaybackTitle = it))) model.saveAppearance() })
     text("compact-title-help", stringResource(R.string.appearance_compact_title_help))
-    switch("lyrics-bright", stringResource(R.string.appearance_lyrics_bright), options.lyricsKeepBright, state.editable,
-        onChange = { if (model.changeAppearance(options.copy(lyricsKeepBright = it))) model.saveAppearance() })
-    text("lyrics-bright-help", stringResource(R.string.appearance_lyrics_bright_help))
 }
 
 private fun backgroundModeLabel(mode: ThemeBackgroundMode): Int = when (mode) {

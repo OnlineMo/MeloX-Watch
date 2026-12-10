@@ -52,19 +52,27 @@ class LocalArtworkRepositoryTest {
 
     @Test fun missingSystemThumbnailFallsBackToBoundedLocalExtractionAndDiskRemainsUsable() = runBlocking {
         val audio = File(temporary.root, "audio.mp3").apply { writeBytes(embeddedPng(png(10, 5))) }
-        val provider = fixtureAudioProvider("fallback-covers", audio)
-        val repository = repository()
-        val descriptor = fixtureDescriptor("fallback-covers", audio)
-        repository.acquire(descriptor, ArtworkReadPath.SYSTEM_THUMBNAIL)!!.close()
-        assertEquals(1, provider.thumbnailReads)
-        assertEquals(3, provider.audioReads)
-        repository.trimUnused()
-        provider.denied = true
-        val cached = repository.acquire(descriptor, ArtworkReadPath.SYSTEM_THUMBNAIL)
-        assertNotNull(cached)
-        cached!!.close()
-        assertEquals(1, provider.thumbnailReads)
-        assertEquals(3, provider.audioReads)
+        val empty = File(temporary.root, "empty.png").apply { writeBytes(byteArrayOf()) }
+        val malformed = File(temporary.root, "malformed.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        listOf(null, empty, malformed).forEachIndexed { index, thumbnail ->
+            val authority = "fallback-covers-$index"
+            val provider = fixtureAudioProvider(authority, audio).apply { this.thumbnail = thumbnail }
+            val repository = repository()
+            val descriptor = fixtureDescriptor(authority, audio)
+            repository.acquire(descriptor, ArtworkReadPath.SYSTEM_THUMBNAIL)!!.use { image ->
+                assertEquals(10, image.bitmap.width)
+                assertEquals(5, image.bitmap.height)
+            }
+            assertEquals(1, provider.thumbnailReads)
+            assertEquals(3, provider.audioReads)
+            repository.trimUnused()
+            provider.denied = true
+            val cached = repository.acquire(descriptor, ArtworkReadPath.SYSTEM_THUMBNAIL)
+            assertNotNull(cached)
+            cached!!.close()
+            assertEquals(1, provider.thumbnailReads)
+            assertEquals(3, provider.audioReads)
+        }
     }
 
     @Test fun missingCoverIsBoundedlyCachedAndExplicitRefreshTriesAgain() = runBlocking {

@@ -47,6 +47,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import io.github.onlinemo.meloxwatch.data.local.DirectPlaybackMetadata
+import io.github.onlinemo.meloxwatch.model.LocalLocationReference
 import io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationKind
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -1063,10 +1065,22 @@ private fun TrackLabel(track: LibraryTrack, current: Boolean, playing: Boolean, 
 @Composable
 internal fun TrackArtwork(track: LibraryTrack, path: ArtworkReadPath, modifier: Modifier = Modifier,
     revision: Long = 0L, size: Dp = 56.dp, visible: Boolean = true, cornerRadius: Dp = 8.dp) {
+    LocalTrackArtwork(track.trackKey, track.location, track.title, path, modifier, revision, size, visible, cornerRadius)
+}
+
+@Composable
+internal fun DirectTrackArtwork(track: DirectPlaybackMetadata, path: ArtworkReadPath, modifier: Modifier = Modifier,
+    revision: Long = 0L, size: Dp = 56.dp, visible: Boolean = true, cornerRadius: Dp = 8.dp) {
+    LocalTrackArtwork(track.read.trackKey, track.read.location, track.title, path, modifier, revision, size, visible, cornerRadius)
+}
+
+@Composable
+private fun LocalTrackArtwork(trackKey: TrackKey, location: LocalLocationReference?, title: String, path: ArtworkReadPath,
+    modifier: Modifier, revision: Long, size: Dp, visible: Boolean, cornerRadius: Dp) {
     val app = LocalContext.current.applicationContext as MeloXApplication
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var lease by remember(track.trackKey, track.location, path, revision) { mutableStateOf<ArtworkLease?>(null) }
-    val retained = remember(track.trackKey, track.location, path, revision) { TrackArtworkDrawingPin() }
+    var lease by remember(trackKey, location, path, revision) { mutableStateOf<ArtworkLease?>(null) }
+    val retained = remember(trackKey, location, path, revision) { TrackArtworkDrawingPin() }
     val drawing = LocalWatchPlaybackDrawing.current
     val workVisible = visible && !drawing
     // The composition pins existing pixels before cancelling their issuing coroutine.
@@ -1079,13 +1093,13 @@ internal fun TrackArtwork(track: LibraryTrack, path: ArtworkReadPath, modifier: 
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); retained.close() }
     }
-    LaunchedEffect(track.trackKey, track.location, path, revision, lifecycle, workVisible) {
+    LaunchedEffect(trackKey, location, path, revision, lifecycle, workVisible) {
         if (!workVisible) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var acquired: ArtworkLease? = null
             try {
-                val location = track.location ?: return@repeatOnLifecycle
-                val descriptor = app.library.resolveLocalRead(track.trackKey, location.locationId, location.contentRevision)
+                val selected = location ?: return@repeatOnLifecycle
+                val descriptor = app.resolvePlaybackRead(trackKey, selected.locationId, selected.contentRevision)
                 acquired = app.artworks.acquire(descriptor, path)
                 currentCoroutineContext().ensureActive()
                 lease = acquired
@@ -1096,7 +1110,7 @@ internal fun TrackArtwork(track: LibraryTrack, path: ArtworkReadPath, modifier: 
         }
     }
     val display = lease ?: retained.lease
-    val description = stringResource(R.string.library_artwork, track.title)
+    val description = stringResource(R.string.library_artwork, title)
     Box(modifier.size(size).clip(RoundedCornerShape(cornerRadius)).watchPlaybackArtwork(display, workVisible)
         .watchHeaderBackdropChanges().background(LocalWatchThemeColors.current.raised)
         .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {

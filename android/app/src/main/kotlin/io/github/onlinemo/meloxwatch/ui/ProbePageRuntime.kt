@@ -1,6 +1,7 @@
 package io.github.onlinemo.meloxwatch.ui
 
 import androidx.annotation.MainThread
+import io.github.onlinemo.meloxwatch.data.local.DirectPlaybackMetadata
 import io.github.onlinemo.meloxwatch.data.library.LibraryTrack
 import io.github.onlinemo.meloxwatch.data.themes.AppearanceSnapshot
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundViewport
@@ -72,7 +73,7 @@ internal class ProbePageRuntime internal constructor(
         override fun setBackgroundVisible(owner: Any, value: Boolean): Boolean = background.setVisible(owner, value)
         override fun updateBackground(owner: Any, scene: BackgroundScene): Boolean = background.updateScene(
             owner, scene.theme, scene.options, scene.customKey, scene.playingTrack, scene.artworkPath,
-            scene.artworkRevision, scene.viewport,
+            scene.artworkRevision, scene.viewport, scene.directMetadata,
         )
         override fun isBackgroundPresented(
             owner: Any,
@@ -106,6 +107,7 @@ internal class ProbePageRuntime internal constructor(
         val artworkPath: ArtworkReadPath,
         val artworkRevision: Long,
         val viewport: BackgroundViewport,
+        val directMetadata: DirectPlaybackMetadata? = null,
     )
 
     private val lock = Any()

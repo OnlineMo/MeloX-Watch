@@ -1,0 +1,18 @@
+# Debug 与发布构建的性能取向
+
+Debug 优先缩短开发反馈周期，双端保留 `.dev`、可调试且不运行代码混淆。完整必需检查、严格输入、签名隔离和运行时长监控继续生效。
+
+Release 优先运行性能，双端当前已启用 R8、资源收缩和 `proguard-android-optimize.txt`。Diagnostic 继承这份优化配置，用于独立性能测量；其包与正式发行包分别绑定。较长的发布构建可以用于优化和测量，所有者维护流程仍保留固定期限、阶段监控及失败原件，不通过关闭检查缩短构建。
+
+下一步在真实热点证据上补充 Baseline Profile 与 Startup Profile：覆盖首帧、服务连接、本地播放、资料库、歌词和返回路径。采集只保留公开代码描述符，设备身份、目录和音乐内容留在本地。生成与使用须走固定云端工具链，并检查优化后双后端、反射入口、Room、媒体会话及资源可达性；没有实际 profile 或设备测量时不声称提速。
+
+运行性能按 [14](../14-性能优先与资源预算.md) 的同条件目标测量。Debug 预览可用于定位功能问题；正式性能与交付证据绑定同一优化候选，不能把两个构建模式的结果混用。候选流程或期限的变更走原 Actions Issue 维护路径。
+
+依据：
+
+- [启用应用优化](https://developer.android.google.cn/build/enable-app-optimization?hl=zh-cn)
+- [提高构建速度](https://developer.android.google.cn/build/optimize-your-build?hl=zh-cn)
+- [Baseline Profile](https://developer.android.google.cn/topic/performance/baselineprofiles/overview?hl=zh-cn)
+- [Startup Profile](https://developer.android.google.cn/topic/performance/baselineprofiles/dex-layout-optimizations?hl=zh-cn)
+
+本批只明确现有配置与后续测量路径，没有修改依赖、工作流或构建输入，也没有生成 profile 或优化发行候选。

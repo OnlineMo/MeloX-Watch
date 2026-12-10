@@ -1661,12 +1661,6 @@ export function LocalStats() {
 
 // ───────────────────────── 本地设置 ─────────────────────────
 
-/** 进度显示是播放器层设置，这里直接读写同一份状态，避免两个开关各说各话。 */
-function ProgressToggle() {
-  const on = useStore((s) => s.settings.showProgress);
-  return <ToggleRow title="播放页显示进度" on={on} onChange={(v) => player.setSetting("showProgress", v)} />;
-}
-
 /** 播放行为（恢复位置 / 保存间隔 / 单曲循环次数）——嵌入 设置 → 播放行为。 */
 export function PlaybackBehaviorGroup() {
   const s = useLocal((st) => st.state.settings);
@@ -1683,15 +1677,23 @@ export function PlaybackBehaviorGroup() {
   );
 }
 
-/** 界面（进度条 / 末尾括号 / 歌词亮屏）——嵌入 设置 → 播放器控件。 */
+/** Lyrics display behavior belongs to playback controls. */
 export function InterfaceGroup() {
   const s = useLocal((st) => st.state.settings);
   return (
     <>
-      <Sec>本地列表</Sec>
-      <ProgressToggle />
-      <ToggleRow title="隐藏末尾成对括号" on={s.stripSuffix} onChange={(v) => player.setLocal("stripSuffix", v)} />
+      <Sec>歌词</Sec>
       <ToggleRow title="歌词页保持亮屏" on={s.keepAwake} onChange={(v) => player.setLocal("keepAwake", v)} />
+    </>
+  );
+}
+
+/** Playback title styling shares the existing local setting and its scope. */
+export function PlaybackAppearanceGroup() {
+  const s = useLocal((st) => st.state.settings);
+  return (
+    <>
+      <ToggleRow title="隐藏末尾成对括号" on={s.stripSuffix} onChange={(v) => player.setLocal("stripSuffix", v)} />
       <Foot>隐藏括号只影响播放页标题，完整名称仍在详情页可见。</Foot>
     </>
   );

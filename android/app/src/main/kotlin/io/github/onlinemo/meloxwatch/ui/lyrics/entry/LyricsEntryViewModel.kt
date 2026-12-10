@@ -791,7 +791,9 @@ class LyricsEntryViewModel(
             if (reserved.maxAccountedBytes <= VALIDATION_SCRATCH_BYTES) return failCurrent(LyricsLoadIssue.MEMORY_LIMIT)
             val context = resolveContext(entry)
             ensureCurrent(operation)
-            val saved = tracks.read(entry.trackKey)
+            // A direct play has no durable Library key; its default lyrics remain readable without creating a row.
+            val saved = if (context.directPlayback) LyricsTrackReadResult.Ready(LyricsTrackPreferences(entry.trackKey))
+                else tracks.read(entry.trackKey)
             ensureCurrent(operation)
             if (saved is LyricsTrackReadResult.Unavailable) {
                 suspendedDraft = null
@@ -1010,7 +1012,8 @@ class LyricsEntryViewModel(
                 if (!isCurrent(operation) || loaded?.primaryRequest !== primaryRequest) primaryRequest?.let(authority::retire)
                 if (isCurrent(operation)) {
                     mutableState.value = mutableState.value.copy(loading = false, saving = false,
-                        canChoose = uiVisible && owner != null && pendingPreview == null && mutableState.value.offsetDraftMs == null)
+                        canChoose = uiVisible && owner != null && owner?.context?.directPlayback != true &&
+                            pendingPreview == null && mutableState.value.offsetDraftMs == null)
                     updateSampler()
                 }
             } finally {
@@ -1324,7 +1327,7 @@ class LyricsEntryViewModel(
         }
     }
 
-    private fun canEdit(current: Owner): Boolean = uiVisible && !closed && current.key == latestKey &&
+    private fun canEdit(current: Owner): Boolean = uiVisible && !closed && !current.context.directPlayback && current.key == latestKey &&
         current.identity.sourceGeneration == sourceGeneration && !mutableState.value.loading && !mutableState.value.saving &&
         !playConfirmation.busy && !playback.busy
 
