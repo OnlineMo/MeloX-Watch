@@ -1,6 +1,7 @@
 package io.github.onlinemo.meloxwatch.data.about
 
 import io.github.onlinemo.meloxwatch.data.network.JsonArray
+import io.github.onlinemo.meloxwatch.data.network.JsonBoolean
 import io.github.onlinemo.meloxwatch.data.network.JsonBounds
 import io.github.onlinemo.meloxwatch.data.network.JsonNumber
 import io.github.onlinemo.meloxwatch.data.network.JsonObject
@@ -29,6 +30,16 @@ class ProjectPreviewReleaseReaderTest {
         assertEquals(ProjectPreviewIdentity("0.0.1", TAG_SOURCE, SOURCE, 7, 1, 9, DEBUG_CERTIFICATE), next.preview)
         assertTrue(next.prerelease)
         assertFalse(next.notes.contains("TEST-PREVIEW-01-LATEST"))
+    }
+
+    @Test(timeout = 5_000L)
+    fun repositoryMayBeAbsentButAnExplicitValueMustMatchTheProject() {
+        val original = release()
+        val data = manifest(original)
+        assertNull(data["repository"])
+        val absent = checkNotNull(read(original))
+        assertEquals(absent, read(withManifest(original, changed(data, "repository", JsonText(ProjectChannels.REPOSITORY)))))
+        rejected { read(withManifest(original, changed(data, "repository", JsonText("example.invalid/project")))) }
     }
 
     @Test(timeout = 5_000L)
@@ -117,6 +128,8 @@ class ProjectPreviewReleaseReaderTest {
             "publication_scope" to JsonArray(listOf(JsonText("watch"), JsonText("phone"))),
             "native_companion_asset" to JsonText("INCLUDED"),
             "formal_candidate_approval" to JsonText("GRANTED"),
+            "device_acceptance" to JsonText("PASSED"),
+            "full_128_256_acceptance" to JsonText("PASSED"),
         )) {
             rejected { read(withManifest(original, changed(data, field, value))) }
         }
@@ -126,9 +139,14 @@ class ProjectPreviewReleaseReaderTest {
                 JsonText(ProjectChannels.RELEASE_CERTIFICATE_SHA256)))))
         }
         val identity = watch["identity"] as JsonObject
-        rejected {
-            read(withManifest(original, changed(data, "watch", changed(watch, "identity",
-                changed(identity, "package", JsonText(ProjectChannels.WATCH_PACKAGE))))))
+        for ((field, value) in listOf(
+            "package" to JsonText(ProjectChannels.WATCH_PACKAGE),
+            "debuggable" to JsonBoolean(false),
+            "profileable" to JsonBoolean(true),
+        )) {
+            rejected {
+                read(withManifest(original, changed(data, "watch", changed(watch, "identity", changed(identity, field, value)))))
+            }
         }
     }
 
