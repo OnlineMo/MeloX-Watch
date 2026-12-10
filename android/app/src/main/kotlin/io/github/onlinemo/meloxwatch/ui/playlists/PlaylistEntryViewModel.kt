@@ -17,6 +17,8 @@ import io.github.onlinemo.meloxwatch.data.library.LibraryTrack
 import io.github.onlinemo.meloxwatch.data.library.LibraryViewOwner
 import io.github.onlinemo.meloxwatch.data.library.LibraryViewToken
 import io.github.onlinemo.meloxwatch.data.library.LocalLibraryRepository
+import io.github.onlinemo.meloxwatch.model.QueueEntry
+import io.github.onlinemo.meloxwatch.data.local.DirectPlaybackMetadata
 import io.github.onlinemo.meloxwatch.data.local.ObservedCapability
 import io.github.onlinemo.meloxwatch.data.local.allowsFileReadValidation
 import io.github.onlinemo.meloxwatch.data.playlists.FrozenPlaylistInput
@@ -129,6 +131,7 @@ data class PlaylistEntryUiState(
     val previewStale: Boolean = false,
     val documentRequest: PlaylistDocumentRequest? = null,
     val pickerPending: Boolean = false,
+    val directMetadata: DirectPlaybackMetadata? = null,
 ) {
     val referencePageBinding: PlaylistReferencePageBinding? get() = referenceHistoryPlaylistId?.takeIf {
         screen in setOf(PlaylistPickerScreen.REFERENCE_HISTORY, PlaylistPickerScreen.REFERENCE_UNDO)
@@ -149,6 +152,7 @@ class PlaylistEntryViewModel(
     private val reassociation: PlaylistRecoveryController,
     private val scopeOverride: CoroutineScope? = null,
     private val closeLibraryView: suspend (String) -> Unit,
+    private val resolveDirectMetadata: suspend (QueueEntry) -> DirectPlaybackMetadata? = { null },
 ) : ViewModel() {
     private val scope: CoroutineScope get() = scopeOverride ?: viewModelScope
     private val mutableState = MutableStateFlow(PlaylistEntryUiState())
@@ -263,7 +267,7 @@ class PlaylistEntryViewModel(
                     latestQueue = null
                     playingResolution?.cancel()
                     resolvedPlaying = null
-                    mutableState.update { it.copy(queue = null, mode = null, playingTrack = null, queueIssue = entryIssue(error)) }
+                    mutableState.update { it.copy(queue = null, mode = null, playingTrack = null, directMetadata = null, queueIssue = entryIssue(error)) }
                     watchPlayingFavorite(null)
                 }
             }
@@ -307,14 +311,14 @@ class PlaylistEntryViewModel(
         stopFavorite()
         closePicker()
         if (pendingAdd == null) addJob?.cancel()
-        mutableState.update { it.copy(queue = null, mode = null, playingTrack = null, queueIssue = null) }
+        mutableState.update { it.copy(queue = null, mode = null, playingTrack = null, directMetadata = null, queueIssue = null) }
     }
 
     fun setPlayingEntry(entryId: String?) {
         if (playingEntryId == entryId) return
         playingEntryId = entryId
         resolvedPlaying = null
-        mutableState.update { it.copy(playingTrack = null) }
+        mutableState.update { it.copy(playingTrack = null, directMetadata = null) }
         if (surface == PlaylistEntrySurface.PLAYBACK) watchFavorite(null)
         if (visible && playingSurface()) resolvePlayingTrack()
     }
@@ -407,14 +411,15 @@ class PlaylistEntryViewModel(
         val instance = playingEntryId
         if (!visible || !playingSurface() || snapshot == null || instance == null ||
             snapshot.currentEntryId != instance) {
-            mutableState.update { it.copy(playingTrack = null) }
+            mutableState.update { it.copy(playingTrack = null, directMetadata = null) }
             watchPlayingFavorite(null)
             return
         }
         val libraryRevision = playingLibraryRevision ?: return
         val binding = PlayingMetadataBinding(snapshot.generationId, snapshot.queueRevision, instance, libraryRevision)
-        if (resolvedPlaying == binding && (playingMetadataOnlySurface() || mutableState.value.favoriteReference != null)) return
-        mutableState.update { it.copy(playingTrack = null) }
+        if (resolvedPlaying == binding && (playingMetadataOnlySurface() || mutableState.value.favoriteReference != null ||
+                mutableState.value.directMetadata != null)) return
+        mutableState.update { it.copy(playingTrack = null, directMetadata = null) }
         watchPlayingFavorite(null)
         val generation = visibilityGeneration
         playingResolution = scope.launch {
@@ -433,6 +438,20 @@ class PlaylistEntryViewModel(
                     }
                     val key = entry.trackKey
                     if (key.providerId != TrackKey.LOCAL_PROVIDER) return@withLock
+                    val direct = resolveDirectMetadata(entry)
+                    currentCoroutineContext().ensureActive()
+                    if (direct != null) {
+                        if (direct.read.trackKey != key || direct.read.location != entry.location) {
+                            throw PlaylistException(PlaylistIssue.SOURCE_CHANGED)
+                        }
+                        if (currentVisibility(generation) && playingSurface() && playingEntryId == instance &&
+                            latestQueue?.generationId == snapshot.generationId && latestQueue?.queueRevision == snapshot.queueRevision &&
+                            latestQueue?.currentEntryId == instance && playingLibraryRevision == libraryRevision) {
+                            resolvedPlaying = binding
+                            mutableState.update { it.copy(playingTrack = null, directMetadata = direct) }
+                        }
+                        return@withLock
+                    }
                     val found = if (playingMetadataOnlySurface()) {
                         library.trackAtRevision(key, libraryRevision.catalogRevision, libraryRevision.rulesRevision)
                     } else {
@@ -448,7 +467,7 @@ class PlaylistEntryViewModel(
                         latestQueue?.generationId == snapshot.generationId && latestQueue?.queueRevision == snapshot.queueRevision &&
                         latestQueue?.currentEntryId == instance && playingLibraryRevision == libraryRevision) {
                         resolvedPlaying = binding
-                        mutableState.update { it.copy(playingTrack = found) }
+                        mutableState.update { it.copy(playingTrack = found, directMetadata = null) }
                         if (surface == PlaylistEntrySurface.PLAYBACK) watchFavorite(found.playlistReference())
                     }
                 } catch (error: CancellationException) { throw error }
@@ -484,8 +503,8 @@ class PlaylistEntryViewModel(
 
     private fun reportPlayingMetadataFailure(error: Exception) {
         mutableState.update { state ->
-            if (surface == PlaylistEntrySurface.LIBRARY) state.copy(playingTrack = null)
-            else state.copy(playingTrack = null, favoriteIssue = entryIssue(error))
+            if (surface == PlaylistEntrySurface.LIBRARY) state.copy(playingTrack = null, directMetadata = null)
+            else state.copy(playingTrack = null, directMetadata = null, favoriteIssue = entryIssue(error))
         }
     }
 

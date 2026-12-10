@@ -16,6 +16,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.onlinemo.meloxwatch.data.local.DirectPlaybackMetadata
 import io.github.onlinemo.meloxwatch.data.library.LibraryTrack
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundViewport
@@ -40,6 +41,7 @@ internal fun PlaybackBackgroundSurface(
     physicalRoundClipInWindow: BackgroundRoundClip?,
     modifier: Modifier = Modifier,
     visualMemory: WatchPlaybackVisualMemory? = null,
+    directMetadata: DirectPlaybackMetadata? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val actualRound = LocalConfiguration.current.isScreenRound
@@ -61,12 +63,12 @@ internal fun PlaybackBackgroundSurface(
         }
     }
     val exact = surfaceBinding
-    LaunchedEffect(model, exact, snapshot, options, customKey, playingTrack, artworkPath, artworkRevision, viewport) {
+    LaunchedEffect(model, exact, snapshot, options, customKey, playingTrack, directMetadata, artworkPath, artworkRevision, viewport) {
         val current = viewport
         // Queued work reads the real Page/Window/media/selection gates again at admission.
         if (exact?.isCurrent != true || current == null || position != composedPosition) return@LaunchedEffect
         exact.updateScene(ProbePageRuntime.BackgroundScene(snapshot, options, customKey,
-            playingTrack, artworkPath, artworkRevision, current))
+            playingTrack, artworkPath, artworkRevision, current, directMetadata))
     }
     val base = remember(snapshot, options, viewport) {
         PlaybackBackgroundDisplay(request = PlaybackBackgroundRequest(snapshot, options, null,

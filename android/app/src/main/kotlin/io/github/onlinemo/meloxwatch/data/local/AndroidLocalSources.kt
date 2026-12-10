@@ -461,9 +461,34 @@ class AndroidLocalSources(
         if (owned && (uri.authority != OwnedAudioProvider.authority(context) || uri.pathSegments.size != 1 ||
                 uri.query != null || uri.fragment != null)) throw SourceReadException(SourceReadIssue.INVALID_SOURCE)
         val objectId = if (owned) uri.pathSegments.single().also(OwnedAudioProvider::validateToken) else "uri:$uri"
+        val mediaToken = if (!owned) selectedMediaContentToken(uri, signal, owner) else null
         return ObservedCandidate(source.sourceId, objectId, uri.toString(), parent,
             values?.first.orEmpty(), mime, nodeKind(values?.first.orEmpty(), mime), values?.second?.takeIf { it >= 0 },
+            providerContentToken = mediaToken,
             entityProof = if (owned) "owned:${uri.authority}:$objectId" else null)
+    }
+
+    /** A single granted audio URI can expose real MediaStore generations without authorizing enumeration. */
+    private fun selectedMediaContentToken(uri: Uri, signal: CancellationSignal, owner: CuePhysicalReadOwner?): String? {
+        val segments = uri.pathSegments
+        if (Build.VERSION.SDK_INT < 30 || uri.authority != MediaStore.AUTHORITY || uri.query != null || uri.fragment != null ||
+            segments.size != 4 || segments[1] != "audio" || segments[2] != "media") return null
+        val expectedId = segments[3].toLongOrNull()?.takeIf { it >= 0L } ?: return null
+        val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.VOLUME_NAME,
+            MediaStore.MediaColumns.GENERATION_ADDED, MediaStore.MediaColumns.GENERATION_MODIFIED)
+        val cursor = try { resolver.query(uri, columns, null, null, null, signal) }
+        catch (_: IllegalArgumentException) { return null } ?: return null
+        return readCursor(cursor, owner) { row ->
+            signal.throwIfCanceled()
+            if (!row.moveToFirst() || row.number(MediaStore.MediaColumns._ID) != expectedId) return@readCursor null
+            val volume = row.text(MediaStore.MediaColumns.VOLUME_NAME)?.takeIf { it.isNotBlank() && it.length <= 256 }
+                ?: return@readCursor null
+            val added = row.number(MediaStore.MediaColumns.GENERATION_ADDED)?.takeIf { it >= 0L } ?: return@readCursor null
+            val modified = row.number(MediaStore.MediaColumns.GENERATION_MODIFIED)?.takeIf { it >= 0L } ?: return@readCursor null
+            val version = mediaVersion(volume) ?: return@readCursor null
+            if (row.moveToNext()) throw SourceReadException(SourceReadIssue.INVALID_SOURCE)
+            "media-item-v1:$volume:$expectedId:$added:$version:$modified"
+        }
     }
 
     private fun documentRow(source: LocalSourceSpec, tree: Uri, parent: String?, cursor: Cursor): ObservedCandidate {

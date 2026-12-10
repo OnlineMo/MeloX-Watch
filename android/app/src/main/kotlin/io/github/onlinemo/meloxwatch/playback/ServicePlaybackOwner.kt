@@ -762,7 +762,15 @@ internal class ServicePlaybackOwner(
     private fun blockedByPriorRelease(): Boolean = releaseGuard.hasUnconfirmedRelease() || active == null && releaseGuard.blocksCreation()
 
     private fun createInitialBackend(): Backend? = try {
-        createBackend(PlaybackBackendKind.MEDIA3, 10)
+        // A ready saved choice avoids allocating and releasing the default engine at startup.
+        // Loading keeps the existing paused initialization path and never waits on the UI thread.
+        val saved = when (val value = preferences.state.value) {
+            is PreferencesState.Ready -> value.preferences
+            is PreferencesState.Unavailable -> value.lastKnown
+            PreferencesState.Loading -> null
+        }
+        createBackend(saved?.playbackBackend ?: PlaybackBackendKind.MEDIA3,
+            saved?.playbackSpeedTenths ?: 10)
     } catch (_: Exception) {
         dspRuntime.unavailable(DspRuntimeIssue.CLOSED)
         // The process guard must yield an inspectable paused service, not an onCreate crash.

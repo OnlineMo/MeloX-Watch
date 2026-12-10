@@ -8,6 +8,7 @@ import io.github.onlinemo.meloxwatch.data.library.LibraryException
 import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
 import io.github.onlinemo.meloxwatch.data.library.LibraryTrack
 import io.github.onlinemo.meloxwatch.data.library.LocalReadDescriptor
+import io.github.onlinemo.meloxwatch.data.local.DirectPlaybackMetadata
 import io.github.onlinemo.meloxwatch.data.local.LocalProviderIo
 import io.github.onlinemo.meloxwatch.data.themes.AppliedThemeResources
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundViewport
@@ -74,8 +75,9 @@ class PlaybackBackgroundViewModel(
         artworkPath: ArtworkReadPath,
         artworkRevision: Long,
         viewport: BackgroundViewport,
+        directMetadata: DirectPlaybackMetadata? = null,
     ): Boolean {
-        val scene = Scene(snapshot, options, customKey, playingTrack, artworkPath, artworkRevision, viewport)
+        val scene = Scene(snapshot, options, customKey, playingTrack, artworkPath, artworkRevision, viewport, directMetadata)
         var cancel: Job? = null
         synchronized(lock) {
             if (closed || !workScope.isActive || !visible || visibilityOwner !== owner) return false
@@ -175,9 +177,10 @@ class PlaybackBackgroundViewModel(
 
     private suspend fun resolve(ticket: ResolveTask) {
         try {
-            val track = ticket.scene.track ?: return
-            val location = track.location
-            val descriptor = resolveRead(track.trackKey, location?.locationId, location?.contentRevision)
+            val scene = ticket.scene
+            val key = scene.track?.trackKey ?: scene.directMetadata?.read?.trackKey ?: return
+            val location = scene.track?.location ?: scene.directMetadata?.read?.location
+            val descriptor = resolveRead(key, location?.locationId, location?.contentRevision)
             currentCoroutineContext().ensureActive()
             val fingerprint = coverFingerprint(descriptor, ticket.scene.path, ticket.scene.artworkRevision)
             synchronized(lock) {
@@ -272,6 +275,7 @@ class PlaybackBackgroundViewModel(
         val path: ArtworkReadPath,
         val artworkRevision: Long,
         val viewport: BackgroundViewport,
+        val directMetadata: DirectPlaybackMetadata?,
     ) {
         fun effectiveOptions(): PlaybackBackgroundOptions {
             if (options.mode != ThemeBackgroundMode.DEFAULT) return options
@@ -280,9 +284,10 @@ class PlaybackBackgroundViewModel(
         }
         fun coverIntent(): String? {
             if (effectiveOptions().mode !in setOf(ThemeBackgroundMode.COVER_BLUR, ThemeBackgroundMode.FLUID)) return null
-            val current = track ?: return null
-            return backgroundKey("current-cover-intent-v1", current.trackKey.providerId, current.trackKey.trackId,
-                current.location?.locationId.orEmpty(), current.location?.contentRevision.toString(), path.name, artworkRevision.toString())
+            val key = track?.trackKey ?: directMetadata?.read?.trackKey ?: return null
+            val location = track?.location ?: directMetadata?.read?.location
+            return backgroundKey("current-cover-intent-v1", key.providerId, key.trackId,
+                location?.locationId.orEmpty(), location?.contentRevision.toString(), path.name, artworkRevision.toString())
         }
     }
 }

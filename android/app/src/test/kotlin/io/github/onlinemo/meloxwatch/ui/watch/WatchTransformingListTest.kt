@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -32,6 +33,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -41,6 +43,9 @@ import androidx.wear.compose.foundation.LocalReduceMotion
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
 import io.github.onlinemo.meloxwatch.data.themes.AppearanceOptions
 import io.github.onlinemo.meloxwatch.ui.ProbePage
+import io.github.onlinemo.meloxwatch.ui.ProbePageContent
+import io.github.onlinemo.meloxwatch.ui.LocalProbePageDrawing
+import io.github.onlinemo.meloxwatch.model.ScreenShape
 import io.github.onlinemo.meloxwatch.ui.ProbePaneTransition
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchAppearance
 import kotlinx.coroutines.launch
@@ -82,6 +87,10 @@ class WatchTransformingListTest {
     private var rowKeyVersion by mutableStateOf(0)
     private var staticDrawing by mutableStateOf(false)
     private var viewportExtent by mutableStateOf(192)
+    private var pageContentHost by mutableStateOf(false)
+    private var currentFrameDrawing by mutableStateOf(false)
+    private var frontCoordinates: LayoutCoordinates? = null
+    private var frontPaints = 0
 
     @Before
     fun createHost() {
@@ -107,7 +116,7 @@ class WatchTransformingListTest {
             checkNotNull(controller).get().setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f, 1f), LocalReduceMotion provides reducedMotion,
                     LocalWatchAppearance provides AppearanceOptions(edgeScalingEnabled = edgeScalingEnabled),
-                    LocalWatchPlaybackDrawing provides staticDrawing) {
+                    LocalWatchPlaybackDrawing provides staticDrawing, LocalProbePageDrawing provides currentFrameDrawing) {
                     var origin by remember { mutableStateOf<Offset?>(null) }
                     Box(Modifier.size(viewportExtent.dp).testTag("viewport").onGloballyPositioned {
                         viewport = it
@@ -117,7 +126,19 @@ class WatchTransformingListTest {
                         val edge = origin?.let { position -> WatchRowEdgeContext(
                             BackgroundRoundClip(position.x + viewportExtent / 2f,
                                 position.y + viewportExtent / 2f, viewportExtent / 2f), { true }) }
-                        ProbePaneTransition(ProbePage.LIBRARY, presented, contentKey = { it }, isReturning = { _, _ -> false }) { _, paneActive ->
+                        if (pageContentHost) ProbePaneTransition(ProbePage.LIBRARY, presented,
+                            contentKey = { it }, isReturning = { _, _ -> false }) { _, paneActive ->
+                            ProbePageContent(ScreenShape.RECTANGULAR, resetScroll = null,
+                                visible = visible && paneActive, ownerKey = "retained-front", physicalCircle = null,
+                                allowTransform = false) {
+                                item(key = "retained-front") {
+                                    WatchContentRow(Modifier.testTag("retained-front").onGloballyPositioned { frontCoordinates = it }
+                                        .drawWithContent { frontPaints++; drawContent() }, onClick = { actions += 99 }) {
+                                        WatchText("Retained front")
+                                    }
+                                }
+                            }
+                        } else ProbePaneTransition(ProbePage.LIBRARY, presented, contentKey = { it }, isReturning = { _, _ -> false }) { _, paneActive ->
                             val listState = rememberWatchListState()
                             val drawing = LocalWatchPlaybackDrawing.current
                             SideEffect { state = listState; paneMayUse = paneActive; paneDrawing = drawing }
@@ -338,6 +359,77 @@ class WatchTransformingListTest {
         }
         compose.onNodeWithTag("viewport").performTouchInput { click(extendedPoint) }
         compose.runOnIdle { assertEquals(listOf(4, 4, 4, 4), actions) }
+
+        // The real page host keeps its body while work/input is retired, then removes truly hidden content.
+        var retainedPoint = Offset.Zero
+        var previousPaints = 0
+        compose.runOnIdle {
+            pageContentHost = true
+            visible = false
+            presented = false
+            staticDrawing = true
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            drawPageHost()
+            assertTrue(frontCoordinates?.isAttached == true)
+            assertTrue(frontPaints > 0)
+            val front = checkNotNull(frontCoordinates).boundsInWindow()
+            assertTrue(front.overlaps(viewport.boundsInWindow()))
+            retainedPoint = front.center - viewport.positionInWindow()
+            assertEquals(listOf(4, 4, 4, 4), actions)
+        }
+        compose.onNodeWithTag("retained-front").assertDoesNotExist()
+        compose.onNodeWithTag("viewport").performTouchInput { click(retainedPoint) }
+        compose.runOnIdle {
+            assertEquals(listOf(4, 4, 4, 4), actions)
+            previousPaints = frontPaints
+            staticDrawing = false
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            drawPageHost()
+            assertFalse(frontCoordinates?.isAttached == true)
+            assertEquals(previousPaints, frontPaints)
+        }
+        compose.runOnIdle { previousPaints = frontPaints; currentFrameDrawing = true }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            drawPageHost()
+            assertTrue(frontCoordinates?.isAttached == true)
+            assertTrue(frontPaints > previousPaints)
+            assertFalse(staticDrawing || visible || presented)
+            val front = checkNotNull(frontCoordinates).boundsInWindow()
+            assertTrue(front.overlaps(viewport.boundsInWindow()))
+            retainedPoint = front.center - viewport.positionInWindow()
+        }
+        compose.onNodeWithTag("retained-front").assertDoesNotExist()
+        compose.onNodeWithTag("viewport").performTouchInput { click(retainedPoint) }
+        compose.runOnIdle {
+            assertEquals(listOf(4, 4, 4, 4), actions)
+            previousPaints = frontPaints
+            currentFrameDrawing = false
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            drawPageHost()
+            assertFalse(frontCoordinates?.isAttached == true)
+            assertEquals(previousPaints, frontPaints)
+        }
+        compose.runOnIdle { visible = true; presented = true }
+        compose.waitForIdle()
+        compose.runOnIdle { drawPageHost() }
+        compose.onNodeWithTag("retained-front").assertIsEnabled().assertHasClickAction().performClick()
+        compose.runOnIdle { assertEquals(listOf(4, 4, 4, 4, 99), actions) }
+    }
+
+    private fun drawPageHost() {
+        // Robolectric's Compose clock lays out the tree but does not run Android's draw pass.
+        val view = checkNotNull(controller).get().window.decorView
+        assertTrue(view.width > 0 && view.height > 0)
+        val bitmap = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+        try { view.draw(android.graphics.Canvas(bitmap)) }
+        finally { bitmap.recycle() }
     }
 
     private fun bounds(index: Int): Rect = checkNotNull(rows[index]).boundsInWindow()

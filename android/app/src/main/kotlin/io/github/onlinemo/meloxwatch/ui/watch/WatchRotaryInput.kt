@@ -18,6 +18,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.rotary.RotaryScrollEvent
+import androidx.compose.ui.input.rotary.onPreRotaryScrollEvent
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -27,12 +28,16 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Input focus is distinct from accessibility focus. Text fields/child targets keep their focus. */
+/**
+ * Input focus is distinct from accessibility focus. The default scope requires direct focus.
+ * Only the non-editable playback subtree may admit focused children and handle rotary before them.
+ */
 @Composable
 fun Modifier.watchRotaryInput(
     visible: Boolean,
     ownerKey: Any?,
     onFocus: (Boolean, Boolean) -> Unit = { _, _ -> },
+    nonTextPlayback: Boolean = false,
     onScroll: (RotaryScrollEvent) -> Boolean,
 ): Modifier {
     val windowFocused = LocalWindowInfo.current.isWindowFocused
@@ -41,22 +46,27 @@ fun Modifier.watchRotaryInput(
     var containsFocus by remember(ownerKey) { mutableStateOf(false) }
     val focusCallback by rememberUpdatedState(onFocus)
     val scrollCallback by rememberUpdatedState(onScroll)
-    LaunchedEffect(visible, windowFocused, ownerKey) {
+    LaunchedEffect(visible, windowFocused, ownerKey, nonTextPlayback) {
         if (visible && windowFocused) {
             if (!containsFocus) requester.requestFocus()
-            focusCallback(containsFocus, directlyFocused)
+            focusCallback(containsFocus, if (nonTextPlayback) containsFocus else directlyFocused)
         }
         else focusCallback(false, false)
     }
     DisposableEffect(ownerKey) {
         onDispose { focusCallback(false, false) }
     }
-    return this.onRotaryScrollEvent { event ->
+    // Install one event phase: accepted playback events never reach a focused child control.
+    val rotaryInput = if (nonTextPlayback) this.onPreRotaryScrollEvent { event ->
+        visible && windowFocused && containsFocus && scrollCallback(event)
+    } else this.onRotaryScrollEvent { event ->
         visible && windowFocused && directlyFocused && scrollCallback(event)
-    }.focusRequester(requester).onFocusChanged {
+    }
+    return rotaryInput.focusRequester(requester).onFocusChanged {
         directlyFocused = it.isFocused
         containsFocus = it.hasFocus
-        focusCallback(visible && windowFocused && it.hasFocus, visible && windowFocused && it.isFocused)
+        focusCallback(visible && windowFocused && it.hasFocus,
+            visible && windowFocused && (if (nonTextPlayback) it.hasFocus else it.isFocused))
     }.focusable(visible)
 }
 

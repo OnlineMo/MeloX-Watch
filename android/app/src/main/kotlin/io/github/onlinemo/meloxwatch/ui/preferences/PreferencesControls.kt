@@ -42,7 +42,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchStaticListItem
 import io.github.onlinemo.meloxwatch.ui.watch.WatchTextListItem
 import kotlin.math.roundToInt
 
-internal enum class PreferencesSection { OVERVIEW, GENERAL, AUDIO, PLAYBACK, CONTROLS, LIBRARY }
+internal enum class PreferencesSection { OVERVIEW, GENERAL, AUDIO, PLAYBACK, CONTROLS, APPEARANCE, LIBRARY }
 
 /** Each setting is a real scrolling row; persistence and recovery keep the existing editor owner. */
 internal fun LazyListScope.watchPreferencesControls(
@@ -51,15 +51,20 @@ internal fun LazyListScope.watchPreferencesControls(
     onCancel: () -> Unit,
     section: PreferencesSection,
     onBluetoothLyrics: () -> Unit = {},
-    controlsDisplayEntries: LazyListScope.() -> Unit = {},
+    controlsBehaviorEntries: LazyListScope.() -> Unit = {},
+    appearanceProgressPresentedNow: () -> Boolean = { false },
 ) {
     val prefix = "preferences:${section.name}"
     val needsRecovery = state.failure != null || state.hasConflict || state.storage !is PreferencesState.Ready ||
         (state.storage as? PreferencesState.Ready)?.recovery != null
     if (needsRecovery || state.isSaving) item(key = "$prefix:status", contentType = WatchStaticListItem) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            StorageStatus(state, viewModel::retryRead)
-            EditorStatus(state, viewModel::reloadCurrentValues)
+            StorageStatus(state) {
+                if (section != PreferencesSection.APPEARANCE || appearanceProgressPresentedNow()) viewModel.retryRead()
+            }
+            EditorStatus(state) {
+                if (section != PreferencesSection.APPEARANCE || appearanceProgressPresentedNow()) viewModel.reloadCurrentValues()
+            }
         }
     }
     val draft = state.draft
@@ -115,12 +120,20 @@ internal fun LazyListScope.watchPreferencesControls(
                 viewModel.saveDraft()
             } }
         }
+        PreferencesSection.APPEARANCE -> {
+            preferenceSection("$prefix:progress-title", R.string.native_settings_progress)
+            item(key = "$prefix:progress") {
+                PreferenceToggle(stringResource(R.string.native_settings_show_progress), draft.controls.showMainProgress,
+                    enabled && appearanceProgressPresentedNow()) {
+                    if (appearanceProgressPresentedNow() && viewModel.uiState.value.canEdit) {
+                        viewModel.setMainProgressVisible(it)
+                        viewModel.saveDraft()
+                    }
+                }
+            }
+        }
         PreferencesSection.CONTROLS -> {
             preferenceSection("$prefix:progress-title", R.string.native_settings_progress)
-            item(key = "$prefix:progress") { PreferenceToggle(stringResource(R.string.native_settings_show_progress), draft.controls.showMainProgress, enabled) {
-                viewModel.setMainProgressVisible(it)
-                viewModel.saveDraft()
-            } }
             item(key = "$prefix:gesture") { PreferencePickerRow(PreferencesPicker.PROGRESS_GESTURE, progressGestureLabel(draft.controls.progressGesture), enabled, viewModel) }
             preferenceSection("$prefix:rotary-title", R.string.native_settings_rotary)
             item(key = "$prefix:rotary") { PreferenceToggle(stringResource(R.string.native_settings_rotary_enabled), draft.controls.rotaryEnabled, enabled) {
@@ -133,12 +146,16 @@ internal fun LazyListScope.watchPreferencesControls(
                 viewModel.setRotaryHaptics(it)
                 viewModel.saveDraft()
             } }
-            controlsDisplayEntries()
+            controlsBehaviorEntries()
         }
         PreferencesSection.OVERVIEW -> Unit
     }
     if (state.failure == PreferencesFailure.IO && state.failedOperation == PreferencesEditOperation.SAVE) {
-        item(key = "$prefix:retry-save") { PreferenceButton(stringResource(R.string.prefs_retry_save), enabled, primary = true, onClick = viewModel::saveDraft) }
+        item(key = "$prefix:retry-save") {
+            PreferenceButton(stringResource(R.string.prefs_retry_save),
+                enabled && (section != PreferencesSection.APPEARANCE || appearanceProgressPresentedNow()), primary = true,
+                onClick = { if (section != PreferencesSection.APPEARANCE || appearanceProgressPresentedNow()) viewModel.saveDraft() })
+        }
     }
 }
 private fun LazyListScope.preferenceSection(key: String, title: Int) {

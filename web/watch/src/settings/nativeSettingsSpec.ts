@@ -32,6 +32,7 @@ export interface NativeSettings {
   verticalMargin: number;
   scalePercent: number;
   edgeScalingEnabled: boolean;
+  dynamicBlurEnabled: boolean;
   queueAfterLyrics: boolean;
 }
 
@@ -41,5 +42,6 @@ export const DEFAULT_NATIVE_SETTINGS: NativeSettings = {
   progressGesture: "drag", language: "system", nativeBackend: "media3", processingPath: "chain",
   artworkReadPath: "system", coverRefreshScope: "current", horizontalMargin: 0, verticalMargin: 0, scalePercent: 100,
   edgeScalingEnabled: true,
+  dynamicBlurEnabled: true,
   queueAfterLyrics: false,
 };

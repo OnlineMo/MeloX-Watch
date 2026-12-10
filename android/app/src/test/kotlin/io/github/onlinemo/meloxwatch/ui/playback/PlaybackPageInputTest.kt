@@ -689,7 +689,7 @@ class PlaybackPageInputTest {
     private enum class RotaryResult { MISSING, BINDING_FAILURE, REJECTED, SEEK_FAILURE, END, OBSOLETE_BINDING }
     private enum class SnapshotRetirement { CLOSE, INVALIDATE, CANCEL_SCOPE, OCCUPY }
 
-    private class Fixture(
+    internal class Fixture(
         owner: CoroutineScope,
         initialContext: PlaybackPageInputContext = PAGE,
         returnedBinding: QueueSeekBinding? = BINDING,
@@ -753,7 +753,7 @@ class PlaybackPageInputTest {
         }
     }
 
-    private class ControlledClient(private val ignoreBindingCancellation: Boolean, private val ignoreSeekCancellation: Boolean) {
+    internal class ControlledClient(private val ignoreBindingCancellation: Boolean, private val ignoreSeekCancellation: Boolean) {
         val binding = CompletableDeferred<QueueSeekBinding?>()
         val seekResult = CompletableDeferred<Boolean>()
         val acquireEntered = CompletableDeferred<Int>()

@@ -667,7 +667,9 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
         val entry = refreshed.entry ?: return@runAction
         currentCoroutineContext().ensureActive()
         mutableState.update { it.copy(selected = refreshed) }
-        play(entry)
+        app.directPlaybackReads.register(entry, refreshed.observation, requireNotNull(refreshed.metadata), refreshed.verifiedContentToken)
+        try { play(entry) }
+        catch (failure: Throwable) { app.directPlaybackReads.discard(entry.queueEntryId); throw failure }
     }
 
     fun discardPreview() {
