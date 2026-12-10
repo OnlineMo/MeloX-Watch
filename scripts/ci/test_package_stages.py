@@ -751,6 +751,11 @@ class PackageStageTests(unittest.TestCase):
                 package_build.run_stage('lint-build', changed_digest, self.root, self.legacy)
             changed['single_debug_graph'] = True
             changed_digest = package_build.write_state(self.root, changed)
+            with self.assertRaisesRegex(ValueError, 'cost admission'):
+                package_build.run_stage('lint-build', changed_digest, self.root, self.legacy)
+            changed['overall_limit_seconds'] = package_build.SINGLE_DEBUG_GRAPH_SECONDS
+            changed['deadline_monotonic_seconds'] = changed['started_monotonic_seconds'] + changed['overall_limit_seconds']
+            changed_digest = package_build.write_state(self.root, changed)
             with self.assertRaisesRegex(ValueError, 'reordered'):
                 package_build.run_stage('lint-build', changed_digest, self.root, self.legacy)
         self.assertEqual(self.legacy.run_gradle.call_count, 1)
