@@ -75,6 +75,7 @@ internal fun LazyListScope.watchHelpContent(
             text("help:core-local", R.string.help_local_title, R.string.help_local_body)
             text("help:core-permission", R.string.help_permissions_title, R.string.help_permissions_body)
             text("help:core-background", R.string.help_background_title, R.string.help_background_body)
+            text("help:core-volume", R.string.help_volume_title, R.string.help_volume_body)
             text("help:core-formats", R.string.help_formats_title, R.string.help_formats_body)
             watchAudioFormatsContent(state, model)
             text("help:core-files", R.string.help_files_title, R.string.help_files_body)
