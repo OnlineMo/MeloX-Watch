@@ -65,6 +65,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -110,7 +111,7 @@ class SourcesEntryLaunchersTest {
     private var displayOverride by mutableStateOf<SourcesUiState?>(null)
     private var visibleKeys = emptyList<Any>()
     private val playedPreviews = mutableListOf<QueueEntry>()
-    private val scrollDispatcher = StandardTestDispatcher()
+    private val scrollDispatcher = StandardTestDispatcher(TestCoroutineScheduler())
     private val scrollScope = CoroutineScope(SupervisorJob() + scrollDispatcher)
     private var actualList: WatchListState? = null
     private val activity: ComponentActivity get() = checkNotNull(controller).get()
@@ -257,6 +258,20 @@ class SourcesEntryLaunchersTest {
             compose.runOnUiThread { sourcesPane = true }
             compose.mainClock.advanceTimeByFrame()
             compose.waitForIdle()
+            // Await a bound viewport with a real request; only this fixture advances the independent scroll scheduler.
+            compose.waitUntil(5_000L) {
+                compose.mainClock.advanceTimeByFrame()
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                var pending = false
+                compose.runOnUiThread {
+                    actualList?.let { list ->
+                        val ready = ReflectionHelpers.getField<CompletableDeferred<*>>(list, "readyLayout")
+                        pending = ready.isCompleted && !ready.isCancelled &&
+                            ReflectionHelpers.getField<Job?>(list, "requestJob")?.isActive == true
+                    }
+                }
+                pending
+            }
             compose.runOnUiThread {
                 val list = requireNotNull(actualList)
                 val pendingScroll = requireNotNull(ReflectionHelpers.getField<Job?>(list, "requestJob"))
