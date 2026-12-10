@@ -123,7 +123,7 @@ internal object Mp4LeafAdmission {
             "uuid" -> {
                 cursor.need(16)
                 val piff = byteArrayOf(-94, 57, 79, 82, 90, -101, 79, 20, -94, 68, 108, 66, 124, 100, -115, -12)
-                admit(!piff.indices.all { cursor.bytes[cursor.position + it] == piff[it] }, MetadataAdmissionIssue.UNSUPPORTED_SURFACE)
+                admit(!piff.indices.all { cursor.bytes[cursor.position + it] == piff[it] }, MetadataAdmissionIssue.ENCRYPTED)
             }
         }
     }
@@ -218,6 +218,7 @@ internal object Mp4LeafAdmission {
             val size = cursor.count(MetadataLimits.RAW_BLOCK)
             val type = cursor.fourCc()
             admit(size >= 36 && size - 8 <= cursor.left)
+            admit(type != "enca" && type != "encv", MetadataAdmissionIssue.ENCRYPTED)
             admit(type in setOf("mp4a", "alac", "fLaC", "Opus", ".mp3"), MetadataAdmissionIssue.UNSUPPORTED_SURFACE)
             val end = start + size
             val entry = MetadataCursor(cursor.bytes, start + 16, end, cursor.work)

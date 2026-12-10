@@ -20,6 +20,7 @@ import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
 import io.github.onlinemo.meloxwatch.data.scan.ScanPhase
 import io.github.onlinemo.meloxwatch.data.scan.ScanMode
 import io.github.onlinemo.meloxwatch.ui.fileoperations.fileIssueText
+import io.github.onlinemo.meloxwatch.ui.playback.formatReadIssueText
 import io.github.onlinemo.meloxwatch.model.QueueEntry
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
@@ -71,6 +72,9 @@ internal fun LazyListScope.sourcesContent(
             }
             state.libraryIssue?.let { LibraryText(stringResource(libraryIssueText(it)), error = true) }
             state.importIssue?.let { LibraryText(stringResource(importIssueText(it)), error = true) }
+            if (state.sourceIssue != null || state.importIssue != null) state.formatReadIssue?.let {
+                LibraryText(stringResource(formatReadIssueText(it)), error = true)
+            }
             state.fileIssue?.let { LibraryText(stringResource(fileIssueText(it)), error = true) }
             state.notice?.let { LibraryText(stringResource(noticeText(it))) }
             if (state.awaitingPicker) LibraryText(stringResource(if (state.drainingPicker)
@@ -151,6 +155,11 @@ internal fun LazyListScope.sourcesContent(
                 LibraryText(metadata.title ?: selected.observation.root.displayName)
                 LibraryText(metadata.artist ?: stringResource(R.string.library_unknown_artist))
                 LibraryText(metadata.durationMs?.let(::formatDuration) ?: stringResource(R.string.probe_unknown_duration))
+                metadata.codecParameters?.let { parameters ->
+                    LibraryText("${parameters.container} · ${parameters.encoding}")
+                    LibraryText("${parameters.inputSampleRateHz} Hz · ${parameters.inputBitsPerSample} bit · ${parameters.channels}")
+                }
+                LibraryText(stringResource(R.string.formats_selection_hint))
             }
             LibraryText(stringResource(if (selected.observation.access.persistedRead == ObservedCapability.AVAILABLE)
                 R.string.library_access_persisted else R.string.library_access_temporary))

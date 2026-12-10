@@ -23,6 +23,7 @@ import io.github.onlinemo.meloxwatch.playback.resources.PlaybackDataSources
 import io.github.onlinemo.meloxwatch.playback.resources.RuntimePlaybackResources
 import io.github.onlinemo.meloxwatch.playback.resources.metadata.BoundedExtractorsFactory
 import io.github.onlinemo.meloxwatch.playback.resources.metadata.CapturedExtractorOutput
+import io.github.onlinemo.meloxwatch.playback.resources.metadata.InputAudioFormatObservation
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.lang.reflect.Proxy
@@ -144,7 +145,7 @@ class CodecReplayGainIntegrationTest {
         val first = extract(CodecFixtures.apeTags(CodecFixtures.apeOne(first = 128), fields))
         assertEquals(ReplayGainTagSource.APE, process(first, ReplayGainMode.TRACK).actual.replayGainSource)
         val next = extract(CodecFixtures.apeOne(first = 128))
-        assertNull(next.format.metadata)
+        assertNoOriginalTags(next.format)
         assertArrayEquals(next.pcm, process(next, ReplayGainMode.TRACK).bytes)
     }
 
@@ -173,7 +174,7 @@ class CodecReplayGainIntegrationTest {
         val bytes = CodecFixtures.apeTags(plain, fields)
         ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(32, bytes.size - plain.size)
         val capture = extract(bytes)
-        assertNull(capture.format.metadata)
+        assertNoOriginalTags(capture.format)
         assertArrayEquals(capture.pcm, process(capture, ReplayGainMode.TRACK).bytes)
     }
 
@@ -190,6 +191,13 @@ class CodecReplayGainIntegrationTest {
         val pcm: ByteArray,
         val headers: Map<String, List<String>>,
     )
+
+    private fun assertNoOriginalTags(format: Format) {
+        val metadata = format.metadata ?: return
+        // F-055 可保存独立输入观察；原标签仍须零条，不允许旧增益或任意新条目借入。
+        assertTrue(metadata.length() <= 1)
+        assertTrue((0 until metadata.length()).all { metadata[it] is InputAudioFormatObservation })
+    }
 
     private fun extract(
         bytes: ByteArray,

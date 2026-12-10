@@ -21,7 +21,7 @@
     <string name="help_background_title">Playback in the background</string>
     <string name="help_background_body">The media service continues playback when you leave a page or turn off the screen. Headphone disconnection or an unsafe output pauses playback. Changing backend saves the position and releases the previous player, then restores paused. Check system app and media permissions if the device restricts background playback.</string>
     <string name="help_formats_title">Files and playback backends</string>
-    <string name="help_formats_body">Common types include MP3, AAC, M4A, FLAC, WAV and Ogg; encoding and output depend on the device and backend. The Media3 path provides APE 3990 Fast/Normal PCM16 and uncompressed DSF/DFF DSD64 converted to PCM16/88200. Other combinations such as high compression APE and DST report unsupported. Conversion preserves the original audio.</string>
+    <string name="help_formats_body">The rows below distinguish actual containers and encodings, implemented paths and saved observations. A filename, media-type label or installed decoder list does not establish support. Local playback performs no automatic online conversion and preserves the original audio.</string>
     <string name="help_files_title">Managing files</string>
     <string name="help_files_body">Removing an index entry, removing a playlist member and deleting an original file are separate actions. Deletion, renaming, moving and tag writes each preview their effects for confirmation. Segments sharing a whole track appear together. Moving across sources verifies the copy before source deletion is confirmed. Cache cleanup preserves music, favorites and playlists.</string>
     <string name="help_fonts_title">Fonts and media</string>

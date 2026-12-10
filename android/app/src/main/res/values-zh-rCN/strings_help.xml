@@ -21,7 +21,7 @@
     <string name="help_background_title">播放与后台</string>
     <string name="help_background_body">音乐通过媒体服务在离开页面或熄屏后继续播放。耳机断开或输出不安全时暂停。换后端先保存位置并释放旧内核，恢复时保持暂停；若设备限制后台播放，可检查系统的应用与媒体权限。</string>
     <string name="help_formats_title">文件格式与后端</string>
-    <string name="help_formats_body">常见类型包括 MP3、AAC、M4A、FLAC、WAV 和 Ogg，具体编码与输出取决于当前设备和后端。Media3 路径提供 APE 3990 Fast/Normal PCM16，以及未压缩 DSF/DFF DSD64 转 PCM16/88200。高压缩 APE、DST 等其它组合会说明不支持；转换不会修改原音频。</string>
+    <string name="help_formats_body">下列行区分实际容器与编码、已实现路径和已保存观察。文件后缀、媒体类型标签或已安装解码器列表不证明已支持；本地播放不自动联网转码，保留原音频。</string>
     <string name="help_files_title">管理文件</string>
     <string name="help_files_body">移出索引、移除歌单成员与删除原文件是独立操作。删除、重命名、移动及标签写回均有单独的影响确认。共享整轨的分段会一起列入影响范围。跨来源移动先核验副本再确认删源；清理缓存保留音乐、收藏和歌单。</string>
     <string name="help_fonts_title">字体与素材</string>

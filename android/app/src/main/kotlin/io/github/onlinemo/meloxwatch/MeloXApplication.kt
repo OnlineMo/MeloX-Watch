@@ -13,6 +13,8 @@ import io.github.onlinemo.meloxwatch.data.about.DiagnosticArea
 import io.github.onlinemo.meloxwatch.data.about.DiagnosticCode
 import io.github.onlinemo.meloxwatch.data.about.ProjectUpdateSource
 import io.github.onlinemo.meloxwatch.data.about.SafeDiagnosticsStore
+import io.github.onlinemo.meloxwatch.data.formats.AudioFormatObservation
+import io.github.onlinemo.meloxwatch.data.formats.AudioFormatObservationStore
 import io.github.onlinemo.meloxwatch.data.backup.BackupCoordinator
 import io.github.onlinemo.meloxwatch.data.backup.BackupDocuments
 import io.github.onlinemo.meloxwatch.data.backup.BackupException
@@ -132,6 +134,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -165,6 +168,57 @@ class MeloXApplication : Application() {
     internal val appLicenses by lazy { AppLicenseRepository(assets) }
     internal val localArtifactDocuments by lazy { LocalArtifactDocuments(this, localProviderIo) }
     internal val projectUpdates by lazy { ProjectUpdateSource(boundedHttpGets) }
+    internal val audioFormats by lazy { AudioFormatObservationStore(this) }
+    private val audioFormatQueue = Channel<AudioFormatObservation>(8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val audioFormatRecordingLock = Any()
+    private var audioFormatRecordingStarted = false
+    private val mutableAudioFormatObservation = MutableStateFlow<AudioFormatObservation?>(null)
+    internal val audioFormatObservation = mutableAudioFormatObservation.asStateFlow()
+
+    internal fun recordAudioFormatObservation(observation: AudioFormatObservation?) {
+        mutableAudioFormatObservation.value = observation
+        if (observation == null) return
+        audioFormatQueue.trySend(observation)
+        synchronized(audioFormatRecordingLock) {
+            if (audioFormatRecordingStarted) return
+            audioFormatRecordingStarted = true
+            applicationScopeOwner.value.launch(Dispatchers.IO) {
+                // 同版本的开发 APK 可以不同；只有实际安装字节的摘要才能分开旧构建观察。
+                val hash = try { installedApkSha256() }
+                catch (failure: CancellationException) { throw failure }
+                catch (_: Exception) { null }
+                for (record in audioFormatQueue) {
+                    val bound = record.copy(environment = record.environment.copy(apkSha256 = hash))
+                    try { audioFormats.record(bound) }
+                    catch (failure: CancellationException) { throw failure }
+                    catch (_: Exception) { /* 观察存储失效保留原件，不能中断或重试播放。 */ }
+                    if (mutableAudioFormatObservation.value == record) mutableAudioFormatObservation.value = bound
+                }
+            }
+        }
+    }
+
+    private suspend fun installedApkSha256(): String? {
+        val context = currentCoroutineContext()
+        val source = java.io.File(applicationInfo.sourceDir ?: return null)
+        val length = source.length()
+        if (length !in 1L..128L * 1024L * 1024L) return null
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        var total = 0L
+        source.inputStream().use { input ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                context.ensureActive()
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (count == 0 || total + count > length) return null
+                digest.update(buffer, 0, count)
+                total += count
+            }
+        }
+        if (total != length || source.length() != length) return null
+        return digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }
+    }
 
     internal fun recordDiagnostic(area: DiagnosticArea, code: DiagnosticCode) {
         diagnosticQueue.trySend(area to code)
@@ -242,6 +296,7 @@ class MeloXApplication : Application() {
         if (lyricsEntryRuntime.isInitialized()) lyricsEntryRuntime.value.close()
         if (localProviderIoOwner.isInitialized()) localProviderIoOwner.value.closeFailureReceipts()
         diagnosticQueue.close()
+        audioFormatQueue.close()
         if (applicationScopeOwner.isInitialized()) applicationScopeOwner.value.cancel()
         try { closeOnlineResources() } finally { super.onTerminate() }
     }

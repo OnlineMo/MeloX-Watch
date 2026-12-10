@@ -28,7 +28,10 @@ internal class CodecPcmResponseHeaders(
 @UnstableApi
 internal class CodecPcmObservation(private val observed: LocalCodecFormat, private val metadata: Metadata?) {
     fun metadataFor(format: Format): Metadata? =
-        metadata.takeIf {
+        metadata.takeIf { formatFor(format) != null }
+
+    fun formatFor(format: Format): LocalCodecFormat? =
+        observed.takeIf {
             format.sampleMimeType == MimeTypes.AUDIO_RAW && format.pcmEncoding == C.ENCODING_PCM_16BIT &&
                 format.sampleRate == observed.pcm.sampleRate && format.channelCount == observed.pcm.channels
         }

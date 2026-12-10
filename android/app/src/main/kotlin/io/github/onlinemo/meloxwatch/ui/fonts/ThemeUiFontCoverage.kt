@@ -5,6 +5,9 @@ import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontException
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontIssue
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontLimits
+import io.github.onlinemo.meloxwatch.data.formats.AudioAbi
+import io.github.onlinemo.meloxwatch.data.formats.AudioContainer
+import io.github.onlinemo.meloxwatch.data.formats.AudioEncoding
 import java.text.NumberFormat
 import java.util.Collections
 import java.util.ConcurrentModificationException
@@ -61,6 +64,9 @@ suspend fun themeUiFontCoverage(
     currentText.issue?.let { throw LyricsFontException(it) }
     val text = FontCoverageBuilder()
     text.append("0123456789 +-.,:/()%")
+    text.append(AudioContainer.entries.joinToString(" ") { it.name })
+    text.append(AudioEncoding.entries.joinToString(" ") { it.name })
+    text.append(AudioAbi.entries.joinToString(" ") { it.name })
     val locale = if (resources.configuration.locales.isEmpty) Locale.ROOT else resources.configuration.locales[0]
     val numbers = NumberFormat.getNumberInstance(locale)
     for (digit in 0..9) text.append(numbers.format(digit.toLong()))
@@ -469,6 +475,53 @@ private val UI_STRING_IDS = intArrayOf(
     R.string.help_first_use,
     R.string.help_fonts_body,
     R.string.help_fonts_title,
+    R.string.formats_backend,
+    R.string.formats_backend_unavailable,
+    R.string.formats_build,
+    R.string.formats_channels,
+    R.string.formats_compressed_bits,
+    R.string.formats_contract,
+    R.string.formats_current,
+    R.string.formats_current_unknown,
+    R.string.formats_error_container,
+    R.string.formats_error_encoding,
+    R.string.formats_error_encrypted,
+    R.string.formats_error_input_limit,
+    R.string.formats_error_low_power,
+    R.string.formats_error_malformed,
+    R.string.formats_error_parameters,
+    R.string.formats_error_unidentified,
+    R.string.formats_extracted,
+    R.string.formats_implemented_pcm,
+    R.string.formats_input_bits,
+    R.string.formats_input_rate,
+    R.string.formats_media3_pcm,
+    R.string.formats_media3_platform,
+    R.string.formats_output,
+    R.string.formats_outside_boundary,
+    R.string.formats_parameters_unknown,
+    R.string.formats_paths,
+    R.string.formats_pcm,
+    R.string.formats_selection_hint,
+    R.string.formats_uncompressed,
+    R.string.formats_personal,
+    R.string.formats_platform_decoder,
+    R.string.formats_playback_observed,
+    R.string.formats_profile,
+    R.string.formats_profile_actual,
+    R.string.formats_rate_actual,
+    R.string.formats_read_records,
+    R.string.formats_record_failure,
+    R.string.formats_records,
+    R.string.formats_records_empty,
+    R.string.formats_records_scope,
+    R.string.formats_route_boundary,
+    R.string.formats_speaker,
+    R.string.formats_system_custom_unavailable,
+    R.string.formats_system_platform,
+    R.string.formats_unknown,
+    R.string.formats_unverified,
+    R.string.formats_validation_version,
     R.string.help_formats_body,
     R.string.help_formats_title,
     R.string.help_guide,

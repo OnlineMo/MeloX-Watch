@@ -30,6 +30,7 @@ import io.github.onlinemo.meloxwatch.playback.route.OutputSelectionRequest
 import io.github.onlinemo.meloxwatch.playback.route.ServiceOutputSelection
 import io.github.onlinemo.meloxwatch.playback.route.AndroidPlaybackOutputDevices
 import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputDevices
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputKind
 import io.github.onlinemo.meloxwatch.playback.route.ServicePlaybackOutputSafety
 import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeResult
 import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeSetRequest
@@ -41,6 +42,14 @@ import io.github.onlinemo.meloxwatch.playback.route.ServiceMediaVolume
 import io.github.onlinemo.meloxwatch.playback.route.ServiceMediaVolumeIssue
 import io.github.onlinemo.meloxwatch.playback.resources.PlaybackDataSources
 import io.github.onlinemo.meloxwatch.playback.resources.metadata.BoundedExtractorsFactory
+import io.github.onlinemo.meloxwatch.playback.resources.metadata.InputAudioFormatObservation
+import io.github.onlinemo.meloxwatch.data.about.AppVersion
+import io.github.onlinemo.meloxwatch.data.formats.AudioAbi
+import io.github.onlinemo.meloxwatch.data.formats.AudioFormatEnvironment
+import io.github.onlinemo.meloxwatch.data.formats.AudioFormatObservation
+import io.github.onlinemo.meloxwatch.data.formats.AudioFormatObservationStage
+import io.github.onlinemo.meloxwatch.data.formats.AudioOutputRoute
+import io.github.onlinemo.meloxwatch.BuildConfig
 import io.github.onlinemo.meloxwatch.playback.resources.NoAutomaticPlaybackLoadRetry
 import io.github.onlinemo.meloxwatch.playback.resources.RuntimePlaybackResources
 import io.github.onlinemo.meloxwatch.playback.dsp.DspRuntime
@@ -85,6 +94,7 @@ internal class ServicePlaybackOwner(
     private val mayCreateBackend: () -> Boolean = { true },
     private val dspRuntime: DspRuntime = DspRuntime(),
     outputDevices: PlaybackOutputDevices = AndroidPlaybackOutputDevices(context.applicationContext, Handler(Looper.getMainLooper())),
+    private val onFormatObservation: (AudioFormatObservation?) -> Unit = {},
 ) {
     private class Backend(
         val kind: PlaybackBackendKind,
@@ -166,6 +176,10 @@ internal class ServicePlaybackOwner(
     private var closingBackends: List<Backend> = emptyList()
     private var closingPreferenceObserver: Job? = null
     private var preferencesInitialized = false
+    private var currentFormatObservation: AudioFormatObservation? = null
+    private val formatBuild = AppVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong())
+    private val formatApi = Build.VERSION.SDK_INT
+    private val formatAbi = AudioAbi.fromAndroidAbi(Build.SUPPORTED_ABIS.firstOrNull())
     var currentPreferences: UserPreferences = UserPreferences()
         private set
     private val focus = try { PlaybackAudioFocusOwner(applicationContext,
@@ -395,6 +409,7 @@ internal class ServicePlaybackOwner(
         attempt(pausedBackend::release)
         attempt(dataSources::close)
         dspRuntime.unavailable(DspRuntimeIssue.CLOSED)
+        publishFormatObservation(null)
         _state.value = _state.value.copy(actualBackend = null, switching = false, issue = PlaybackBackendIssue.CLOSED,
             gaplessAvailable = false, generation = _state.value.generation + 1L)
         failure?.let { throw it }
@@ -615,6 +630,7 @@ internal class ServicePlaybackOwner(
             }
             override fun onPlayerError(error: PlaybackException) {
                 if (isCurrent(backend, generation)) {
+                    publishFormatObservation(null)
                     backend.route.setPlaybackActive(false)
                     refreshRouteState()
                     focus.userPause()
@@ -630,7 +646,10 @@ internal class ServicePlaybackOwner(
             }
 
             override fun onEvents(player: Player, events: Player.Events) {
-                if (isCurrent(backend, generation)) updateRouteGate(backend)
+                if (isCurrent(backend, generation)) {
+                    updateRouteGate(backend)
+                    updateFormatObservation(backend)
+                }
             }
         }
         observer = listener
@@ -646,6 +665,7 @@ internal class ServicePlaybackOwner(
     }
 
     private fun unbindObserver() {
+        publishFormatObservation(null)
         outputSafety.bindBackend(null)
         speedObserver?.cancel()
         speedObserver = null
@@ -693,6 +713,48 @@ internal class ServicePlaybackOwner(
             observationFailed = current && observed?.failed == true,
             endOfStreamDraining = current && observed?.endOfStreamDraining == true,
             confirmedInactive = playing && current && observed?.confirmedInactive == true)
+        if (current && backend != null) updateFormatObservation(backend)
+    }
+
+    private fun updateFormatObservation(backend: Backend) {
+        if (!hasUsableBackend || active !== backend || backend.system != null || backend.player.playerError != null) {
+            publishFormatObservation(null)
+            return
+        }
+        val uri = backend.player.currentMediaItem?.localConfiguration?.uri?.takeIf { it.scheme == "content" }
+            ?: run { publishFormatObservation(null); return }
+        val groups = backend.player.currentTracks.groups
+        if (groups.size > 64) { publishFormatObservation(null); return }
+        var observation: InputAudioFormatObservation? = null
+        for (group in groups) {
+            if (group.type != C.TRACK_TYPE_AUDIO || group.length > 32) continue
+            for (index in 0 until group.length) {
+                if (!group.isTrackSelected(index)) continue
+                val metadata = group.getTrackFormat(index).metadata ?: continue
+                if (metadata.length() > 256) continue
+                for (entry in 0 until metadata.length()) {
+                    val found = metadata[entry] as? InputAudioFormatObservation ?: continue
+                    if (found.forSource(uri) == null) continue
+                    if (observation != null) { publishFormatObservation(null); return }
+                    observation = found
+                }
+            }
+        }
+        val parameters = observation?.forSource(uri) ?: run { publishFormatObservation(null); return }
+        val outputKind = outputSafety.actualOutputKind()
+        val stage = if (backend.player.isPlaying && outputSafety.state.value.actualOutputKnown &&
+            outputKind != PlaybackOutputKind.UNKNOWN)
+            AudioFormatObservationStage.PLAYBACK_STATE_OBSERVED else AudioFormatObservationStage.EXTRACTED
+        val route = if (stage == AudioFormatObservationStage.PLAYBACK_STATE_OBSERVED)
+            AudioOutputRoute.valueOf(outputKind.name) else AudioOutputRoute.UNKNOWN
+        publishFormatObservation(AudioFormatObservation(parameters,
+            AudioFormatEnvironment(formatBuild, formatApi, formatAbi, backend.kind, route), stage))
+    }
+
+    private fun publishFormatObservation(observation: AudioFormatObservation?) {
+        if (currentFormatObservation == observation) return
+        currentFormatObservation = observation
+        onFormatObservation(observation)
     }
 
     private fun unavailableMediaVolume() = MediaVolumeResult(null, ServiceMediaVolumeIssue.UNAVAILABLE)

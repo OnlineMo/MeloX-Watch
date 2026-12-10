@@ -17,6 +17,13 @@ internal class ServicePlaybackOutputSafety(
 
     private val mutableState = MutableStateFlow(PlaybackOutputSafetyState())
     val state = mutableState.asStateFlow()
+
+    /** 复用已核实的实际输出与设备表，仅投影匿名类别，不触发平台读取。 */
+    fun actualOutputKind(): PlaybackOutputKind {
+        checkMain()
+        return if (!closed && routeArmed && !routeDraining && !routeInactive && expectedOutputValid())
+            lastOutput?.kind ?: PlaybackOutputKind.UNKNOWN else PlaybackOutputKind.UNKNOWN
+    }
     private var backend: Any? = null
     private var epoch = Any()
     private var removal: RoutingListenerRemoval? = null

@@ -17,6 +17,7 @@ import io.github.onlinemo.meloxwatch.data.about.ProjectUpdateException
 import io.github.onlinemo.meloxwatch.data.about.ProjectUpdateIssue
 import io.github.onlinemo.meloxwatch.data.about.ProjectUpdateState
 import io.github.onlinemo.meloxwatch.data.about.SafeDiagnosticEvent
+import io.github.onlinemo.meloxwatch.data.formats.AudioFormatObservation
 import io.github.onlinemo.meloxwatch.data.local.LocalArtifactDocumentDestination
 import io.github.onlinemo.meloxwatch.data.local.LocalArtifactException
 import io.github.onlinemo.meloxwatch.data.local.LocalArtifactIssue
@@ -62,6 +63,9 @@ data class AboutUiState(
     val licenseId: String? = null,
     val licenseLines: List<String> = emptyList(),
     val diagnostics: List<SafeDiagnosticEvent> = emptyList(),
+    val formats: List<AudioFormatObservation> = emptyList(),
+    val currentFormat: AudioFormatObservation? = null,
+    val formatReadFailed: Boolean = false,
     val pickerRequest: String? = null,
     val waitingForPicker: Boolean = false,
 ) {
@@ -91,6 +95,7 @@ class AboutViewModel internal constructor(
     private var presentation = Any()
     private var storeJob: Job? = null
     private var readJob: Job? = null
+    private var formatObserver: Job? = null
     private var readTicket: Any? = null
     private var updateJob: Job? = null
     private var updateTicket: Any? = null
@@ -423,13 +428,24 @@ class AboutViewModel internal constructor(
     private fun loadPage() {
         cancelReads()
         val page = _state.value.page
-        if (page !in setOf(HelpPage.LICENSES, HelpPage.LICENSE_TEXT, HelpPage.DIAGNOSTICS)) return
+        if (page == HelpPage.CORE_HELP) {
+            formatObserver = viewModelScope.launch {
+                app.audioFormatObservation.collect { current ->
+                    if (visible && _state.value.page == HelpPage.CORE_HELP) _state.update { it.copy(currentFormat = current) }
+                }
+            }
+        }
+        if (page !in setOf(HelpPage.CORE_HELP, HelpPage.LICENSES, HelpPage.LICENSE_TEXT, HelpPage.DIAGNOSTICS)) return
         val ticket = Any()
         readTicket = ticket
         _state.update { it.copy(reading = true) }
         readJob = viewModelScope.launch {
             try {
                 when (page) {
+                    HelpPage.CORE_HELP -> {
+                        val records = app.audioFormats.read()
+                        if (readTicket === ticket && visible) _state.update { it.copy(formats = records, formatReadFailed = false) }
+                    }
                     HelpPage.LICENSES -> {
                         val entries = app.appLicenses.entries()
                         if (readTicket === ticket && visible) _state.update { it.copy(licenses = entries) }
@@ -467,8 +483,8 @@ class AboutViewModel internal constructor(
             } catch (failure: CancellationException) {
                 throw failure
             } catch (_: Exception) {
-                if (readTicket === ticket && visible) _state.update { it.copy(feedback =
-                    if (page == HelpPage.DIAGNOSTICS) HelpFeedback.IO else HelpFeedback.LICENSE_UNAVAILABLE) }
+                if (readTicket === ticket && visible) _state.update { if (page == HelpPage.CORE_HELP) it.copy(formatReadFailed = true)
+                    else it.copy(feedback = if (page == HelpPage.DIAGNOSTICS) HelpFeedback.IO else HelpFeedback.LICENSE_UNAVAILABLE) }
             } finally {
                 if (readTicket === ticket) {
                     readTicket = null
@@ -480,6 +496,8 @@ class AboutViewModel internal constructor(
     }
 
     private fun cancelReads() {
+        formatObserver?.cancel()
+        formatObserver = null
         readTicket = null
         readJob?.cancel()
         readJob = null
