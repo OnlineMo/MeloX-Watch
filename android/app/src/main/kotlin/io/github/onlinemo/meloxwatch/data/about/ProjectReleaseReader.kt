@@ -29,8 +29,18 @@ internal object ProjectReleaseReader {
     private val sha256Pattern = Regex("[0-9a-f]{64}")
     private val sha1Pattern = Regex("[0-9a-f]{40}")
 
-    fun catalog(bytes: ByteArray, checkCancelled: () -> Unit = {}): ProjectReleaseEntry = checked {
-        val releases = (StrictJson.decode(bytes, bounds, checkCancelled) as? JsonArray)?.values ?: invalid()
+    fun catalog(
+        bytes: ByteArray,
+        checkCancelled: () -> Unit = {},
+        excludeFirstPreview: Boolean = false,
+    ): ProjectReleaseEntry = checked {
+        val rawReleases = (StrictJson.decode(bytes, bounds, checkCancelled) as? JsonArray)?.values ?: invalid()
+        require(rawReleases.size <= 5)
+        // 已知实验预览不进入正式双包协议；其它条目仍执行原来的完整校验。
+        val releases = if (excludeFirstPreview) rawReleases.filterNot { raw ->
+            checkCancelled()
+            text(objectValue(raw)["tag_name"], 33) == ProjectChannels.FIRST_PREVIEW_TAG
+        } else rawReleases
         if (releases.isEmpty()) throw ProjectUpdateException(ProjectUpdateIssue.NO_RELEASE)
         require(releases.size <= 5)
         val accepted = releases.map { raw ->

@@ -221,10 +221,10 @@ class AboutViewModel internal constructor(
         _state.update { it.copy(updates = ProjectUpdateState.Checking) }
         updateJob = viewModelScope.launch {
             try {
-                val release = app.projectUpdates.check(_state.value.version)
+                val checked = app.projectUpdates.check(_state.value.version)
                 if (updateTicket === ticket && visible && _state.value.page == HelpPage.UPDATE) {
-                    _state.update { it.copy(updates = ProjectUpdateState.Checked(release,
-                        release.version != it.version, System.currentTimeMillis())) }
+                    _state.update { it.copy(updates = ProjectUpdateState.Checked(checked.release,
+                        checked.hasUpdate, System.currentTimeMillis(), checked.comparison)) }
                 }
             } catch (failure: CancellationException) {
                 throw failure

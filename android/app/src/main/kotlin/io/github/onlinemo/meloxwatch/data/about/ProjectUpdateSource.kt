@@ -7,15 +7,21 @@ import io.github.onlinemo.meloxwatch.data.network.NetworkException
 import io.github.onlinemo.meloxwatch.data.network.NetworkIssue
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** 显式检查只获取发布摘要；无后台任务、下载APK、安装Intent、Cookie或账户凭据。 */
-internal class ProjectUpdateSource(private val http: BoundedHttpGetClient) {
-    suspend fun check(current: AppVersion): ProjectReleaseSummary = withContext(Dispatchers.IO) {
+internal class ProjectUpdateSource(
+    private val http: BoundedHttpGetClient,
+    private val previewChannel: Boolean = false,
+    private val installedApkSha256: suspend (() -> Unit) -> String? = { null },
+) {
+    suspend fun check(current: AppVersion): ProjectUpdateCheck = withContext(Dispatchers.IO) {
         val started = System.nanoTime()
         val context = currentCoroutineContext()
         fun cancelled() {
@@ -60,11 +66,29 @@ internal class ProjectUpdateSource(private val http: BoundedHttpGetClient) {
             throw ProjectUpdateException(ProjectUpdateIssue.UNTRUSTED_SOURCE)
         }
         try {
-            val entry = ProjectReleaseReader.catalog(fetch(CATALOG_URL, false), ::cancelled)
+            val catalog = fetch(CATALOG_URL, false)
+            val preview = if (previewChannel) ProjectPreviewReleaseReader.catalog(catalog, ::cancelled) else null
+            if (preview != null) {
+                val remaining = OPERATION_TIMEOUT_MS - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                if (remaining <= 0) throw ProjectUpdateException(ProjectUpdateIssue.TIMEOUT)
+                val hash = try {
+                    withTimeoutOrNull(remaining) { installedApkSha256(::cancelled) }
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: ProjectUpdateException) {
+                    throw failure
+                } catch (_: Exception) {
+                    null
+                }
+                cancelled()
+                return@withContext ProjectUpdateCheck(preview, comparePreviewBuild(preview, current, hash))
+            }
+            val entry = ProjectReleaseReader.catalog(catalog, ::cancelled, excludeFirstPreview = true)
             val candidate = fetch(entry.candidateUrl, true)
             val publication = fetch(entry.publicationUrl, true)
             cancelled()
-            ProjectReleaseReader.published(entry, candidate, publication, current, ::cancelled)
+            val release = ProjectReleaseReader.published(entry, candidate, publication, current, ::cancelled)
+            ProjectUpdateCheck(release, if (release.version != current) ProjectUpdateComparison.AVAILABLE else ProjectUpdateComparison.CURRENT)
         } catch (failure: NetworkException) {
             val issue = when (failure.issue) {
                 NetworkIssue.BUSY -> ProjectUpdateIssue.BUSY

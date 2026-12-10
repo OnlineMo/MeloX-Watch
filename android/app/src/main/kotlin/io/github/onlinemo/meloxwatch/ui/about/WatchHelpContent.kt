@@ -11,6 +11,7 @@ import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.about.DiagnosticCode
 import io.github.onlinemo.meloxwatch.data.about.ProjectChannels
 import io.github.onlinemo.meloxwatch.data.about.ProjectUpdateIssue
+import io.github.onlinemo.meloxwatch.data.about.ProjectUpdateComparison
 import io.github.onlinemo.meloxwatch.data.about.ProjectUpdateState
 import io.github.onlinemo.meloxwatch.model.PrivacyNoticeChoice
 import io.github.onlinemo.meloxwatch.model.HelpPreferenceLimits
@@ -207,7 +208,12 @@ private fun LazyListScope.updates(state: AboutUiState, model: AboutViewModel, on
         }
         is ProjectUpdateState.Checked -> {
             item("help:update-result") {
-                WatchText(stringResource(if (status.hasUpdate) R.string.help_update_available else R.string.help_update_current,
+                val label = when (status.comparison) {
+                    ProjectUpdateComparison.DIFFERENT_PREVIEW -> R.string.help_update_preview_different
+                    ProjectUpdateComparison.UNKNOWN_PREVIEW -> R.string.help_update_preview_unknown
+                    else -> if (status.hasUpdate) R.string.help_update_available else R.string.help_update_current
+                }
+                WatchText(stringResource(label,
                     status.release.version.name), primary = true)
                 WatchText(timestamp(status.checkedAtEpochMs))
                 if (status.release.prerelease) WatchText(stringResource(R.string.help_update_prerelease))

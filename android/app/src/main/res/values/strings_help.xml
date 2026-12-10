@@ -46,6 +46,8 @@
     <string name="help_update_checking">Checking project release records…</string>
     <string name="help_update_available">Version %1$s is available</string>
     <string name="help_update_current">You are on version %1$s</string>
+    <string name="help_update_preview_different">A different preview build of %1$s is published</string>
+    <string name="help_update_preview_unknown">Preview %1$s is verified; the installed build could not be compared</string>
     <string name="help_update_prerelease">This is a prerelease.</string>
     <string name="help_update_release_page">Open project release page</string>
     <string name="help_update_check">Check for updates</string>

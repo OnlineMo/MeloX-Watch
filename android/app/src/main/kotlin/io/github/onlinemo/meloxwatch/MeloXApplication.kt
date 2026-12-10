@@ -12,6 +12,7 @@ import io.github.onlinemo.meloxwatch.data.about.AppLicenseRepository
 import io.github.onlinemo.meloxwatch.data.about.DiagnosticArea
 import io.github.onlinemo.meloxwatch.data.about.DiagnosticCode
 import io.github.onlinemo.meloxwatch.data.about.ProjectUpdateSource
+import io.github.onlinemo.meloxwatch.data.about.ProjectChannels
 import io.github.onlinemo.meloxwatch.data.about.SafeDiagnosticsStore
 import io.github.onlinemo.meloxwatch.data.formats.AudioFormatObservation
 import io.github.onlinemo.meloxwatch.data.formats.AudioFormatObservationStore
@@ -167,7 +168,11 @@ class MeloXApplication : Application() {
     internal val diagnostics by lazy { SafeDiagnosticsStore(this) }
     internal val appLicenses by lazy { AppLicenseRepository(assets) }
     internal val localArtifactDocuments by lazy { LocalArtifactDocuments(this, localProviderIo) }
-    internal val projectUpdates by lazy { ProjectUpdateSource(boundedHttpGets) }
+    internal val projectUpdates by lazy { ProjectUpdateSource(boundedHttpGets,
+        previewChannel = packageName == ProjectChannels.WATCH_PREVIEW_PACKAGE,
+        installedApkSha256 = ::installedApkSha256) }
+    private val installedApkHashMutex = Mutex()
+    private var installedApkHashCache: InstalledApkHash? = null
     internal val audioFormats by lazy { AudioFormatObservationStore(this) }
     private val audioFormatQueue = Channel<AudioFormatObservation>(8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val audioFormatRecordingLock = Any()
@@ -198,27 +203,42 @@ class MeloXApplication : Application() {
         }
     }
 
-    private suspend fun installedApkSha256(): String? {
-        val context = currentCoroutineContext()
-        val source = java.io.File(applicationInfo.sourceDir ?: return null)
-        val length = source.length()
-        if (length !in 1L..128L * 1024L * 1024L) return null
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        var total = 0L
-        source.inputStream().use { input ->
-            val buffer = ByteArray(16 * 1024)
-            while (true) {
-                context.ensureActive()
-                val count = input.read(buffer)
-                if (count < 0) break
-                if (count == 0 || total + count > length) return null
-                digest.update(buffer, 0, count)
-                total += count
+    private suspend fun installedApkSha256(checkCancelled: () -> Unit = {}): String? = withContext(Dispatchers.IO) {
+        installedApkHashMutex.withLock {
+            val context = currentCoroutineContext()
+            context.ensureActive()
+            checkCancelled()
+            val source = java.io.File(applicationInfo.sourceDir ?: return@withLock null)
+            val length = source.length()
+            val modified = source.lastModified()
+            if (length !in 1L..128L * 1024L * 1024L) return@withLock null
+            // 平台安装文件在进程内保持不变；路径和 stat 键变化时才重新读取，不持久化私有路径。
+            installedApkHashCache?.takeIf { it.sourcePath == source.absolutePath && it.bytes == length && it.modified == modified }
+                ?.let { return@withLock it.sha256 }
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            source.inputStream().use { input ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    context.ensureActive()
+                    checkCancelled()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (count == 0 || total + count > length) return@withLock null
+                    digest.update(buffer, 0, count)
+                    total += count
+                }
             }
+            context.ensureActive()
+            checkCancelled()
+            if (total != length || source.length() != length || source.lastModified() != modified) return@withLock null
+            val hash = digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }
+            installedApkHashCache = InstalledApkHash(source.absolutePath, length, modified, hash)
+            hash
         }
-        if (total != length || source.length() != length) return null
-        return digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }
     }
+
+    private class InstalledApkHash(val sourcePath: String, val bytes: Long, val modified: Long, val sha256: String)
 
     internal fun recordDiagnostic(area: DiagnosticArea, code: DiagnosticCode) {
         diagnosticQueue.trySend(area to code)

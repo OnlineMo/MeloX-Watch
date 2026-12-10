@@ -46,6 +46,8 @@
     <string name="help_update_checking">正在检查项目发布记录…</string>
     <string name="help_update_available">可用版本 %1$s</string>
     <string name="help_update_current">当前已是 %1$s</string>
+    <string name="help_update_preview_different">项目已发布不同的 %1$s 预览构建</string>
+    <string name="help_update_preview_unknown">已核验预览 %1$s，暂无法比较安装构建</string>
     <string name="help_update_prerelease">这是预发布版本。</string>
     <string name="help_update_release_page">打开项目发布页</string>
     <string name="help_update_check">检查更新</string>
