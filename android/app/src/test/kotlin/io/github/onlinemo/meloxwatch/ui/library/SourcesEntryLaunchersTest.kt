@@ -5,11 +5,32 @@ import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.os.Bundle
 import android.os.Looper
+import android.os.Parcel
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -18,13 +39,33 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.onlinemo.meloxwatch.MeloXApplication
+import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.backup.BackupStartupState
+import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
 import io.github.onlinemo.meloxwatch.data.local.FixtureAudioProvider
 import io.github.onlinemo.meloxwatch.data.local.fixtureAudioProvider
+import io.github.onlinemo.meloxwatch.model.QueueEntry
+import io.github.onlinemo.meloxwatch.model.ScreenShape
+import io.github.onlinemo.meloxwatch.ui.ProbePageContent
+import io.github.onlinemo.meloxwatch.ui.ProbePaneTransition
+import io.github.onlinemo.meloxwatch.ui.ProbeTheme
+import io.github.onlinemo.meloxwatch.ui.watch.WatchText
+import io.github.onlinemo.meloxwatch.ui.watch.WatchListState
+import io.github.onlinemo.meloxwatch.ui.watch.WatchRowEdgeContext
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchRowEdgeContext
+import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchListState
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,16 +82,19 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 import org.robolectric.shadows.ShadowActivity
 import org.robolectric.shadows.ShadowMediaMetadataRetriever
 import org.robolectric.shadows.util.DataSource
+import org.robolectric.util.ReflectionHelpers
 
 /** Real registration/dispatch with production Sources reads; Main/Window and native audio remain device gates. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], manifest = Config.NONE, application = MeloXApplication::class,
     qualifiers = "en-rUS-w192dp-h192dp-round-mdpi")
 @LooperMode(LooperMode.Mode.PAUSED)
+@OptIn(ExperimentalCoroutinesApi::class)
 class SourcesEntryLaunchersTest {
     @get:Rule val compose = createEmptyComposeRule()
     private lateinit var app: MeloXApplication
@@ -61,6 +105,15 @@ class SourcesEntryLaunchersTest {
     private var controller: ActivityController<ComponentActivity>? = null
     private var currentActivity: ComponentActivity? = null
     private val launchers = AtomicReference<SourcesEntryLaunchers?>()
+    private var testSourcesList by mutableStateOf(false)
+    private var sourcesPane by mutableStateOf(true)
+    private var commandPending by mutableStateOf(false)
+    private var displayOverride by mutableStateOf<SourcesUiState?>(null)
+    private var visibleKeys = emptyList<Any>()
+    private val playedPreviews = mutableListOf<QueueEntry>()
+    private val scrollDispatcher = StandardTestDispatcher(TestCoroutineScheduler())
+    private val scrollScope = CoroutineScope(SupervisorJob() + scrollDispatcher)
+    private var actualList: WatchListState? = null
     private val activity: ComponentActivity get() = checkNotNull(controller).get()
 
     @Before
@@ -91,6 +144,7 @@ class SourcesEntryLaunchersTest {
             currentActivity = null
             store.clear()
         }
+        scrollScope.cancel()
         withTimeout(10_000L) { app.localProviderIo.awaitIdle() }
         ShadowMediaMetadataRetriever.reset()
     }
@@ -149,6 +203,99 @@ class SourcesEntryLaunchersTest {
         assertTrue(fresh.provider.queryReads > 0)
     }
 
+    @Test(timeout = 40_000L)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun newReadableSelectionsRevealPlayWhileRefreshesAndSavedReturnsKeepTheActualAnchor(): Unit {
+        installSourcesPicker(app, SourcesPickerKind.FILE)
+        compose.runOnIdle { model.refreshEntryCapabilities(); testSourcesList = true }
+        compose.waitForIdle()
+        browseToHelp(6)
+        val file = audio("selection-scroll-first")
+        dispatch(launchFile(), file)
+        awaitPreview(file)
+        compose.waitForIdle()
+        finishPendingReveal()
+        compose.onNodeWithText(app.getString(R.string.library_play_preview)).assertIsDisplayed()
+        val firstId = requireNotNull(model.uiState.value.selected?.entry).queueEntryId
+        assertTrue(playedPreviews.isEmpty())
+
+        browseToHelp(7)
+        val anchor = helpBounds()
+        compose.runOnIdle { model.persistSelectedAccess() }
+        compose.waitUntil(5_000L) { Shadows.shadowOf(Looper.getMainLooper()).idle(); !model.uiState.value.working }
+        compose.waitForIdle()
+        assertEquals(firstId, model.uiState.value.selected?.entry?.queueEntryId)
+        assertHelpAnchor(anchor)
+
+        compose.runOnIdle { commandPending = true }
+        compose.waitForIdle()
+        assertHelpAnchor(anchor)
+        val prepared = model.uiState.value
+        // A retired or non-audio selection has no playable row; that absence must not reset the saved anchor.
+        for (absent in listOf(prepared.copy(selected = null),
+            prepared.copy(selected = prepared.selected?.copy(entry = null, metadata = null)))) {
+            compose.runOnIdle { displayOverride = absent }
+            compose.waitForIdle()
+            assertHelpAnchor(anchor)
+            compose.runOnIdle { displayOverride = prepared }
+            compose.waitForIdle()
+            assertHelpAnchor(anchor)
+        }
+        compose.runOnIdle { displayOverride = null; commandPending = false }
+        recreateHost(freshSourcesOwner = false)
+        compose.waitForIdle()
+        assertHelpAnchor(anchor)
+        compose.onNodeWithText(app.getString(R.string.library_play_preview)).assertIsNotDisplayed()
+
+        compose.runOnIdle { sourcesPane = false }
+        compose.waitForIdle()
+        val second = audio("selection-scroll-second")
+        dispatch(launchFile(), second)
+        awaitPreview(second)
+        assertTrue(firstId != model.uiState.value.selected?.entry?.queueEntryId)
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnUiThread { sourcesPane = true }
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+            // Await a bound viewport with a real request; only this fixture advances the independent scroll scheduler.
+            compose.waitUntil(5_000L) {
+                compose.mainClock.advanceTimeByFrame()
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                var pending = false
+                compose.runOnUiThread {
+                    actualList?.let { list ->
+                        val ready = ReflectionHelpers.getField<CompletableDeferred<*>>(list, "readyLayout")
+                        pending = ready.isCompleted && !ready.isCancelled &&
+                            ReflectionHelpers.getField<Job?>(list, "requestJob")?.isActive == true
+                    }
+                }
+                pending
+            }
+            compose.runOnUiThread {
+                val list = requireNotNull(actualList)
+                val pendingScroll = requireNotNull(ReflectionHelpers.getField<Job?>(list, "requestJob"))
+                assertTrue(pendingScroll.isActive)
+                val previousEpoch = list.layoutBindingEpoch
+                val geometry = ReflectionHelpers.getField<MutableState<Any?>>(list, "geometryKey\$delegate").value
+                // Keep the real reveal suspended, then retire its entrance viewport through production configuration.
+                list.configure(list.transforms, ReflectionHelpers.getField<Int>(list, "viewportHeight"),
+                    geometry, Any(), true,
+                    ReflectionHelpers.getField<Any>(list, "owner"), { true })
+                assertTrue(pendingScroll.isCancelled)
+                assertTrue(previousEpoch !== list.layoutBindingEpoch)
+            }
+            compose.mainClock.advanceTimeBy(480L)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.waitForIdle()
+        finishPendingReveal()
+        compose.onNodeWithText(app.getString(R.string.library_play_preview)).assertIsDisplayed()
+        assertTrue(playedPreviews.isEmpty())
+        assertEquals(0L, runBlocking { app.library.overview().sourceCount })
+    }
+
     private fun createModels() {
         model = ViewModelProvider(store, viewModelFactory {
             initializer { SourcesViewModel(app, saved) }
@@ -162,13 +309,15 @@ class SourcesEntryLaunchersTest {
     private fun mountHost(state: Bundle?) {
         val host = Robolectric.buildActivity(ComponentActivity::class.java)
         controller = host
-        host.create(state).start().resume().visible()
+        host.create(state)
         val exact = host.get()
         currentActivity = exact
         val sources = model
         val navigationModel = library
         exact.setContent {
             val navigation by navigationModel.navigation.collectAsStateWithLifecycle()
+            val sourceState by sources.uiState.collectAsStateWithLifecycle()
+            val pages = rememberSaveableStateHolder()
             val entries = rememberSourcesEntryLaunchers(sources, exact,
                 synchronizeRoute = { sources.notePageSelected(true, navigationModel.navigation.value) },
                 isCurrent = { currentActivity === exact })
@@ -177,7 +326,76 @@ class SourcesEntryLaunchersTest {
                 if (currentActivity === exact) sources.onVisible(navigation)
                 onStopOrDispose { if (currentActivity === exact) sources.onHidden() }
             }
+            if (testSourcesList) ProbeTheme {
+                var origin by remember { mutableStateOf<Offset?>(null) }
+                Box(Modifier.size(192.dp).onGloballyPositioned {
+                    val next = it.positionInWindow()
+                    if (origin != next) origin = next
+                }) {
+                    val edge = remember(origin) { origin?.let { position ->
+                        WatchRowEdgeContext(BackgroundRoundClip(position.x + 96f, position.y + 96f, 96f), { true })
+                    } }
+                    CompositionLocalProvider(LocalWatchRowEdgeContext provides edge) {
+                        ProbePaneTransition(sourcesPane, true, contentKey = { it }, isReturning = { _, destination -> destination }) { shown, active ->
+                            if (shown) pages.SaveableStateProvider("sources") {
+                                val display = displayOverride ?: sourceState
+                                val list = rememberWatchListState(scrollScope)
+                                SideEffect { actualList = list }
+                                ProbePageContent(ScreenShape.ROUND, "sources" to 0L, active, navigation, null,
+                                    revealFirstItemId = display.playPreviewSelection?.entry?.queueEntryId,
+                                    watchListState = list,
+                                    onVisibleKeys = { visibleKeys = it }, compactRows = true,
+                                    headerTitle = app.getString(R.string.library_sources),
+                                    headerLeftLabel = app.getString(R.string.probe_back), onHeaderLeft = {}) {
+                                    sourcesContent(display, sources, commandPending, onPlayPreview = { playedPreviews += it },
+                                        onChooseFile = {}, onChooseTree = {}, onMediaStore = {}, onPermissionSettings = {},
+                                        onHelp = {}, onTransfer = {})
+                                }
+                            } else WatchText("Library home")
+                        }
+                    }
+                }
+            }
         }
+        host.start()
+        if (state != null) host.restoreInstanceState(state)
+        host.postCreate(state).resume().visible()
+    }
+
+    private fun browseToHelp(index: Int) {
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(index)
+        compose.waitForIdle()
+        compose.onNodeWithText(app.getString(R.string.help_title)).assertIsDisplayed()
+    }
+
+    private fun finishPendingReveal() {
+        try {
+            compose.waitUntil(5_000L) {
+                compose.runOnUiThread { scrollDispatcher.scheduler.runCurrent() }
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                actualList != null && ReflectionHelpers.getField<Job?>(requireNotNull(actualList), "requestJob")?.isCompleted != false
+            }
+            compose.waitForIdle()
+        } catch (timeout: ComposeTimeoutException) {
+            var state = "visibleKeys=[], requestActive=unknown, transforms=unknown, layoutReady=unknown, listAttached=false"
+            compose.runOnUiThread {
+                actualList?.let { list ->
+                    val active = ReflectionHelpers.getField<Job?>(list, "requestJob")?.isActive == true
+                    val ready = ReflectionHelpers.getField<CompletableDeferred<*>>(list, "readyLayout").isCompleted
+                    state = "visibleKeys=${list.visibleKeys}, requestActive=$active, transforms=${list.transforms}, layoutReady=$ready"
+                }
+            }
+            throw AssertionError("Pending reveal did not finish: $state", timeout)
+        }
+    }
+
+    private fun helpBounds(): Rect = compose.onNodeWithText(app.getString(R.string.help_title))
+        .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+
+    private fun assertHelpAnchor(previous: Rect) {
+        val current = helpBounds()
+        assertEquals("Help position changed: before=$previous, after=$current, layoutKeys=$visibleKeys",
+            previous.top, current.top, 1f)
     }
 
     private fun recreateHost(freshSourcesOwner: Boolean) {
@@ -185,6 +403,15 @@ class SourcesEntryLaunchersTest {
             val state = Bundle()
             val old = checkNotNull(controller)
             old.pause().stop().saveInstanceState(state)
+            // Freeze the same parcel boundary before outgoing saveable holders finish disposal.
+            val parcel = Parcel.obtain()
+            val restoredState = try {
+                parcel.writeBundle(state)
+                parcel.setDataPosition(0)
+                requireNotNull(parcel.readBundle(app.classLoader))
+            } finally {
+                parcel.recycle()
+            }
             currentActivity = null
             launchers.set(null)
             old.destroy()
@@ -195,7 +422,7 @@ class SourcesEntryLaunchersTest {
                 saved = restored
                 createModels()
             }
-            mountHost(state)
+            mountHost(restoredState)
         }
         awaitReady()
     }
