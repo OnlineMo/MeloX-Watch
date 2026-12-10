@@ -114,7 +114,7 @@ internal class Mp4Admission(private val budget: MetadataBudget, private val frag
             if (type == "moof") tables.fragment()
         }
         admit(++atoms <= MetadataLimits.ATOMS, MetadataAdmissionIssue.RESOURCE_LIMIT)
-        if (fragmented) admit(type !in ENCRYPTION, MetadataAdmissionIssue.UNSUPPORTED_SURFACE)
+        if (fragmented) admit(type !in ENCRYPTION, MetadataAdmissionIssue.ENCRYPTED)
         val containers = if (fragmented) FRAGMENTED_CONTAINERS else CONTAINERS
         if (type in containers) {
             admit(stack.size < 16, MetadataAdmissionIssue.RESOURCE_LIMIT)

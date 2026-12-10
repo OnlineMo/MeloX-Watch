@@ -237,6 +237,7 @@ class ProbePlaybackService : MediaSessionService() {
             runtimeResources = application.runtimePlaybackResources,
             mayCreateBackend = { application.filePlaybackHost.allowsOwner(this) },
             dspRuntime = application.dspRuntime,
+            onFormatObservation = application::recordAudioFormatObservation,
         )
         playbackOwner = owner
         appearancePlaybackOwner = ServiceAppearancePlaybackOwner(application.appearancePreferences, owner::setTheaterMode, serviceScope)

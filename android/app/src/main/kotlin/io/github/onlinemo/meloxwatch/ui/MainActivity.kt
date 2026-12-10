@@ -4266,6 +4266,12 @@ private fun queueIssueText(issue: QueuePlaybackIssue): Int = when (issue) {
     QueuePlaybackIssue.STORAGE_UNAVAILABLE -> R.string.playback_storage_unavailable
     QueuePlaybackIssue.RECOVERY_REQUIRED -> R.string.playback_recovery_required
     QueuePlaybackIssue.SOURCE_UNSUPPORTED -> R.string.playback_source_unsupported
+    QueuePlaybackIssue.FORMAT_CONTAINER_UNSUPPORTED -> R.string.formats_error_container
+    QueuePlaybackIssue.FORMAT_ENCODING_UNSUPPORTED -> R.string.formats_error_encoding
+    QueuePlaybackIssue.FORMAT_CAPABILITY_EXCEEDED -> R.string.formats_error_parameters
+    QueuePlaybackIssue.FORMAT_ENCRYPTED -> R.string.formats_error_encrypted
+    QueuePlaybackIssue.FORMAT_INPUT_LIMIT -> R.string.formats_error_input_limit
+    QueuePlaybackIssue.FORMAT_POWER_RESTRICTED -> R.string.formats_error_low_power
     QueuePlaybackIssue.LOCATION_MISSING -> R.string.playback_location_missing
     QueuePlaybackIssue.PERMISSION_DENIED -> R.string.playback_permission_denied
     QueuePlaybackIssue.FILE_MISSING -> R.string.playback_file_missing
