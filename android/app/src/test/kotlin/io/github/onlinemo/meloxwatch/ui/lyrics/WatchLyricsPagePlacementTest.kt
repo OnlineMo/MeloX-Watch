@@ -52,6 +52,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Density
@@ -904,12 +905,12 @@ class WatchLyricsPagePlacementTest {
             for ((index, terminal) in states.withIndex()) {
                 compose.runOnIdle { content = terminal.first }
                 compose.waitForIdle()
-                compose.onNodeWithText(hostActivity.getString(terminal.second)).assertIsDisplayed()
+                compose.onNodeWithText(hostActivity.getString(terminal.second)).performScrollTo().assertIsDisplayed()
                 val retry = hostActivity.getString(R.string.lyrics_retry)
                 compose.onNodeWithText(retry).assertDoesNotExist()
                 compose.onNodeWithContentDescription(retry).assertDoesNotExist()
-                val action = compose.onNodeWithContentDescription(hostActivity.getString(R.string.lyrics_settings))
-                    .assertIsDisplayed()
+                val action = compose.onNodeWithText(hostActivity.getString(R.string.lyrics_settings))
+                    .performScrollTo().assertIsDisplayed()
                 assertInside(viewport, bounds(action))
                 action.performTouchInput { click() }
                 compose.runOnIdle {

@@ -2,6 +2,7 @@ package io.github.onlinemo.meloxwatch.data.lyrics.load
 
 import io.github.onlinemo.meloxwatch.data.library.LocalContentValidation
 import io.github.onlinemo.meloxwatch.data.local.ObservedCapability
+import io.github.onlinemo.meloxwatch.data.local.SourceReadException
 import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
 import io.github.onlinemo.meloxwatch.data.lyrics.EmbeddedLyricsBinaryFixture as Binary
 import io.github.onlinemo.meloxwatch.data.lyrics.EmbeddedLyricsIssue
@@ -137,7 +138,11 @@ class LocalLyricsLoaderTest {
         fixture.streams[fixture.audio.location.uri] = { throw SecurityException("fixture permission") }
         assertEquals(LyricsLoadIssue.PERMISSION_DENIED, failure(loader.load(fixture.request())).issue)
         fixture.streams[fixture.audio.location.uri] = { throw IOException("fixture read") }
-        assertEquals(LyricsLoadIssue.IO_FAILURE, failure(loader.load(fixture.request())).issue)
+        assertEquals(LyricsLoadIssue.SOURCE_UNAVAILABLE, failure(loader.load(fixture.request())).issue)
+        val selected = fixture.document("untimed")
+        fixture.streams[selected.candidate.uri] = { throw SourceReadException(SourceReadIssue.METADATA_UNREADABLE) }
+        assertEquals(LyricsLoadIssue.IO_FAILURE,
+            failure(loader.load(fixture.request(LyricsLoadSelection.TextDocument(selected)))).issue)
         assertEquals(2, fixture.closedStreams.get())
     }
 
