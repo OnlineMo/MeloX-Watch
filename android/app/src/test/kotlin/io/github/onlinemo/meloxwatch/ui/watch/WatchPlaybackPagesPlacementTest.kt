@@ -2,6 +2,7 @@ package io.github.onlinemo.meloxwatch.ui.watch
 
 import android.app.Application
 import android.os.SystemClock
+import android.os.Looper
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
@@ -21,11 +22,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -57,6 +61,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
@@ -158,6 +163,7 @@ class WatchPlaybackPagesPlacementTest {
         var playbackDispatches = 0
         var childDispatches = 0
         val receivedSteps = mutableListOf<Double>()
+        var nativeInputMode: InputModeManager? = null
         try {
             compose.runOnUiThread {
                 val host = Robolectric.buildActivity(ComponentActivity::class.java)
@@ -166,6 +172,8 @@ class WatchPlaybackPagesPlacementTest {
                 WindowCompat.setDecorFitsSystemWindows(host.get().window, false)
                 host.get().setContent {
                     val axisSteps = rememberRotaryAxisSteps()
+                    val inputMode = LocalInputModeManager.current
+                    SideEffect { nativeInputMode = inputMode }
                     val density = LocalDensity.current
                     // The supported font-scale fallback retains real scroll room for rejection checks.
                     CompositionLocalProvider(LocalDensity provides Density(density.density, 1.05f)) {
@@ -202,6 +210,14 @@ class WatchPlaybackPagesPlacementTest {
                 host.get().window.decorView.dispatchWindowFocusChanged(true)
             }
             compose.waitForIdle()
+            // Clickable buttons require non-touch mode; the real owner processes native callbacks.
+            shadowOf(Looper.getMainLooper()).idle()
+            compose.runOnUiThread {
+                assertTrue(checkNotNull(nativeInputMode).requestInputMode(InputMode.Keyboard))
+            }
+            shadowOf(Looper.getMainLooper()).idle()
+            compose.waitForIdle()
+            compose.runOnIdle { assertEquals(InputMode.Keyboard, checkNotNull(nativeInputMode).inputMode) }
             assertPageAtTop()
             val button = compose.onNodeWithContentDescription("Volume button")
             button.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }

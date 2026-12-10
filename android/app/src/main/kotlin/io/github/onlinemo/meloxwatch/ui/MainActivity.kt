@@ -434,9 +434,13 @@ class MainActivity : ComponentActivity() {
     private var transferPresentationBinding: AutoCloseable? = null
     private var transferForeground = false
     private var featureForeground = false
+    private var debugStartupStartedMs = 0L
+    private var nextDebugInputMs = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (BuildConfig.DEBUG) debugStartupStartedMs = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
+        recordDebugStartup("activity-created")
         libraryLyricsLaunchOwner.restore(savedInstanceState)
         if (BuildConfig.DEBUG) {
             // 系统栏独立于内容遮罩；首帧前固定Debug窗口策略，遮罩启停只改变绘制。
@@ -545,6 +549,7 @@ class MainActivity : ComponentActivity() {
                     resolveDirectMetadata = app.directPlaybackReads::metadata)
             }
         })[PlaylistEntryViewModel::class.java]
+        recordDebugStartup("models-ready")
         var exactCallbacks: ProbeActivityUiCallbacks? = null
         val exactWindow = WatchWindowRuntime(this, onPowerChanged = { toastPresentation?.policyChanged() },
             onDisplayRetiring = { idleViewport.capture(currentIdleScene()) },
@@ -663,6 +668,7 @@ class MainActivity : ComponentActivity() {
                 }
             })
         registerForegroundPresentation()
+        recordDebugStartup("presentation-setup-complete")
         setContent {
             DebugRoundMaskFrame(debugRoundMask.value) {
                 val appearanceState by appearanceViewModel.state.collectAsStateWithLifecycle()
@@ -681,7 +687,8 @@ class MainActivity : ComponentActivity() {
                     if (savedValuesKnown) contentReady = true
                 }
                 LaunchedEffect(contentReady) {
-                    if (!contentReady) {
+                    if (contentReady) recordDebugStartup("content-admitted")
+                    else {
                         delay(STARTUP_READ_RECOVERY_DELAY_MS)
                         showReadRecovery = true
                     }
@@ -779,9 +786,42 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (BuildConfig.DEBUG && event.actionMasked == MotionEvent.ACTION_SCROLL && debugInputMayRecord()) {
+            android.util.Log.d("MeloXInput", "kind=scroll source=${event.source} " +
+                "axis=${event.getAxisValue(MotionEvent.AXIS_SCROLL)} v=${event.getAxisValue(MotionEvent.AXIS_VSCROLL)} " +
+                "focused=${window.decorView.hasWindowFocus()}")
+        }
         if (event.actionMasked == MotionEvent.ACTION_SCROLL && event.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER) &&
             watchWindowRuntime?.onDisplayActivity() == true) return true
         return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (BuildConfig.DEBUG && event.action == android.view.KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                android.view.KeyEvent.KEYCODE_DPAD_UP, android.view.KeyEvent.KEYCODE_DPAD_DOWN,
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
+                android.view.KeyEvent.KEYCODE_VOLUME_UP, android.view.KeyEvent.KEYCODE_VOLUME_DOWN ->
+                    if (debugInputMayRecord()) android.util.Log.d("MeloXInput",
+                        "kind=key source=${event.source} code=${event.keyCode} focused=${window.decorView.hasWindowFocus()}")
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun recordDebugStartup(phase: String) {
+        if (BuildConfig.DEBUG) android.util.Log.d("MeloXStartup",
+            "phase=$phase elapsed_ms=${SystemClock.elapsedRealtime() - debugStartupStartedMs}")
+    }
+
+    /** Bounded local Debug evidence; no input text, media URI or device identity is recorded. */
+    private fun debugInputMayRecord(): Boolean {
+        if (!BuildConfig.DEBUG || !::probeViewModel.isInitialized ||
+            probeViewModel.uiState.value.page != ProbePage.PLAYBACK) return false
+        val now = SystemClock.elapsedRealtime()
+        if (now < nextDebugInputMs) return false
+        nextDebugInputMs = now + 1_000L
+        return true
     }
 
     override fun onDestroy() {

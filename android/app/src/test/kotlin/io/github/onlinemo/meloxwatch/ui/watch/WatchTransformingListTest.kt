@@ -126,13 +126,16 @@ class WatchTransformingListTest {
                         val edge = origin?.let { position -> WatchRowEdgeContext(
                             BackgroundRoundClip(position.x + viewportExtent / 2f,
                                 position.y + viewportExtent / 2f, viewportExtent / 2f), { true }) }
-                        if (pageContentHost) ProbePageContent(ScreenShape.RECTANGULAR, resetScroll = null,
-                            visible = visible && presented, ownerKey = "retained-front", physicalCircle = null,
-                            allowTransform = false) {
-                            item(key = "retained-front") {
-                                WatchContentRow(Modifier.testTag("retained-front").onGloballyPositioned { frontCoordinates = it }
-                                    .drawWithContent { frontPaints++; drawContent() }, onClick = { actions += 99 }) {
-                                    WatchText("Retained front")
+                        if (pageContentHost) ProbePaneTransition(ProbePage.LIBRARY, presented,
+                            contentKey = { it }, isReturning = { _, _ -> false }) { _, paneActive ->
+                            ProbePageContent(ScreenShape.RECTANGULAR, resetScroll = null,
+                                visible = visible && paneActive, ownerKey = "retained-front", physicalCircle = null,
+                                allowTransform = false) {
+                                item(key = "retained-front") {
+                                    WatchContentRow(Modifier.testTag("retained-front").onGloballyPositioned { frontCoordinates = it }
+                                        .drawWithContent { frontPaints++; drawContent() }, onClick = { actions += 99 }) {
+                                        WatchText("Retained front")
+                                    }
                                 }
                             }
                         } else ProbePaneTransition(ProbePage.LIBRARY, presented, contentKey = { it }, isReturning = { _, _ -> false }) { _, paneActive ->
@@ -358,6 +361,8 @@ class WatchTransformingListTest {
         compose.runOnIdle { assertEquals(listOf(4, 4, 4, 4), actions) }
 
         // The real page host keeps its body while work/input is retired, then removes truly hidden content.
+        var retainedPoint = Offset.Zero
+        var previousPaints = 0
         compose.runOnIdle {
             pageContentHost = true
             visible = false
@@ -366,30 +371,65 @@ class WatchTransformingListTest {
         }
         compose.waitForIdle()
         compose.runOnIdle {
+            drawPageHost()
             assertTrue(frontCoordinates?.isAttached == true)
             assertTrue(frontPaints > 0)
+            val front = checkNotNull(frontCoordinates).boundsInWindow()
+            assertTrue(front.overlaps(viewport.boundsInWindow()))
+            retainedPoint = front.center - viewport.positionInWindow()
             assertEquals(listOf(4, 4, 4, 4), actions)
         }
         compose.onNodeWithTag("retained-front").assertDoesNotExist()
-        compose.runOnIdle { staticDrawing = false }
+        compose.onNodeWithTag("viewport").performTouchInput { click(retainedPoint) }
+        compose.runOnIdle {
+            assertEquals(listOf(4, 4, 4, 4), actions)
+            previousPaints = frontPaints
+            staticDrawing = false
+        }
         compose.waitForIdle()
-        compose.runOnIdle { assertFalse(frontCoordinates?.isAttached == true) }
-        var previousPaints = 0
+        compose.runOnIdle {
+            drawPageHost()
+            assertFalse(frontCoordinates?.isAttached == true)
+            assertEquals(previousPaints, frontPaints)
+        }
         compose.runOnIdle { previousPaints = frontPaints; currentFrameDrawing = true }
         compose.waitForIdle()
         compose.runOnIdle {
+            drawPageHost()
             assertTrue(frontCoordinates?.isAttached == true)
             assertTrue(frontPaints > previousPaints)
             assertFalse(staticDrawing || visible || presented)
+            val front = checkNotNull(frontCoordinates).boundsInWindow()
+            assertTrue(front.overlaps(viewport.boundsInWindow()))
+            retainedPoint = front.center - viewport.positionInWindow()
         }
         compose.onNodeWithTag("retained-front").assertDoesNotExist()
-        compose.runOnIdle { currentFrameDrawing = false }
+        compose.onNodeWithTag("viewport").performTouchInput { click(retainedPoint) }
+        compose.runOnIdle {
+            assertEquals(listOf(4, 4, 4, 4), actions)
+            previousPaints = frontPaints
+            currentFrameDrawing = false
+        }
         compose.waitForIdle()
-        compose.runOnIdle { assertFalse(frontCoordinates?.isAttached == true) }
+        compose.runOnIdle {
+            drawPageHost()
+            assertFalse(frontCoordinates?.isAttached == true)
+            assertEquals(previousPaints, frontPaints)
+        }
         compose.runOnIdle { visible = true; presented = true }
         compose.waitForIdle()
+        compose.runOnIdle { drawPageHost() }
         compose.onNodeWithTag("retained-front").assertIsEnabled().assertHasClickAction().performClick()
         compose.runOnIdle { assertEquals(listOf(4, 4, 4, 4, 99), actions) }
+    }
+
+    private fun drawPageHost() {
+        // Robolectric's Compose clock lays out the tree but does not run Android's draw pass.
+        val view = checkNotNull(controller).get().window.decorView
+        assertTrue(view.width > 0 && view.height > 0)
+        val bitmap = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+        try { view.draw(android.graphics.Canvas(bitmap)) }
+        finally { bitmap.recycle() }
     }
 
     private fun bounds(index: Int): Rect = checkNotNull(rows[index]).boundsInWindow()
