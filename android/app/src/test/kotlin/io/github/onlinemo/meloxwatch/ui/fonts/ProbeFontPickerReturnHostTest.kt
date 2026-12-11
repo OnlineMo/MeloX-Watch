@@ -2,6 +2,7 @@ package io.github.onlinemo.meloxwatch.ui.fonts
 
 import android.app.Activity
 import android.content.Intent
+import android.os.OperationCanceledException
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
@@ -15,8 +16,20 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontRole
+import io.github.onlinemo.meloxwatch.data.fonts.LoadedLyricsFont
+import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontIssue
+import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontSelection
+import io.github.onlinemo.meloxwatch.data.themes.ThemeBuiltins
+import io.github.onlinemo.meloxwatch.data.themes.ThemeManifestReader
+import io.github.onlinemo.meloxwatch.data.themes.ThemePreview
+import io.github.onlinemo.meloxwatch.data.themes.ThemeSnapshot
+import io.github.onlinemo.meloxwatch.data.themes.ThemeTestFixtures
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -64,6 +77,7 @@ class ProbeFontPickerReturnHostTest {
         val pageEpoch = mutableStateOf<Any>(Any())
         val shown = mutableStateOf(true)
         val last = AtomicReference<WatchFontHostValue?>()
+        val pendingReadObserved = AtomicBoolean()
         val launched = AtomicReference<ProbeFontPickerTicket?>()
         val slot = FontPickerSlot()
         val entered = CompletableDeferred<Unit>()
@@ -80,7 +94,7 @@ class ProbeFontPickerReturnHostTest {
                         WatchFontHost(fixture.runtime, fixture.owner, fixture.editor,
                             WatchFontRequest.Editor(fixture.text), pageEpoch.value,
                             visibleNow = { shown.value }, install = slot::install) { host ->
-                            SideEffect { last.set(host) }
+                            SideEffect { if (!host.displaySettled) pendingReadObserved.set(true); last.set(host) }
                             ProbeFontPickerReturnHost(fixture.picker, route, pageEpoch.value,
                                 host, visible = true, visibleNow = { shown.value })
                             BasicText("Choose", Modifier.testTag("picker_choose").clickable {
@@ -94,7 +108,8 @@ class ProbeFontPickerReturnHostTest {
                     }
                 }
             }
-            compose.waitUntil(5_000L) { last.get()?.editorState?.saved != null && last.get()?.loading == false }
+            compose.waitUntil(5_000L) { last.get()?.editorState?.saved != null && last.get()?.loading == false && last.get()?.displaySettled == true }
+            assertTrue(pendingReadObserved.get())
             val saved = fixture.store.actual
             compose.onNodeWithTag("picker_choose").performClick()
             compose.waitUntil(5_000L) { launched.get() != null }
@@ -140,6 +155,58 @@ class ProbeFontPickerReturnHostTest {
             assertEquals(0, fixture.store.writes.get())
             compose.runOnIdle { oldSlot.close() }
             assertEquals(fixture.files.prepared.asset, last.get()?.state?.original?.font?.asset)
+            val font = ThemeTestFixtures.font()
+            val manifest = ThemeManifestReader().read(ThemeTestFixtures.packageOf(assets = listOf(font),
+                fonts = mapOf("original" to font.id, "translation" to font.id)).manifest)
+            val snapshot = ThemeSnapshot(0L, ThemeBuiltins.defaultChoice, null, ThemeBuiltins.defaultChoice,
+                emptyList(), effectiveManifest = manifest)
+            val nativeRead = AtomicReference<Job?>()
+            var onThemeRead: suspend () -> LoadedLyricsFont? = {
+                throw CancellationException("Provider operation cancelled", OperationCanceledException("Bounded fixture read cancelled"))
+            }
+            val reader = object : LyricsFontRuntime.Loader {
+                override suspend fun personal(selection: LyricsFontSelection,
+                    text: String): LoadedLyricsFont = throw AssertionError("Only theme reads belong to this host")
+                override suspend fun themeUi(snapshot: ThemeSnapshot, role: LyricsFontRole, text: String): LoadedLyricsFont? {
+                    nativeRead.set(checkNotNull(currentCoroutineContext()[Job]))
+                    return onThemeRead()
+                }
+                override suspend fun preview(preview: ThemePreview, role: LyricsFontRole, weight: Float?, text: String): LoadedLyricsFont =
+                    throw AssertionError("No preview read belongs to this host")
+                override suspend fun awaitIdle() = Unit
+            }
+            val failedOwner = LyricsFontPresentationOwner()
+            val failedRuntime = LyricsFontRuntime(fixture.store, failedOwner, reader)
+            val failedEditor = LyricsFontEditor(fixture.store, fixture.files, failedOwner)
+            val failedSlot = FontPickerSlot()
+            val failedEpoch = mutableStateOf<Any>(Any())
+            val failedShown = mutableStateOf(true)
+            val failedHost = AtomicReference<WatchFontHostValue?>()
+            val failedRequest = WatchFontRequest.ThemeUi(snapshot, activity.resources, "en-US", ThemeUiFontText.capture(emptyList()))
+            try {
+                compose.runOnUiThread {
+                    activity.setContent {
+                        if (failedShown.value) WatchFontHost(failedRuntime, failedOwner, failedEditor,
+                            failedRequest, failedEpoch.value, visibleNow = { failedShown.value },
+                            install = failedSlot::install) { host -> SideEffect { failedHost.set(host) } }
+                    }
+                }
+                compose.waitUntil(5_000L) { failedHost.get()?.displaySettled == true }
+                assertEquals(LyricsFontIssue.SOURCE_UNAVAILABLE, failedHost.get()?.coverageIssue)
+                assertTrue(checkNotNull(nativeRead.get()).isCancelled)
+                assertNull(failedHost.get()?.state?.original?.font?.typeface)
+                compose.runOnIdle {
+                    onThemeRead = { LoadedLyricsFont(issue = LyricsFontIssue.BUSY) }
+                    failedEpoch.value = Any()
+                }
+                compose.waitUntil(5_000L) {
+                    failedHost.get()?.displaySettled == true && failedHost.get()?.coverageIssue == LyricsFontIssue.BUSY
+                }
+                assertTrue(failedHost.get()?.state?.isBusy == true)
+                assertNull(failedHost.get()?.state?.original?.font?.typeface)
+            } finally {
+                compose.runOnIdle { failedShown.value = false; failedSlot.current?.close() }
+            }
         } catch (timeout: androidx.compose.ui.test.ComposeTimeoutException) {
             reportReturnTimeout(fixture, last.get(), entered.isCompleted, shown.value, slot.current != null)
             throw timeout
@@ -192,7 +259,7 @@ class ProbeFontPickerReturnHostTest {
         var current: Registration? = null
             private set
         fun install(kind: LyricsFontPresentationKind, memory: () -> Unit, cancel: () -> Unit): AutoCloseable {
-            check(kind == LyricsFontPresentationKind.EDITOR)
+            check(kind in setOf(LyricsFontPresentationKind.EDITOR, LyricsFontPresentationKind.THEME_UI))
             current?.close()
             return Registration(memory, cancel).also { current = it }
         }

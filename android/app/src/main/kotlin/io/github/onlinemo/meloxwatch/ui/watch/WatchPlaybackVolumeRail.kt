@@ -104,6 +104,8 @@ internal fun WatchPlaybackVolumeRail(
     round: Boolean = false,
     animate: Boolean = true,
     commitPending: Boolean = false,
+    drawEnabled: Boolean = enabled,
+    toggleEnabled: Boolean = true,
 ) {
     val colors = LocalWatchThemeColors.current
     val displayed = value?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
@@ -145,7 +147,7 @@ internal fun WatchPlaybackVolumeRail(
             .then(if (buttonFocused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier)
             .semantics { contentDescription = toggleLabel }
             .clickable(interactionSource = buttonInteraction, indication = null, role = Role.Button,
-                enabled = open || showButton,
+                enabled = toggleEnabled && (open || showButton),
                 onClick = onToggle), contentAlignment = Alignment.Center) {
             Box(Modifier.absoluteOffset(if (round) 3.5.dp else 0.dp, if (round) 6.5.dp else 0.dp).size(16.dp)) {
                 if (round) WatchSymbol(WatchGlyph.VOLUME, tint, Modifier.size(16.dp)) else WatchVolumeRailGlyph(tint)
@@ -215,7 +217,7 @@ internal fun WatchPlaybackVolumeRail(
                 strokeWidth = stroke, cap = StrokeCap.Round)
             displayed?.let { current ->
                 val end = Offset(center, bottom - (bottom - top) * current.toFloat())
-                val fill = if (interactive || commitPending) colors.text else colors.disabled
+                val fill = if (drawEnabled || commitPending) colors.text else colors.disabled
                 if (current > 0.0) drawLine(fill, Offset(center, bottom), end, strokeWidth = stroke, cap = StrokeCap.Round)
                 drawCircle(colors.background, 5.5.dp.toPx(), end)
                 drawCircle(fill, 4.dp.toPx(), end)

@@ -77,18 +77,20 @@ internal fun ProbeThemeUiFonts(
     onRetireText: () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
+    val resources = LocalResources.current
+    val localeKey = LocalConfiguration.current.locales.toLanguageTags()
+    val captured = remember(visibleText, localeKey, textIssue) { ThemeUiFontText.capture(visibleText, textIssue) }
+    val request = remember(snapshot, resources, localeKey, captured) {
+        WatchFontRequest.ThemeUi(snapshot, resources, localeKey, captured)
+    }
     val host = if (page != null && page.visibleNow) {
-        val resources = LocalResources.current
-        val localeKey = LocalConfiguration.current.locales.toLanguageTags()
-        val captured = remember(visibleText, localeKey, textIssue) { ThemeUiFontText.capture(visibleText, textIssue) }
-        val request = remember(snapshot, resources, localeKey, captured) {
-            WatchFontRequest.ThemeUi(snapshot, resources, localeKey, captured)
-        }
         rememberProbePageFontHost(app, page, request, onRetireText = onRetireText)
     } else null
     val memory = LocalWatchPlaybackVisualMemory.current
-    val fonts = host?.fonts ?: memory?.fontsForMotion() ?: LocalWatchThemeFonts.current
-    SideEffect { host?.fonts?.let { memory?.noteFonts(it) } }
+    memory?.fontScope(request.identity, pending = host?.displaySettled != true)
+    val settledFonts = host?.takeIf { it.displaySettled }?.fonts
+    val fonts = settledFonts ?: memory?.fontsForMotion() ?: LocalWatchThemeFonts.current
+    SideEffect { settledFonts?.let { memory?.noteFonts(request.identity, it) } }
     // State within the page stays at one call site while its hidden font host is disposed.
     CompositionLocalProvider(LocalWatchThemeFonts provides fonts) {
         ProbePageIcons(app, page, snapshot) { ProbeTheme(content) }

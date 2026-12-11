@@ -29,6 +29,8 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     private var moving = false
     private var awaitingBackground = false
     private var awaitingArtwork = false
+    private var awaitingFonts = false
+    private var awaitingIcons = false
     private var background: PlaybackBackgroundDisplay? = null
     private var backgroundPin: AutoCloseable? = null
     private var artwork: Bitmap? = null
@@ -36,7 +38,10 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     private var artworkPin: AutoCloseable? = null
     private var lyrics: WatchLyricsMotionDrawing? = null
     private var fonts: LyricsFonts? = null
+    private var fontScope: Any? = null
+    private var iconScope: Any? = null
     private val icons = mutableMapOf<ThemeIconRole, ThemeIconImage>()
+    private val replacingIcons = mutableSetOf<ThemeIconRole>()
     private var edgeHold: EdgeHold? = null
 
     fun attachLyrics(drawing: WatchLyricsMotionDrawing) { lyrics = drawing }
@@ -49,17 +54,47 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     }
     fun canDraw(): Boolean = current()
 
-    fun noteFonts(value: LyricsFonts) { if (current() && !moving) fonts = value }
-    fun fontsForMotion(): LyricsFonts? = if (current() && (moving || awaitingBackground || awaitingArtwork)) fonts else null
+    /** Each foreground resource settles independently of the background and artwork. */
+    fun fontScope(scope: Any, pending: Boolean) {
+        if (!current()) return
+        if (fontScope != scope) { fonts = null; fontScope = scope }
+        awaitingFonts = pending
+    }
+
+    fun iconScope(scope: Any, pending: Boolean, ready: Boolean = false) {
+        if (!current()) return
+        if (iconScope != scope || !pending && !ready) {
+            icons.values.forEach { it.close() }
+            icons.clear()
+            replacingIcons.clear()
+        } else if (awaitingIcons && !pending) {
+            // A ready atlas replaces each old pin only after that role's actual draw.
+            replacingIcons.addAll(icons.keys)
+        }
+        iconScope = scope
+        awaitingIcons = pending
+    }
+
+    fun noteFonts(scope: Any, value: LyricsFonts) {
+        if (current() && !moving && fontScope == scope) { fonts = value; awaitingFonts = false }
+    }
+    fun fontsForMotion(): LyricsFonts? = if (current() && (moving || awaitingFonts)) fonts else null
 
     fun noteIcon(role: ThemeIconRole, acquire: () -> ThemeIconImage?) {
-        if (current() && !moving && role !in icons) acquire()?.let { icons[role] = it }
+        if (current() && !moving && (role !in icons || role in replacingIcons)) acquire()?.let {
+            val previous = icons.put(role, it)
+            replacingIcons.remove(role)
+            previous?.close()
+        }
     }
     fun iconForMotion(role: ThemeIconRole): ThemeIconImage? =
-        if (current() && (moving || awaitingBackground || awaitingArtwork)) icons[role] else null
+        if (current() && (moving || awaitingIcons)) icons[role] else null
 
     fun beginMotion() {
-        if (current()) { lyrics?.beginMotion(); moving = true }
+        if (current()) {
+            lyrics?.beginMotion(); moving = true
+            awaitingFonts = fonts != null; awaitingIcons = icons.isNotEmpty()
+        }
     }
 
     fun settle(page: ProbePage) {
@@ -129,9 +164,10 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
         val lyricsHold = lyrics?.pinForEdgeBack()
         if (recordedLyrics && lyricsHold == null) return null
         val hold = EdgeHold(background, backgroundPin, artwork, artworkIdentity, artworkPin, fonts,
-            icons.toMap(), awaitingBackground, awaitingArtwork, lyricsHold)
+            fontScope, iconScope, icons.toMap(), awaitingBackground, awaitingArtwork, awaitingFonts, awaitingIcons, lyricsHold)
         background = null; backgroundPin = null; artwork = null; artworkIdentity = null; artworkPin = null
-        fonts = null; icons.clear(); awaitingBackground = false; awaitingArtwork = false
+        fonts = null; fontScope = null; iconScope = null; icons.clear(); replacingIcons.clear()
+        awaitingBackground = false; awaitingArtwork = false; awaitingFonts = false; awaitingIcons = false
         edgeHold = hold
         return hold
     }
@@ -139,8 +175,10 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     private inner class EdgeHold(
         private val savedBackground: PlaybackBackgroundDisplay?, private var savedBackgroundPin: AutoCloseable?,
         private val savedArtwork: Bitmap?, private val savedArtworkIdentity: Any?, private var savedArtworkPin: AutoCloseable?,
-        private var savedFonts: LyricsFonts?, private val savedIcons: Map<ThemeIconRole, ThemeIconImage>,
+        private var savedFonts: LyricsFonts?, private val savedFontScope: Any?, private val savedIconScope: Any?,
+        private val savedIcons: Map<ThemeIconRole, ThemeIconImage>,
         private val savedAwaitingBackground: Boolean, private val savedAwaitingArtwork: Boolean,
+        private val savedAwaitingFonts: Boolean, private val savedAwaitingIcons: Boolean,
         private var savedLyrics: ProbeEdgeBackRecordedHold?,
     ) : ProbeEdgeBackRecordedHold {
         private var open = true
@@ -155,8 +193,11 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
             background = savedBackground; backgroundPin = savedBackgroundPin; savedBackgroundPin = null
             artwork = savedArtwork; artworkIdentity = savedArtworkIdentity; artworkPin = savedArtworkPin; savedArtworkPin = null
             fonts = savedFonts; savedFonts = null; icons.putAll(savedIcons)
+            fontScope = savedFontScope; iconScope = savedIconScope
             awaitingBackground = savedAwaitingBackground || savedBackground != null
             awaitingArtwork = savedAwaitingArtwork || savedArtwork != null
+            awaitingFonts = savedAwaitingFonts || fonts != null
+            awaitingIcons = savedAwaitingIcons || icons.isNotEmpty()
             restored = true
             edgeHold = null
         }
@@ -191,10 +232,11 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
 
     fun hide() {
         lyrics?.clear()
-        moving = false; awaitingBackground = false; awaitingArtwork = false
-        fonts = null
+        moving = false; awaitingBackground = false; awaitingArtwork = false; awaitingFonts = false; awaitingIcons = false
+        fonts = null; fontScope = null; iconScope = null
         icons.values.forEach { it.close() }
         icons.clear()
+        replacingIcons.clear()
         val previous = backgroundPin
         backgroundPin = null; background = null
         try { previous?.close() } finally { clearArtwork() }

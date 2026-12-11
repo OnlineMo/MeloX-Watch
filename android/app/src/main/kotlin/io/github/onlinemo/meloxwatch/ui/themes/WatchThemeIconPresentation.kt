@@ -28,6 +28,7 @@ internal class WatchThemeIconPresentation(
 ) {
     private val lock = Any()
     private val image = mutableStateOf<ThemeIconAtlas?>(null)
+    private val settled = mutableStateOf(false)
     private var currentRegistration: (() -> Boolean)? = null
     private var retired = false
     private var load: Job? = null
@@ -38,6 +39,8 @@ internal class WatchThemeIconPresentation(
     }
 
     private fun current(): Boolean = !retired && currentRegistration?.invoke() == true && readCurrent()
+    val displaySettled: Boolean get() = synchronized(lock) { settled.value }
+    val displayReady: Boolean get() = synchronized(lock) { settled.value && current() && image.value != null }
 
     fun contains(role: ThemeIconRole): Boolean = synchronized(lock) {
         current() && image.value?.contains(role) == true
@@ -54,6 +57,7 @@ internal class WatchThemeIconPresentation(
             load = job
         }
         var delivered: ThemeIconAtlas? = null
+        var completed = false
         try {
             delivered = readAtlas(job)
             currentCoroutineContext().ensureActive()
@@ -61,14 +65,20 @@ internal class WatchThemeIconPresentation(
                 if (load === job && current()) {
                     image.value = delivered
                     delivered = null
+                    completed = true
                 }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { /* A rejected or unavailable atlas leaves the built-in glyph visible. */ }
-        catch (_: OutOfMemoryError) { /* The resource owner keeps allocation failures bounded. */ }
+        catch (_: Exception) { completed = true }
+        catch (_: OutOfMemoryError) { completed = true }
         finally {
             delivered?.close()
-            synchronized(lock) { if (load === job) load = null }
+            synchronized(lock) {
+                if (load === job) {
+                    load = null
+                    if (current()) settled.value = completed
+                }
+            }
         }
     }
 
@@ -91,6 +101,7 @@ internal class WatchThemeIconPresentation(
         val previous = synchronized(lock) {
             if (retired) return
             retired = true
+            settled.value = true
             currentRegistration = null
             retiredLoad = load
             load = null

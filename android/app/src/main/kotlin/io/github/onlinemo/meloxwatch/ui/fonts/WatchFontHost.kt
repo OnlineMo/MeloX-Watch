@@ -29,6 +29,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.isActive
 
 /** Frozen source metadata; no URI, file read, face or worker belongs to a request. */
 sealed interface WatchFontRequest {
@@ -77,6 +78,8 @@ class WatchFontHostValue internal constructor(
     val coverageIssue: LyricsFontIssue?,
     val previewText: LyricsFontPreviewText?,
     private val work: WatchFontWork,
+    // A newly created EMPTY binding is pending until its own read finishes.
+    val displaySettled: Boolean = false,
 ) {
     // A host value or event callback must not cache the pair after its exact binding retires.
     val state: LyricsFontRuntimeState get() = work.currentState()
@@ -138,6 +141,7 @@ internal fun rememberWatchFontHost(
     var loading by remember(work) { mutableStateOf(false) }
     var coverageIssue by remember(work) { mutableStateOf<LyricsFontIssue?>(null) }
     var displayChange by remember(work) { mutableIntStateOf(0) }
+    var displaySettled by remember(work) { mutableStateOf(false) }
 
     DisposableEffect(work) {
         val registration = if (work.canInstall()) install(work.request.kind,
@@ -145,6 +149,7 @@ internal fun rememberWatchFontHost(
         if (registration != null) work.admit() else {
             work.releaseMemory()
             work.cancelRetiredWork()
+            displaySettled = true
         }
         onDispose {
             // The registration itself verifies exact identity. A stale close cannot clear a new slot.
@@ -179,6 +184,7 @@ internal fun rememberWatchFontHost(
     LaunchedEffect(work) {
         val caller = checkNotNull(currentCoroutineContext()[Job])
         if (!work.beginCaller(caller)) return@LaunchedEffect
+        var settled = false
         try {
             work.checkActive()
             loading = true
@@ -190,31 +196,57 @@ internal fun rememberWatchFontHost(
                 coverage.value = it
             } else acquireCoverage(captured, work::visibleNow)
             work.checkActive()
-            if (work.bind(text)) work.render(text)
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (cancelled: OperationCanceledException) { throw cancelled }
+            if (work.bind(text)) {
+                work.render(text)
+                work.checkActive()
+                if (captured.kind == LyricsFontPresentationKind.THEME_UI) {
+                    val actual = work.currentState()
+                    if (actual.kind != captured.kind) throw LyricsFontException(LyricsFontIssue.SOURCE_UNAVAILABLE)
+                    if (actual.loading || actual.isBusy) throw LyricsFontException(LyricsFontIssue.BUSY)
+                }
+                settled = true
+            }
+        } catch (cancelled: CancellationException) {
+            if (currentCoroutineContext().isActive && work.visibleNow()) {
+                coverageIssue = LyricsFontIssue.SOURCE_UNAVAILABLE
+                settled = true
+            }
+            throw cancelled
+        } catch (cancelled: OperationCanceledException) {
+            work.checkActive()
+            coverageIssue = LyricsFontIssue.SOURCE_UNAVAILABLE
+            settled = true
+            throw CancellationException("Native font read cancelled", cancelled)
+        }
         catch (error: LyricsFontException) {
             work.checkActive()
             coverageIssue = error.issue
+            settled = true
         } catch (_: Resources.NotFoundException) {
             work.checkActive()
             coverageIssue = LyricsFontIssue.SOURCE_UNAVAILABLE
+            settled = true
         } catch (_: IOException) {
             work.checkActive()
             coverageIssue = LyricsFontIssue.SOURCE_UNAVAILABLE
+            settled = true
         } catch (_: OutOfMemoryError) {
             work.checkActive()
             coverageIssue = LyricsFontIssue.LOW_MEMORY
+            settled = true
         } finally {
-            if (work.isAlive) loading = false
+            if (work.isAlive) {
+                loading = false
+                displaySettled = settled
+            }
             work.finishCaller(caller)
         }
     }
 
     // Reading the counter observes the sole Flow without putting its face-bearing value in a
     // Compose State holder. The value itself borrows current state only when its content reads it.
-    return remember(work, loading, coverageIssue, displayChange) {
-        WatchFontHostValue(loading, coverageIssue, work.previewText, work)
+    return remember(work, loading, coverageIssue, displayChange, displaySettled) {
+        WatchFontHostValue(loading, coverageIssue, work.previewText, work, displaySettled)
     }
 }
 

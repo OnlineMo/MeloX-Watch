@@ -52,6 +52,9 @@ data class ServiceMediaVolumeUiState(
     val ownerId: String? = null,
     val phase: MediaVolumeClientPhase = MediaVolumeClientPhase.IDLE,
     val issue: ServiceMediaVolumeIssue? = null,
+    val readPending: Boolean = false,
+    /** An admitted READ failed; losing focus or hiding the page alone does not set this result. */
+    val readFailed: Boolean = false,
 ) {
     val current: Int? get() = snapshot?.values?.current
     val minimum: Int get() = snapshot?.values?.minimum ?: 0
@@ -119,6 +122,13 @@ class ServiceMediaVolumeClient(
     init { checkMain() }
 
     val busy: Boolean get() = admitting || draft != null || pending != null
+
+    /** A visible drawing may compare this scope; it never grants input or starts a read. */
+    internal fun drawingContext(): MediaVolumeClientContext? {
+        checkMain()
+        if (closed || !visible || !scope.isActive) return null
+        return currentContext()
+    }
 
     fun onVisible() {
         checkMain()
@@ -293,7 +303,8 @@ class ServiceMediaVolumeClient(
             }
             mutableState.value = ServiceMediaVolumeUiState(ownerId = uiEpoch,
                 phase = pending?.let { if (it.retired) MediaVolumeClientPhase.CANCELLING else MediaVolumeClientPhase.READING }
-                    ?: MediaVolumeClientPhase.IDLE, issue = ServiceMediaVolumeIssue.OUTPUT_CHANGED)
+                    ?: MediaVolumeClientPhase.IDLE, issue = ServiceMediaVolumeIssue.OUTPUT_CHANGED,
+                readPending = pending?.let { !it.retired && it.command == MediaVolumeCommands.read } == true)
             return true
         }
         return false
@@ -322,7 +333,8 @@ class ServiceMediaVolumeClient(
             draft = null
             // Retire the editable draft while retaining its target through the original SET reply.
             mutableState.value = mutableState.value.copy(preview = expectedDraft?.target, gestureId = null, ownerId = uiEpoch,
-                phase = if (command == MediaVolumeCommands.read) MediaVolumeClientPhase.READING else MediaVolumeClientPhase.COMMITTING)
+                phase = if (command == MediaVolumeCommands.read) MediaVolumeClientPhase.READING else MediaVolumeClientPhase.COMMITTING,
+                readPending = command == MediaVolumeCommands.read, readFailed = false)
             // 状态观察者可同步离页/撤销；紧邻发送前再核对，不能把发布 pending 当作已授权写。
             if (!isCurrent(request, currentContext())) {
                 finish(request, changed = false)
@@ -343,7 +355,7 @@ class ServiceMediaVolumeClient(
                 refreshRequested = false
                 snapshotContext = null
                 mutableState.value = ServiceMediaVolumeUiState(phase = MediaVolumeClientPhase.CANCELLING,
-                    issue = ServiceMediaVolumeIssue.UNAVAILABLE)
+                    issue = ServiceMediaVolumeIssue.UNAVAILABLE, readFailed = command == MediaVolumeCommands.read)
                 try { onUnsettledReply(request.context.connectionGeneration) }
                 catch (_: RuntimeException) {
                     // 释放失败不能令 UI 崩溃或提前空出原回执槽；宿主必须记录连接收尾失败。
@@ -386,7 +398,7 @@ class ServiceMediaVolumeClient(
                     refreshRequested = false
                 }
                 mutableState.value = ServiceMediaVolumeUiState(phase = MediaVolumeClientPhase.CANCELLING,
-                    issue = ServiceMediaVolumeIssue.OUTPUT_CHANGED)
+                    issue = ServiceMediaVolumeIssue.OUTPUT_CHANGED, readFailed = retryRequired)
             } else if (request.command != MediaVolumeCommands.read && result.snapshot != null &&
                 (context.route.known && result.snapshot.route != context.route ||
                     request.expectedRoute != null && result.snapshot.route != request.expectedRoute)) {
@@ -398,7 +410,8 @@ class ServiceMediaVolumeClient(
             } else {
                 snapshotContext = context
                 mutableState.value = ServiceMediaVolumeUiState(snapshot = result.snapshot, ownerId = uiEpoch,
-                    phase = mutableState.value.phase, issue = result.issue)
+                    phase = mutableState.value.phase, issue = result.issue,
+                    readFailed = request.command == MediaVolumeCommands.read && (result.issue != null || result.snapshot == null))
                 changed = result.accepted && result.changed
                 if (result.accepted && result.issue == null) observed = result.snapshot
             }
@@ -418,20 +431,24 @@ class ServiceMediaVolumeClient(
     private fun failedReply(request: VolumeRequest) {
         if (!isCurrent(request, currentContext())) return
         retryRequired = true
-        mutableState.value = mutableState.value.copy(preview = null, gestureId = null,
-            issue = ServiceMediaVolumeIssue.UNAVAILABLE)
+        if (request.command == MediaVolumeCommands.read) snapshotContext = null
+        mutableState.value = mutableState.value.copy(
+            snapshot = mutableState.value.snapshot.takeUnless { request.command == MediaVolumeCommands.read },
+            preview = null, gestureId = null,
+            issue = ServiceMediaVolumeIssue.UNAVAILABLE, readPending = false,
+            readFailed = request.command == MediaVolumeCommands.read)
     }
 
     private fun finish(request: VolumeRequest, changed: Boolean, observed: MediaVolumeSnapshot? = null) {
         if (pending !== request) return
         request.deadline?.let(handler::removeCallbacks)
         // IDLE 观察者也可能同步发起操作；回执结算返回前仍持原槽。
-        mutableState.value = mutableState.value.copy(phase = MediaVolumeClientPhase.IDLE)
+        mutableState.value = mutableState.value.copy(phase = MediaVolumeClientPhase.IDLE, readPending = false)
         val acceptedChange = changed && isCurrent(request, currentContext())
         try { request.onSettled?.invoke(acceptedChange) }
         finally {
             pending = null
-            mutableState.value = mutableState.value.copy(phase = MediaVolumeClientPhase.IDLE)
+            mutableState.value = mutableState.value.copy(phase = MediaVolumeClientPhase.IDLE, readPending = false)
         }
         observed?.let { notifySettledSnapshot(request, it) }
         if (refreshRequested && !retryRequired && !admitting) {
