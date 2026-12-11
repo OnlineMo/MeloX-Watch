@@ -101,6 +101,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -324,6 +325,8 @@ class ProbeViewModel(
     private var connectionFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var connectionGeneration = 0L
+    private var seekPositionEpoch = 0L
+    private val seekPositionChanges = MutableStateFlow<SeekPositionChange?>(null)
     private var volumeConnectionRetryRequired = false
     private var fileGeneration = 0L
     private var fileJob: Job? = null
@@ -450,10 +453,21 @@ class ProbeViewModel(
         }
     }
 
-    private val playerListener = object : Player.Listener {
-        override fun onEvents(player: Player, events: Player.Events) {
-            if (player !== controller || !isForeground) return
-            capturePlayback()
+    private fun createPlayerListener(active: MediaController): Player.Listener {
+        val generation = connectionGeneration
+        return object : Player.Listener {
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                if (controller !== active || connectionGeneration != generation || !isForeground ||
+                    reason != Player.DISCONTINUITY_REASON_SEEK) return
+                seekPositionEpoch += 1L
+                seekPositionChanges.value = SeekPositionChange(generation, seekPositionEpoch,
+                    newPosition.mediaItem?.mediaId, newPosition.positionMs)
+            }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (player !== active || controller !== active || connectionGeneration != generation || !isForeground) return
+                capturePlayback()
+            }
         }
     }
 
@@ -520,6 +534,7 @@ class ProbeViewModel(
         }
         connectionFuture = future
         var connectedController: MediaController? = null
+        var connectedPlayerListener: Player.Listener? = null
         val controllerGeneration = generation
         volumeHost.attach(object : ServiceMediaVolumeHost.Connection {
             override val generation = controllerGeneration
@@ -529,7 +544,7 @@ class ProbeViewModel(
             override fun send(command: SessionCommand, arguments: Bundle): ListenableFuture<SessionResult> =
                 checkNotNull(connectedController).sendCustomCommand(command, arguments)
             override fun release() {
-                try { connectedController?.removeListener(playerListener) }
+                try { connectedPlayerListener?.let { connectedController?.removeListener(it) } }
                 finally { MediaController.releaseFuture(future) }
             }
         })
@@ -539,7 +554,10 @@ class ProbeViewModel(
                 val connected = future.get()
                 connectedController = connected
                 controller = connected
-                connected.addListener(playerListener)
+                createPlayerListener(connected).also { listener ->
+                    connectedPlayerListener = listener
+                    connected.addListener(listener)
+                }
                 capturePlayback()
                 updateVolumeVisibility()
                 updateProgressSampling()
@@ -567,6 +585,7 @@ class ProbeViewModel(
         connectionGeneration += 1L
         connectionFuture = null
         controller = null
+        seekPositionChanges.value = null
         volumeConnectionRetryRequired = volumeConnectionRetryRequired || requireRetry
         rejectPlaylistCommand(if (requireRetry) PlaylistUiIssue.SOURCE_UNAVAILABLE else PlaylistUiIssue.BUSY)
         playbackCommandGeneration += 1L
@@ -1452,12 +1471,35 @@ class ProbeViewModel(
     private suspend fun dispatchSeek(request: QueueSeekRequest): Boolean {
         val active = controller ?: return false
         if (!isSeekBindingCurrent(request.binding)) return false
-        val result = withTimeoutOrNull(INPUT_COMMAND_TIMEOUT_MS) {
-            awaitResult(active.sendCustomCommand(PlaybackCommands.seekQueue, PlaybackCommands.seekArguments(request)))
+        val generation = connectionGeneration
+        val owner = QueueSeekSessionState.fromSessionExtras(active.sessionExtras)?.ownerId ?: return false
+        val positionEpoch = seekPositionEpoch
+        val settled = withTimeoutOrNull(INPUT_COMMAND_TIMEOUT_MS) {
+            val result = awaitResult(active.sendCustomCommand(PlaybackCommands.seekQueue, PlaybackCommands.seekArguments(request)))
+            if (result.resultCode != SessionResult.RESULT_SUCCESS || !isSeekReplyOwnerCurrent(active, generation, owner, request.binding)) return@withTimeoutOrNull false
+            val receipt = PlaybackCommands.readSeekReceipt(result.extras)
+            if (receipt.request != request) return@withTimeoutOrNull false
+            // The original reply and its actual SEEK event share one deadline. Old controller
+            // clocks cannot replace the preview; approximate seeks use their completed position.
+            seekPositionChanges.first { change ->
+                change != null && change.connectionGeneration == generation && change.epoch > positionEpoch &&
+                    change.mediaId == request.binding.queueEntryId && change.positionMs == receipt.positionMs
+            }
+            if (!isSeekReplyOwnerCurrent(active, generation, owner, request.binding)) return@withTimeoutOrNull false
+            capturePlayback()
+            isSeekReplyOwnerCurrent(active, generation, owner, request.binding)
         } ?: return false
-        if (controller !== active || !isForeground || pageMotionBlocked) return false
-        capturePlayback()
-        return result.resultCode == SessionResult.RESULT_SUCCESS
+        return settled
+    }
+
+    private fun isSeekReplyOwnerCurrent(active: MediaController, generation: Long, owner: String, binding: QueueSeekBinding): Boolean {
+        if (controller !== active || connectionGeneration != generation || !isForeground || pageMotionBlocked ||
+            !active.isConnected || playbackCommandBusy) return false
+        val extras = active.sessionExtras
+        val backend = PlaybackBackendState.fromSessionExtras(extras) ?: return false
+        return QueueSeekSessionState.fromSessionExtras(extras)?.ownerId == owner &&
+            active.currentMediaItem?.mediaId == binding.queueEntryId && active.duration == binding.durationMs &&
+            !backend.switching && backend.actualBackend != null && backend.generation == binding.backendGeneration
     }
 
     private fun outputSelectionContext(): OutputSelectionClientContext {
@@ -1710,6 +1752,7 @@ class ProbeViewModel(
     }
 
     private data class PendingPlaylistCommand(val operationId: String, val onResult: (PlaylistUiIssue?) -> Unit)
+    private data class SeekPositionChange(val connectionGeneration: Long, val epoch: Long, val mediaId: String?, val positionMs: Long)
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)

@@ -41,12 +41,14 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.layout.layout
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPowerSnapshot
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
@@ -66,6 +68,10 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
+import kotlin.math.ceil
+import kotlin.math.floor
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsTimedLine
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsWordPosition
 import io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsWordAnimationQuality
@@ -254,99 +260,123 @@ internal fun LyricsTextBlock(
                 }
             }
             .then(intent)
-            .padding(horizontal = 2.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 2.dp, vertical = if (transparent) (options.blockSpacingDp / 2f).dp else 8.dp),
+        verticalArrangement = if (transparent) Arrangement.Center else Arrangement.spacedBy(6.dp),
     ) {
-        BasicText(
-            original,
-            Modifier.fillMaxWidth().then(glyphModifier).drawWithContent {
-                drawContent()
-                val layout = textLayout ?: return@drawWithContent
-                if (!visible || !active || !dynamicWords) return@drawWithContent
-                val highlight = if (transparent || pressed) colors.text else safeAccent
-                prefixPath?.let { path -> clipPath(path) { drawText(layout, color = highlight) } }
-                if (!continuous) return@drawWithContent
-                var remaining = fillSlices.sumOf { it.bounds.width.toDouble() }.toFloat() * (fillProgress ?: 0f)
-                for (slice in fillSlices) {
-                    val width = remaining.coerceIn(0f, slice.bounds.width)
-                    remaining -= slice.bounds.width
-                    if (width <= 0f) continue
-                    val left = if (slice.rightToLeft) slice.bounds.right - width else slice.bounds.left
-                    val right = if (slice.rightToLeft) slice.bounds.right else slice.bounds.left + width
-                    val expansion = if (longNote) effects.longToneExpansion * (fillProgress ?: 0f) else 0f
-                    val glow = if (dynamicBlur && longNote && effects.glowEnabled && effects.glowIntensity > 0f) {
-                        Shadow(highlight.copy(alpha = 0.6f), Offset.Zero, 6.dp.toPx() * effects.glowIntensity)
-                    } else null
-                    withTransform({ scale(1f + expansion, 1f + expansion, slice.bounds.center) }) {
-                        clipPath(slice.path) {
-                            clipRect(left, slice.bounds.top, right, slice.bounds.bottom) {
-                                drawText(layout, color = highlight, shadow = glow)
+        // Reserve the configured maximum once; active-line changes only affect drawing.
+        val blockModifier = if (transparent) Modifier.layout { measurable, constraints ->
+            val reserve = effects.currentLineScale
+            val childConstraints = constraints.copy(
+                minWidth = floor(constraints.minWidth / reserve).toInt(),
+                maxWidth = if (constraints.hasBoundedWidth) floor(constraints.maxWidth / reserve).toInt() else constraints.maxWidth,
+                minHeight = floor(constraints.minHeight / reserve).toInt(),
+                maxHeight = if (constraints.hasBoundedHeight) floor(constraints.maxHeight / reserve).toInt() else constraints.maxHeight,
+            )
+            val child = measurable.measure(childConstraints)
+            val width = constraints.constrainWidth(ceil(child.width * reserve).toInt())
+            val height = constraints.constrainHeight(ceil(child.height * reserve).toInt())
+            layout(width, height) {
+                child.place(if (options.alignment == LyricsAlignment.CENTER) (width - child.width) / 2 else 0, 0)
+            }
+        }.graphicsLayer {
+            val scale = if (active) effects.currentLineScale else 1f
+            scaleX = scale
+            scaleY = scale
+            transformOrigin = TransformOrigin(if (options.alignment == LyricsAlignment.CENTER) 0.5f else 0f, 0f)
+        } else Modifier
+        Column(Modifier.fillMaxWidth().then(blockModifier),
+            verticalArrangement = if (transparent) Arrangement.Top else Arrangement.spacedBy(6.dp)) {
+            BasicText(
+                original,
+                Modifier.fillMaxWidth().then(glyphModifier).drawWithContent {
+                    drawContent()
+                    val layout = textLayout ?: return@drawWithContent
+                    if (!visible || !active || !dynamicWords) return@drawWithContent
+                    val highlight = if (transparent || pressed) colors.text else safeAccent
+                    prefixPath?.let { path -> clipPath(path) { drawText(layout, color = highlight) } }
+                    if (!continuous) return@drawWithContent
+                    var remaining = fillSlices.sumOf { it.bounds.width.toDouble() }.toFloat() * (fillProgress ?: 0f)
+                    for (slice in fillSlices) {
+                        val width = remaining.coerceIn(0f, slice.bounds.width)
+                        remaining -= slice.bounds.width
+                        if (width <= 0f) continue
+                        val left = if (slice.rightToLeft) slice.bounds.right - width else slice.bounds.left
+                        val right = if (slice.rightToLeft) slice.bounds.right else slice.bounds.left + width
+                        val expansion = if (longNote) effects.longToneExpansion * (fillProgress ?: 0f) else 0f
+                        val glow = if (dynamicBlur && longNote && effects.glowEnabled && effects.glowIntensity > 0f) {
+                            Shadow(highlight.copy(alpha = 0.6f), Offset.Zero, 6.dp.toPx() * effects.glowIntensity)
+                        } else null
+                        withTransform({ scale(1f + expansion, 1f + expansion, slice.bounds.center) }) {
+                            clipPath(slice.path) {
+                                clipRect(left, slice.bounds.top, right, slice.bounds.bottom) {
+                                    drawText(layout, color = highlight, shadow = glow)
+                                }
                             }
                         }
                     }
-                }
-            },
-            style = TextStyle(
-                color = color,
-                fontFamily = fonts.originalFamily,
-                fontWeight = fonts.originalWeight,
-                fontSynthesis = FontSynthesis.None,
-                fontSize = (options.textSizeSp * if (active) effects.currentLineScale else 1f).sp,
-                lineHeight = (options.textSizeSp * effects.currentLineScale * if (transparent) 1.2f else 1.4f).sp,
-                textAlign = alignment,
-            ),
-            onTextLayout = { if (textLayout != it) textLayout = it },
-        )
-        if (translation != null) BasicText(
-            translation,
-            Modifier.fillMaxWidth().then(glyphModifier),
-            style = TextStyle(
-                color = colors.secondary,
-                fontFamily = fonts.translationFamily,
-                fontWeight = fonts.translationWeight,
-                fontSynthesis = FontSynthesis.None,
-                fontSize = (options.textSizeSp * 0.8f).coerceAtLeast(14f).sp,
-                lineHeight = (options.textSizeSp * 1.12f).coerceAtLeast(20f).sp,
-                textAlign = alignment,
-            ),
-        )
-        if (romanization != null && effects.showRomanization) BasicText(
-            romanization,
-            Modifier.fillMaxWidth().then(glyphModifier),
-            style = TextStyle(
-                color = remember(colors, effects.romanizationOpacity) {
-                    lyricsReadableColor(colors.secondary, colors.surface, effects.romanizationOpacity)
                 },
-                fontFamily = fonts.translationFamily,
-                fontWeight = fonts.translationWeight,
-                fontSynthesis = FontSynthesis.None,
-                fontSize = (options.textSizeSp * effects.romanizationScale).sp,
-                lineHeight = (options.textSizeSp * effects.romanizationScale * 1.4f).sp,
-                textAlign = alignment,
-            ),
-        )
-        if (actionLabel != null && showActionLabel) Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Box(Modifier.width(12.dp), contentAlignment = Alignment.Center) {
-                if (active) Canvas(Modifier.size(10.dp)) {
-                    val marker = Path().apply {
-                        moveTo(0f, 0f)
-                        lineTo(size.width, size.height / 2f)
-                        lineTo(0f, size.height)
-                        close()
+                style = TextStyle(
+                    color = color,
+                    fontFamily = fonts.originalFamily,
+                    fontWeight = fonts.originalWeight,
+                    fontSynthesis = FontSynthesis.None,
+                    fontSize = (options.textSizeSp * if (active && !transparent) effects.currentLineScale else 1f).sp,
+                    lineHeight = (options.textSizeSp * if (transparent) 1.2f else effects.currentLineScale * 1.4f).sp,
+                    textAlign = alignment,
+                ),
+                onTextLayout = { if (textLayout != it) textLayout = it },
+            )
+            if (romanization != null && effects.showRomanization) BasicText(
+                romanization,
+                Modifier.fillMaxWidth().then(if (transparent) Modifier.padding(top = 1.dp) else Modifier).then(glyphModifier),
+                style = TextStyle(
+                    color = remember(colors, effects.romanizationOpacity) {
+                        lyricsReadableColor(colors.secondary, colors.surface, effects.romanizationOpacity)
+                    },
+                    fontFamily = fonts.translationFamily,
+                    fontWeight = fonts.translationWeight,
+                    fontSynthesis = FontSynthesis.None,
+                    fontSize = (options.textSizeSp * effects.romanizationScale).sp,
+                    lineHeight = (options.textSizeSp * effects.romanizationScale * if (transparent) 1.2f else 1.4f).sp,
+                    textAlign = alignment,
+                ),
+            )
+            if (translation != null) BasicText(
+                translation,
+                Modifier.fillMaxWidth().then(if (transparent) Modifier.padding(top = 3.dp) else Modifier).then(glyphModifier),
+                style = TextStyle(
+                    color = colors.secondary,
+                    fontFamily = fonts.translationFamily,
+                    fontWeight = fonts.translationWeight,
+                    fontSynthesis = FontSynthesis.None,
+                    fontSize = (if (transparent) 13.5f else (options.textSizeSp * 0.8f).coerceAtLeast(14f)).sp,
+                    lineHeight = (if (transparent) 13.5f * 1.25f else (options.textSizeSp * 1.12f).coerceAtLeast(20f)).sp,
+                    textAlign = alignment,
+                ),
+            )
+            if (actionLabel != null && showActionLabel) Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(Modifier.width(12.dp), contentAlignment = Alignment.Center) {
+                    if (active) Canvas(Modifier.size(10.dp)) {
+                        val marker = Path().apply {
+                            moveTo(0f, 0f)
+                            lineTo(size.width, size.height / 2f)
+                            lineTo(0f, size.height)
+                            close()
+                        }
+                        drawPath(marker, colors.accent)
                     }
-                    drawPath(marker, colors.accent)
                 }
+                BasicText(actionLabel, Modifier.weight(1f), style = TextStyle(
+                    color = colors.secondary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    textAlign = alignment,
+                ))
             }
-            BasicText(actionLabel, Modifier.weight(1f), style = TextStyle(
-                color = colors.secondary,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                textAlign = alignment,
-            ))
         }
     }
 }

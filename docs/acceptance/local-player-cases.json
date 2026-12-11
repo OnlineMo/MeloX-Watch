@@ -7,8 +7,8 @@
   "normal_cases": 128,
   "error_cases": 128,
   "unregistered_status": "not_registered",
-  "passed_cases": 3,
-  "passed_normal_cases": 0,
+  "passed_cases": 4,
+  "passed_normal_cases": 1,
   "passed_error_cases": 3,
   "complete_features": 0,
   "cases": [
@@ -278,6 +278,88 @@
         "complete_feature": true,
         "physical_device_GUI_performance": true,
         "APK_signature_candidate_release": true
+      }
+    },
+    {
+      "id": "AC-119-N",
+      "feature": "F-119",
+      "status": "passed",
+      "recorded_on": "2026-12-12",
+      "case_conditions": "可离线查看核心说明，依赖许可与实际交付一致。",
+      "verification_kind": "local_Android_VM_documentation_and_packaged_license_normal_case",
+      "environment": {
+        "device": "authorized Android test VM",
+        "physical_watch_test": false,
+        "disconnected_network_measurement": false,
+        "network_settings_changed": false
+      },
+      "source_sha": "f9a65029a29afde10824d3d39264419116f39d0f",
+      "run_id": 48799136824,
+      "attempt": 1,
+      "signed_artifact_id": 16530378429,
+      "report_artifact_id": 16529834579,
+      "APK_sha256": "2a592ae419d28fd138c14d96187c67fde1e2e0f855c2a454c8881eee01233c2d",
+      "device_report_safe_sha256": "3645968e2acc6085164566de6080ee332b5567d004de156fa1ca6a9c8689c496",
+      "full_pair_proof_sha256": "c30abf54e5b7b0fc54336b6e7efbc64a4aa4b3313a2d3de9d127028bb928b926",
+      "report_proof_sha256": "b269ffe96c2276f44a61a8ce0cce40fe13b089316b299680da843709de0c72c4",
+      "conditions": [
+        {
+          "condition": "Core and privacy explanations are actually readable from packaged resources without requiring a network request.",
+          "result": "passed",
+          "actual_read_resource_names": [
+            "help_background_body",
+            "help_formats_body",
+            "help_local_body",
+            "help_permissions_body",
+            "help_volume_body",
+            "help_privacy_backup_body",
+            "help_privacy_local_body",
+            "help_privacy_online_body",
+            "help_privacy_transfer_body"
+          ],
+          "source_entry": "watchHelpContent; AboutViewModel.show and loadPage"
+        },
+        {
+          "condition": "Delivered dependency notices match the installed cloud APK and are actually readable through its local catalog.",
+          "result": "passed",
+          "packaged_license_count": 87,
+          "all_notice_hashes_match": true,
+          "catalog_sha256": "2167fead8fd60b8887369182b52eef8a553c5ffc6cb3447037b82b8f4f884bbc",
+          "complete_notice_id": "androidx.datastore.datastore-preferences-external-protobuf.1.1.7",
+          "complete_notice_bytes": 2195,
+          "complete_notice_sha256": "117bb6a25b7c97d7bc327b14636eebb0ad174eb953d856918320d68ca07a95a8",
+          "source_entry": "AppLicenseRepository.entries and notice; WatchHelpContent LICENSE_TEXT"
+        }
+      ],
+      "source_inputs": [
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/about/WatchHelpContent.kt",
+          "source_sha256_lf": "e1827260e8254469f2819eee29e4416b23b370672562e7cd4481372c72b115b2"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/about/AboutViewModel.kt",
+          "source_sha256_lf": "0a399cd2cc96210ff246745e3e37e777f25d760019c8a4d37aa6296896899741"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/about/AppLicenseRepository.kt",
+          "source_sha256_lf": "1fed19304325fe21812459d50ebeb4cda6f1a26e81fb6e4c45538ae884cd7ca9"
+        },
+        {
+          "path": "android/app/src/main/res/values/strings_help.xml",
+          "source_sha256_lf": "1d2d8a1cb26242ae72fedd3098d87f30a82626cbeac20db6f553cc8c2ea4d7cb"
+        },
+        {
+          "path": "android/app/src/main/res/values-zh-rCN/strings_help.xml",
+          "source_sha256_lf": "d9be0f75e8531b5f18ac2436fee97fb00cfa42d0c31ec166fd7a34c7320fc919"
+        }
+      ],
+      "review_basis": "Actual device reading, installed APK bytes, packaged notice hashes and the complete local resource/AssetManager path reviewed independently.",
+      "ungranted_credit": {
+        "AC-119-E": true,
+        "complete_F-119": true,
+        "all_formats_or_font_help_lines_actually_read": true,
+        "physical_device_performance_disconnected_network_test": true,
+        "candidate_or_release": true
       }
     }
   ]

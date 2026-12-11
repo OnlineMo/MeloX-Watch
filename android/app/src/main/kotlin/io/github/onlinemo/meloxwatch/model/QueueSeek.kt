@@ -26,3 +26,8 @@ data class QueueSeekRequest(
     val positionMs: Long,
     val explicitPlay: Boolean = false,
 )
+
+/** A completed seek may land near its requested position; the receipt carries the actual checkpoint. */
+data class QueueSeekReceipt(val request: QueueSeekRequest, val positionMs: Long) {
+    init { require(positionMs in 0L..request.binding.durationMs) }
+}

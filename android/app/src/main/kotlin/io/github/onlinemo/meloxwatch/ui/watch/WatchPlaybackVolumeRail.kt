@@ -103,6 +103,7 @@ internal fun WatchPlaybackVolumeRail(
     modifier: Modifier = Modifier,
     round: Boolean = false,
     animate: Boolean = true,
+    commitPending: Boolean = false,
 ) {
     val colors = LocalWatchThemeColors.current
     val displayed = value?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
@@ -214,7 +215,7 @@ internal fun WatchPlaybackVolumeRail(
                 strokeWidth = stroke, cap = StrokeCap.Round)
             displayed?.let { current ->
                 val end = Offset(center, bottom - (bottom - top) * current.toFloat())
-                val fill = if (interactive) colors.text else colors.disabled
+                val fill = if (interactive || commitPending) colors.text else colors.disabled
                 if (current > 0.0) drawLine(fill, Offset(center, bottom), end, strokeWidth = stroke, cap = StrokeCap.Round)
                 drawCircle(colors.background, 5.5.dp.toPx(), end)
                 drawCircle(fill, 4.dp.toPx(), end)

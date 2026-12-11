@@ -280,7 +280,8 @@ fun WatchLyricsPage(
                     state = pageState.listState,
                     userScrollEnabled = visible,
                     contentPadding = PaddingValues(top = before.dp, bottom = after.dp),
-                    verticalArrangement = Arrangement.spacedBy(blockGap),
+                    // Reference rows include their gap inside the independent 48dp target.
+                    verticalArrangement = Arrangement.spacedBy(if (onMenu != null) 0.dp else blockGap),
                     horizontalAlignment = AbsoluteAlignment.Left,
                 ) {
                     item(key = "lyrics:context") {

@@ -45,7 +45,8 @@ internal fun WatchMenuPlaybackProgress(title: String, position: String, remainin
     fraction: Double?, mode: SeekGestureMode, enabled: Boolean, gestureKey: Any?, description: String,
     disabledReason: String, onBegin: () -> String?, onDrag: (String, Double) -> Boolean,
     onRelease: (String) -> Boolean, onTap: (String, Double) -> Boolean, onCancel: (String) -> Unit,
-    onSetProgress: (Double) -> Boolean, modifier: Modifier = Modifier) {
+    onSetProgress: (Double) -> Boolean, modifier: Modifier = Modifier,
+    commitPending: Boolean = false) {
     val colors = LocalWatchThemeColors.current
     val fonts = LocalWatchThemeFonts.current
     val item = LocalWatchItemInteraction.current
@@ -86,7 +87,7 @@ internal fun WatchMenuPlaybackProgress(title: String, position: String, remainin
                 val radius = CornerRadius(height / 2f)
                 drawRoundRect(colors.text.copy(alpha = 0.24f), origin, Size(width, height), radius)
                 value?.takeIf { it > 0.0 }?.let { progress ->
-                    drawRoundRect(if (interactive) colors.text else colors.disabled, origin,
+                    drawRoundRect(if (interactive || commitPending) colors.text else colors.disabled, origin,
                         Size(width * progress.toFloat(), height), radius)
                 }
             }

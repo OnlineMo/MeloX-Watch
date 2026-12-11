@@ -26,6 +26,7 @@ import io.github.onlinemo.meloxwatch.model.QueueMutation
 import io.github.onlinemo.meloxwatch.model.QueueMutationRequest
 import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
 import io.github.onlinemo.meloxwatch.model.QueueSeekBinding
+import io.github.onlinemo.meloxwatch.model.QueueSeekReceipt
 import io.github.onlinemo.meloxwatch.model.QueueSeekRequest
 import io.github.onlinemo.meloxwatch.model.QueueSnapshot
 import io.github.onlinemo.meloxwatch.model.TrackKey
@@ -85,6 +86,7 @@ object PlaybackCommands {
     private const val CONTENT_REVISION = "content_revision"
     private const val PLAYBACK_CYCLE = "playback_cycle"
     private const val POSITION = "position"
+    private const val COMPLETED_POSITION = "completed_position"
     private const val EXPLICIT_PLAY = "explicit_play"
     private const val PLAYLIST = "playlist"
     private const val PLAYLIST_GENERATION = "playlist_generation"
@@ -111,6 +113,7 @@ object PlaybackCommands {
         CONTENT_REVISION, DURATION, PLAYBACK_CYCLE,
     )
     private val SEEK_REQUEST_FIELDS = SEEK_BINDING_FIELDS + setOf(POSITION, EXPLICIT_PLAY)
+    private val SEEK_RECEIPT_FIELDS = SEEK_REQUEST_FIELDS + COMPLETED_POSITION
 
     /** 通知只导航到已有播放状态；独立 action 使它不复用普通启动的 PendingIntent。 */
     fun playbackActivityIntent(context: Context): Intent = Intent().setClassName(context, PLAYBACK_ACTIVITY_CLASS).apply {
@@ -351,6 +354,16 @@ object PlaybackCommands {
 
     fun readSeek(arguments: Bundle): QueueSeekRequest = QueueSeekRequest(
         readSeekBinding(arguments, SEEK_REQUEST_FIELDS), arguments.value<Long>(POSITION).also { require(it >= 0L) }, arguments.value(EXPLICIT_PLAY),
+    )
+
+    fun seekReceiptArguments(receipt: QueueSeekReceipt): Bundle = seekArguments(receipt.request).apply {
+        putLong(COMPLETED_POSITION, receipt.positionMs)
+    }
+
+    fun readSeekReceipt(arguments: Bundle): QueueSeekReceipt = QueueSeekReceipt(
+        QueueSeekRequest(readSeekBinding(arguments, SEEK_RECEIPT_FIELDS),
+            arguments.value<Long>(POSITION).also { require(it >= 0L) }, arguments.value(EXPLICIT_PLAY)),
+        arguments.value(COMPLETED_POSITION),
     )
 
     fun localArguments(entry: QueueEntry, expected: QueueSnapshot?, operationId: String): Bundle {

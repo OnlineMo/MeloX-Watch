@@ -213,7 +213,10 @@ class PlaybackProgressInput(
             gesture.draft = null
             gesture.fraction = null
             val request = decision.request ?: return
-            mutableState.value = PlaybackProgressInputState(gesture.id, PlaybackProgressInputPhase.COMMITTING)
+            // The command authority is consumed; its display target stays until this reply settles.
+            mutableState.value = PlaybackProgressInputState(gesture.id, PlaybackProgressInputPhase.COMMITTING,
+                previewFraction = request.positionMs.toDouble() / binding.durationMs.toDouble(),
+                previewPositionMs = request.positionMs)
             if (validatedContext(gesture, binding) == null) return retire(gesture)
             currentCoroutineContext().ensureActive()
             val accepted = dispatchSeek(request)

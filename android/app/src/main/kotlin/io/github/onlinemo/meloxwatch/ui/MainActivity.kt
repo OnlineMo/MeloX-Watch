@@ -3795,7 +3795,8 @@ internal fun NowPlayingContent(
                 onCancel = viewModel.mediaVolume::cancel,
                 onSetProgress = { fraction -> mayAdjustVolume() && viewModel.mediaVolume.setProgress(fraction).also {
                     if (it) viewModel.keepPlaybackVolumeMode()
-                } }, modifier = modifier, round = round, animate = visible)
+                } }, modifier = modifier, round = round, animate = visible,
+                commitPending = volume.phase == MediaVolumeClientPhase.COMMITTING && volume.preview != null)
         },
         artwork = { size ->
             val scale = if (coverScale == 1f) Modifier else Modifier.graphicsLayer {
@@ -4170,14 +4171,15 @@ private fun PlaybackProgressControl(state: ProbeUiState, model: ProbeViewModel, 
             },
             onTap = { id, value -> visibleNow() && model.playbackInput.tap(surface, id, value) },
             onCancel = { model.playbackInput.cancel(surface, it) },
-            onSetProgress = { visibleNow() && model.playbackInput.setProgress(surface, it) })
+            onSetProgress = { visibleNow() && model.playbackInput.setProgress(surface, it) },
+            commitPending = progress.phase == PlaybackProgressInputPhase.COMMITTING && preview != null)
         progress.issue?.takeIf { progress.issueOwnerId == context.ownerId }?.let {
             WatchText(stringResource(progressIssueText(it)), error = true)
         }
         return
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        BodyText(stringResource(R.string.probe_position, elapsedTime(state.playback.positionMs),
+        BodyText(stringResource(R.string.probe_position, elapsedTime(preview ?: state.playback.positionMs),
             duration?.let(::elapsedTime) ?: stringResource(R.string.probe_unknown_duration)))
         WatchProgressBar(fraction, context.settings.mode, enabled,
             context.ownerId to context.controlsStateKey, stringResource(R.string.input_seek_progress), reason,
@@ -4186,10 +4188,11 @@ private fun PlaybackProgressControl(state: ProbeUiState, model: ProbeViewModel, 
             onRelease = { model.playbackInput.release(surface, it) },
             onTap = { id, value -> model.playbackInput.tap(surface, id, value) },
             onCancel = { model.playbackInput.cancel(surface, it) },
-            onSetProgress = { model.playbackInput.setProgress(surface, it) })
+            onSetProgress = { model.playbackInput.setProgress(surface, it) },
+            commitPending = progress.phase == PlaybackProgressInputPhase.COMMITTING && preview != null)
         if (preview != null) BodyText(stringResource(R.string.probe_seek_preview, elapsedTime(preview)))
         if (progress.phase == PlaybackProgressInputPhase.ACQUIRING) BodyText(stringResource(R.string.input_seek_acquiring))
-        if (submitting || rotary) BodyText(stringResource(R.string.input_seek_busy))
+        if (progress.phase == PlaybackProgressInputPhase.CANCELLING || rotary) BodyText(stringResource(R.string.input_seek_busy))
         progress.issue?.takeIf { progress.issueOwnerId == context.ownerId }?.let {
             BodyText(stringResource(progressIssueText(it)), isError = true)
         }
