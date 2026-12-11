@@ -153,11 +153,12 @@ private fun WatchSettingSliderControl(title: String, text: String, value: Float,
         mayUse && bounded < range.endInclusive) { updateValue(current + step); commit() } }
     BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(watchSpacing(19.dp)))
         .watchHeaderBackdropChanges().background(colors.surface)) {
-        if (maxWidth >= 144.dp) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val availableWidth = maxWidth
+        if (availableWidth >= 144.dp) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             decrease(); track(Modifier.weight(1f)); increase()
         } else Column(Modifier.fillMaxWidth()) {
             track(Modifier.fillMaxWidth())
-            if (maxWidth >= 96.dp) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            if (availableWidth >= 96.dp) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 decrease(); increase()
             } else { decrease(); increase() }
         }
