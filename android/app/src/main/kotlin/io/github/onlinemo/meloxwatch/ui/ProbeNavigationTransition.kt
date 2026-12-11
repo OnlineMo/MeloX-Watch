@@ -61,7 +61,9 @@ internal fun <T> ProbePaneTransition(
     val leaving = CubicBezierEasing(0.4f, 0.1f, 0.6f, 1f)
     val opacity = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
     val transition = updateTransition(target, label = "watch-navigation-state")
-    SideEffect { onSettled(!transition.isRunning && transition.currentState == transition.targetState) }
+    // Subscribe in composition so completion also updates the enclosing page's input handoff.
+    val settled = !transition.isRunning && transition.currentState == transition.targetState
+    SideEffect { onSettled(settled) }
     transition.AnimatedContent(modifier = Modifier.fillMaxSize(),
         contentKey = contentKey,
         transitionSpec = {
