@@ -156,7 +156,7 @@ class ProbeFontPickerReturnHostTest {
             compose.runOnIdle { oldSlot.close() }
             assertEquals(fixture.files.prepared.asset, last.get()?.state?.original?.font?.asset)
             val font = ThemeTestFixtures.font()
-            val manifest = ThemeManifestReader().read(ThemeTestFixtures.packageOf(assets = listOf(font),
+            val manifest = ThemeManifestReader.read(ThemeTestFixtures.packageOf(assets = listOf(font),
                 fonts = mapOf("original" to font.id, "translation" to font.id)).manifest)
             val snapshot = ThemeSnapshot(0L, ThemeBuiltins.defaultChoice, null, ThemeBuiltins.defaultChoice,
                 emptyList(), effectiveManifest = manifest)
