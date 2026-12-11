@@ -84,7 +84,7 @@ internal fun <T> ProbePaneTransition(
             transform.apply {
                 targetContentZIndex = if (back) -1f else 1f
             }.using(null)
-        }, label = "watch-navigation") { route ->
+        }) { route ->
         val selected = contentKey(route) == contentKey(target)
         val active = presented && selected
         val input = if (active) Modifier else Modifier.clearAndSetSemantics { }
