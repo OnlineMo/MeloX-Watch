@@ -36,14 +36,13 @@ internal fun ProbeNavigationTransition(
     returning: Pair<ProbePage, ProbePage>?,
     completedReturn: Pair<ProbePage, ProbePage>? = null,
     onSettled: (Boolean) -> Unit = {},
-    onTransform: ((ProbePage, ProbePage, Boolean, Boolean) -> Unit)? = null,
     content: @Composable (ProbePage, Boolean) -> Unit,
 ) {
     ProbePaneTransition(page, presented,
         contentKey = { if (it.isPlaybackPager()) ProbePage.PLAYBACK else it },
         isReturning = { from, destination -> returning == (from to destination) || destination.isPlaybackPager() && !from.isPlaybackPager() },
         skipTransition = { from, to -> completedReturn == (from to to) },
-        onSettled = onSettled, onTransform = onTransform, content = content)
+        onSettled = onSettled, content = content)
 }
 
 /** 内层路由保存原状态快照；一个固定槽只给当前层工作和输入所有权。 */
@@ -55,7 +54,6 @@ internal fun <T> ProbePaneTransition(
     isReturning: (T, T) -> Boolean,
     skipTransition: (T, T) -> Boolean = { _, _ -> false },
     onSettled: (Boolean) -> Unit = {},
-    onTransform: ((T, T, Boolean, Boolean) -> Unit)? = null,
     content: @Composable (T, Boolean) -> Unit,
 ) {
     val reduced = LocalReduceMotion.current
@@ -69,7 +67,6 @@ internal fun <T> ProbePaneTransition(
         transitionSpec = {
             val back = isReturning(initialState, targetState)
             val instant = !presented || reduced || skipTransition(initialState, targetState)
-            onTransform?.invoke(initialState, targetState, back, instant)
             // Hidden and reduced-motion frames keep the same page composition and scroll owner.
             // 已完成的同一手势已把目标绘制到终点；普通按钮返回继续采用完整过渡。
             val transform = if (instant) {

@@ -1215,11 +1215,34 @@ class ProbeViewModel(
         }
     }
 
-    fun playTemporaryEntry(entry: QueueEntry) {
-        startQueueCommand(onAccepted = { showPage(ProbePage.PLAYBACK) }) {
-            PlaybackCommands.replaceLocal to PlaybackCommands.localArguments(entry, queues.snapshot(), "preview:${UUID.randomUUID()}")
+    /** 来源明确播放先提交原命令槽，再显示播放器状态；回执不重新导航。 */
+    fun playSourcePreview(entry: QueueEntry) {
+        val origin = _uiState.value.page
+        val originInput = inputFocusToken
+        val originPresentation = pageInputPresentation
+        if (!canUsePage(origin)) return
+        val expectedGeneration = playbackCommandGeneration + 1L
+        startQueueCommand { temporaryEntryCommand(entry) }
+        if (playbackCommandGeneration == expectedGeneration && inputFocusToken == originInput && canUsePage(origin) &&
+            (originPresentation == null || pageInputPresentation === originPresentation && originPresentation.isCurrent)) {
+            showPage(ProbePage.PLAYBACK)
         }
     }
+
+    fun playTemporaryEntry(entry: QueueEntry) {
+        val origin = _uiState.value.page
+        val originInput = inputFocusToken
+        val originPresentation = pageInputPresentation
+        startQueueCommand(onAccepted = {
+            if (inputFocusToken == originInput && canUsePage(origin) &&
+                (originPresentation == null || pageInputPresentation === originPresentation && originPresentation.isCurrent)) {
+                showPage(ProbePage.PLAYBACK)
+            }
+        }) { temporaryEntryCommand(entry) }
+    }
+
+    private suspend fun temporaryEntryCommand(entry: QueueEntry): Pair<SessionCommand, Bundle> =
+        PlaybackCommands.replaceLocal to PlaybackCommands.localArguments(entry, queues.snapshot(), "preview:${UUID.randomUUID()}")
 
     fun previous() {
         if (playbackCommandBusy || mediaOutput.busy) return

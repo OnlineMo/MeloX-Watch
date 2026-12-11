@@ -11,6 +11,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
@@ -44,7 +45,6 @@ class ProbeNavigationTransitionTest {
     private var page by mutableStateOf(ProbePage.SETTINGS_AUDIO)
     private var completedReturn by mutableStateOf<Pair<ProbePage, ProbePage>?>(null)
     private var settled = false
-    private val transforms = mutableListOf<String>()
 
     @After fun closeHost() {
         compose.runOnUiThread { controller?.close(); controller = null }
@@ -60,10 +60,7 @@ class ProbeNavigationTransitionTest {
                 Box(Modifier.size(192.dp).testTag("root")) {
                     ProbeNavigationTransition(page, presented = true,
                         returning = ProbePage.SETTINGS_AUDIO to ProbePage.SETTINGS,
-                        completedReturn = completedReturn, onSettled = { settled = it },
-                        onTransform = { initial, target, back, instant ->
-                            if (transforms.size < 16) transforms += "$initial>$target back=$back instant=$instant"
-                        }) { route, _ ->
+                        completedReturn = completedReturn, onSettled = { settled = it }) { route, _ ->
                         BasicText(route.name, Modifier.fillMaxSize().testTag(route.name))
                     }
                 }
@@ -98,7 +95,7 @@ class ProbeNavigationTransitionTest {
             val visible = android.graphics.Rect()
             val shown = window.getGlobalVisibleRect(visible)
             throw AssertionError("native-transition elapsed=${compose.mainClock.currentTime - startTime} " +
-                "page=$page completed=$completedReturn settled=$settled transforms=$transforms " +
+                "page=$page completed=$completedReturn settled=$settled " +
                 "${placement(ProbePage.SETTINGS.name)} ${placement("root")} " +
                 "windowAttached=${window.isAttachedToWindow} windowShown=${window.isShown} " +
                 "windowVisible=$shown visibleRect=$visible").apply { initCause(failure) }
@@ -119,8 +116,9 @@ class ProbeNavigationTransitionTest {
     }
 
     private fun advanceAndDraw(milliseconds: Long) {
+        // 在手动帧开始前发布同次状态变更；推进后才由 idle 通知会错过该帧的重组。
+        compose.runOnUiThread { Snapshot.sendApplyNotifications() }
         compose.mainClock.advanceTimeBy(milliseconds)
-        // Compose 的手动时钟不排空 Android 的测量/绘制任务；每个断言观察同一帧的真实放置。
         shadowOf(Looper.getMainLooper()).idle()
         compose.waitForIdle()
     }

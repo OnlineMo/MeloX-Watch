@@ -2837,7 +2837,7 @@ private fun ProbeApp(
                             )
                             ProbePage.LIBRARY -> libraryContent(library, libraryViewModel, sources, sourcesViewModel,
                                 state.playbackCommandPending || !state.playback.isConnected,
-                                dispatchLibraryPlay, viewModel::playTemporaryEntry,
+                                dispatchLibraryPlay, viewModel::playSourcePreview,
                                 sourceLaunchers.chooseFile, sourceLaunchers.chooseTree, sourceLaunchers.addMedia,
                                 listening, listeningViewModel, openSettings, playlistEntry, playlistEntryViewModel, openPlaylists,
                                 onAddToPlaylist = { view, track, label -> playlistEntryViewModel.addFromLibrary(view, track, label, showAddTargets) },
