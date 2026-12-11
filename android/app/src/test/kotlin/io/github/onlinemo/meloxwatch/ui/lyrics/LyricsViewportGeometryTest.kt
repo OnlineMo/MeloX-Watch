@@ -174,11 +174,15 @@ class LyricsViewportGeometryTest {
             for (window in listOf(Window(240f, 240f, round = round),
                     Window(220f, 218f, 240f, 240f, 12f, 8f, round = round))) {
                 val geometry = checkNotNull(layout(window, options = options))
-                assertEquals(120f, window.topInset + geometry.bodyTopDp + geometry.anchorDp, TOLERANCE)
+                assertEquals(152.4f, window.topInset + geometry.bodyTopDp + geometry.anchorDp, TOLERANCE)
                 assertSafe(window, geometry)
             }
         }
         val rectangular = Window(240f, 240f, round = false)
+        val short = checkNotNull(layout(Window(192f, 100f, round = false), toolbarControls = 0,
+            options = LyricsDisplayOptions(textSizeSp = 32f, focusCoordinateMode = LyricsFocusCoordinateMode.WINDOW,
+                windowFocusFraction = 0.5f)))
+        assertEquals(68f, short.anchorDp, TOLERANCE)
         val legacy = checkNotNull(layout(rectangular, options = LyricsDisplayOptions(anchorFraction = 0.75f,
             focusCoordinateMode = LyricsFocusCoordinateMode.CONTENT_AREA, windowFocusFraction = 0.12f)))
         assertEquals(legacy.bodyHeightDp * 0.75f, legacy.anchorDp, TOLERANCE)

@@ -19,6 +19,8 @@ import io.github.onlinemo.meloxwatch.data.local.SourceReadException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 data class LocalLyricsContext(
@@ -39,7 +41,15 @@ class RoomLyricsContextResolver(
     private val directRead: suspend (QueueEntry) -> LocalReadDescriptor? = { null },
     private val directCurrent: suspend (LocalReadDescriptor) -> Boolean = { false },
 ) {
-    suspend fun resolve(entry: QueueEntry): LocalLyricsContext {
+    fun sourceChanges(): Flow<Unit> = database.libraryDao()
+        .observeLyricsSourceChanges(LibrarySql.raw("SELECT 1")).map { Unit }
+
+    suspend fun resolve(entry: QueueEntry): LocalLyricsContext = resolveEntry(entry, verifyPhysicalCue = true)
+
+    /** A cheap registered-state comparison; actual loading and commands still validate physical inputs. */
+    suspend fun resolveRegistered(entry: QueueEntry): LocalLyricsContext = resolveEntry(entry, verifyPhysicalCue = false)
+
+    private suspend fun resolveEntry(entry: QueueEntry, verifyPhysicalCue: Boolean): LocalLyricsContext {
         val direct = directRead(entry)
         if (direct != null) {
             if (direct.trackKey != entry.trackKey || direct.location != entry.location || entry.cueReference != null) {
@@ -48,7 +58,7 @@ class RoomLyricsContextResolver(
             // A granted single document has no parent-directory authorization or indexed relationships.
             return LocalLyricsContext(direct, null, directPlayback = true)
         }
-        return resolve(entry.trackKey, entry.location, entry.cueReference)
+        return resolve(entry.trackKey, entry.location, entry.cueReference, verifyPhysicalCue)
     }
 
     /** A Library selection proves its own row; it never borrows or creates a playback instance. */
@@ -64,14 +74,16 @@ class RoomLyricsContextResolver(
     }
 
     private suspend fun resolve(key: TrackKey, selectedLocation: io.github.onlinemo.meloxwatch.model.LocalLocationReference?,
-        selectedCue: LocalCueReference?): LocalLyricsContext = withContext(dispatcher) {
+        selectedCue: LocalCueReference?, verifyPhysicalCue: Boolean = true): LocalLyricsContext = withContext(dispatcher) {
         if (key.providerId != TrackKey.LOCAL_PROVIDER) fail(LibraryIssue.INVALID_INPUT)
         if (key.trackId.startsWith("cue-v1-") && selectedCue == null) fail(LibraryIssue.SOURCE_UNAVAILABLE)
         val location = selectedLocation ?: fail(LibraryIssue.SOURCE_UNAVAILABLE)
         val cue = selectedCue?.let { expected ->
             library.resolveCueRead(key, expected).also { read ->
-                validateCueRead(read.cue);
-                validateCueRead(read.audio)
+                if (verifyPhysicalCue) {
+                    validateCueRead(read.cue)
+                    validateCueRead(read.audio)
+                }
                 if (library.resolveCueRead(key, expected) != read) fail(LibraryIssue.SOURCE_CHANGED)
             }
         }

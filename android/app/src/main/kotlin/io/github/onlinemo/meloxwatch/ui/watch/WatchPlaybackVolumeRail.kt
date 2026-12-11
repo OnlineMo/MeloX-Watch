@@ -1,5 +1,9 @@
 package io.github.onlinemo.meloxwatch.ui.watch
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -25,6 +29,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -48,6 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
+import androidx.wear.compose.foundation.LocalReduceMotion
 
 internal data class WatchVolumeRailGeometry(val disc: Dp, val visualLeft: Dp, val visualTop: Dp,
     val bodyHeight: Dp, val sliderTop: Dp, val sliderHeight: Dp) {
@@ -96,15 +102,26 @@ internal fun WatchPlaybackVolumeRail(
     onSetProgress: (Double) -> Boolean,
     modifier: Modifier = Modifier,
     round: Boolean = false,
+    animate: Boolean = true,
 ) {
-    if (!open && !showButton) return
     val colors = LocalWatchThemeColors.current
     val displayed = value?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
     val frame = remember(maximumHeight, round) { watchVolumeRailGeometry(maximumHeight, round) }
-    val (disc, visualLeft, visualTop, bodyHeight, sliderTop, sliderHeight) = frame
+    val (disc, visualLeft, visualTop, bodyHeight, sliderTop) = frame
     // A short viewport keeps the toggle; the scrolling player retains a full touch rail.
     val expanded = open && frame.hasSlider
-    val actualHeight = if (expanded) bodyHeight else disc
+    val reduced = !animate || LocalReduceMotion.current
+    val targetHeight = if (expanded) bodyHeight else disc
+    val targetSliderOpacity = if (expanded) 1f else 0f
+    val targetOpacity = if (open || showButton) 1f else 0f
+    val opacityEasing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
+    val actualHeight = if (reduced) targetHeight else animateDpAsState(targetHeight,
+        tween(380, easing = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)), label = "playback-volume-height").value
+    val sliderOpacity = if (reduced) targetSliderOpacity else animateFloatAsState(targetSliderOpacity,
+        tween(200, easing = opacityEasing), label = "playback-volume-slider").value
+    val opacity = if (reduced) targetOpacity else animateFloatAsState(targetOpacity,
+        tween(250, easing = opacityEasing), label = "playback-volume-visibility").value
+    if (!open && !showButton && opacity == 0f) return
     val interactive = expanded && enabled && displayed != null
     val tint = if (open) watchVolumeAccent(colors.accent, colors.text, colors.background) else colors.text
     val buttonInteraction = remember { MutableInteractionSource() }
@@ -117,7 +134,9 @@ internal fun WatchPlaybackVolumeRail(
     val rim = remember(colors.text) { Brush.linearGradient(
         0f to colors.text.copy(alpha = 0.55f), 0.32f to colors.text.copy(alpha = 0.06f),
         0.66f to colors.text.copy(alpha = 0.05f), 1f to colors.text.copy(alpha = 0.34f)) }
-    Box(modifier.width(48.dp).height(if (expanded) actualHeight + visualTop else 48.dp)) {
+    // Only the capsule changes height. Closing withdraws input immediately while its drawing fades.
+    Box(modifier.width(48.dp).height(maxOf(48.dp, actualHeight + visualTop))
+        .graphicsLayer { alpha = opacity }) {
         Box(Modifier.absoluteOffset(visualLeft, visualTop).width(disc).height(actualHeight).clip(shape)
             .background(colors.text.copy(alpha = if (pressed) 0.26f else 0.11f))
             .border(BorderStroke(0.75.dp, rim), shape))
@@ -125,12 +144,15 @@ internal fun WatchPlaybackVolumeRail(
             .then(if (buttonFocused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier)
             .semantics { contentDescription = toggleLabel }
             .clickable(interactionSource = buttonInteraction, indication = null, role = Role.Button,
+                enabled = open || showButton,
                 onClick = onToggle), contentAlignment = Alignment.Center) {
             Box(Modifier.absoluteOffset(if (round) 3.5.dp else 0.dp, if (round) 6.5.dp else 0.dp).size(16.dp)) {
                 if (round) WatchSymbol(WatchGlyph.VOLUME, tint, Modifier.size(16.dp)) else WatchVolumeRailGlyph(tint)
             }
         }
-        if (expanded) Canvas(Modifier.absoluteOffset(y = sliderTop).width(48.dp).height(sliderHeight)
+        if (expanded || sliderOpacity > 0f) Canvas(Modifier.absoluteOffset(y = sliderTop).width(48.dp)
+            .height((visualTop + actualHeight - 11.dp - sliderTop).coerceAtLeast(0.dp))
+            .graphicsLayer { alpha = sliderOpacity }
             .then(if (sliderFocused) Modifier.border(1.5.dp, colors.text, RoundedCornerShape(8.dp)) else Modifier)
             .semantics {
                 contentDescription = description

@@ -146,6 +146,7 @@ class LyricsEntryViewModel(
     private val memoryOwner: LyricsMemoryOwner = LyricsMemoryOwner(),
     private val onlineLyrics: OnlineLyricsPort? = null,
     private val awaitReadReady: suspend () -> Unit = {},
+    private val resolveRegisteredContext: suspend (QueueEntry) -> LocalLyricsContext = resolveContext,
 ) : ViewModel() {
     private val scope: CoroutineScope get() = scopeOverride ?: viewModelScope
     private var savedDrafts = LyricsEntrySavedDrafts(savedStateHandle)
@@ -176,6 +177,8 @@ class LyricsEntryViewModel(
     private var requestGeneration = 0L
     private var acquisition: LyricsLoadRequest? = null
     private var owner: Owner? = null
+    private var registeredRead: RegisteredRead? = null
+    private var sourceCheckPending = false
     private var loaded: Loaded? = null
     private var onlineLoaded: OnlineLyricsResult.Loaded? = null
     private var onlineExternalIdentity: Any? = null
@@ -234,7 +237,7 @@ class LyricsEntryViewModel(
                     try {
                         libraryChanges.collect {
                             if (visible && visibility.value === visibilityTicket && observedProvider == TrackKey.LOCAL_PROVIDER) {
-                                refreshSource(sourceChanged = true)
+                                checkLocalSource()
                             }
                         }
                     } catch (error: CancellationException) { throw error }
@@ -420,6 +423,8 @@ class LyricsEntryViewModel(
         }
         visible = false
         deferredLoad = false
+        registeredRead = null
+        sourceCheckPending = false
         visibility.value = Visibility(false)
         replaceWork(null)
         mutableState.value = mutableState.value.copy(loading = false, saving = false, associationPreview = null,
@@ -459,6 +464,51 @@ class LyricsEntryViewModel(
         pendingPreview = null
         pendingPicker = null
         requestLoad(queue.key() ?: return)
+    }
+
+    /** Catalog statistics only prompt a bounded DB comparison; they do not retire a valid document. */
+    private suspend fun checkLocalSource() {
+        val key = latestKey ?: return
+        if (!visible || closed || observedProvider != TrackKey.LOCAL_PROVIDER) return
+        val generation = sourceGeneration
+        val captured = registeredRead
+        val previous = captured?.takeIf { it.key == key && it.sourceGeneration == generation }
+        if (activeReadJob != null && (previous == null || work.value?.action !== Action.Load)) {
+            sourceCheckPending = true
+            return
+        }
+        sourceCheckPending = false
+        fun current(): Boolean = visible && !closed && latestKey == key && sourceGeneration == generation &&
+            observedProvider == TrackKey.LOCAL_PROVIDER && registeredRead === captured
+        val context: LocalLyricsContext
+        val saved: LyricsTrackReadResult
+        try {
+            val queue = queues.snapshot() ?: return
+            if (queue.key() != key) return
+            val window = queues.window(key.generationId, key.entryId)
+            if (window.queueRevision != key.revision || window.current.queueEntryId != key.entryId) return
+            context = resolveRegisteredContext(window.current)
+            saved = if (context.directPlayback) LyricsTrackReadResult.Ready(LyricsTrackPreferences(context.audio.trackKey))
+                else tracks.read(context.audio.trackKey)
+            currentCoroutineContext().ensureActive()
+        } catch (error: CancellationException) { throw error }
+        catch (_: LibraryException) {
+            if (current() && previous != null) refreshSource(sourceChanged = true)
+            return
+        } catch (_: SourceReadException) {
+            if (current() && previous != null) refreshSource(sourceChanged = true)
+            return
+        }
+        if (!current()) {
+            if (activeReadJob != null) sourceCheckPending = true
+            return
+        }
+        // The worker may start while the registered-state lookup is suspended.
+        if (previous == null && activeReadJob != null) {
+            sourceCheckPending = true
+            return
+        }
+        if (previous == null || previous.context != context || previous.saved != saved) refreshSource(sourceChanged = true)
     }
 
     fun requestDocument(purpose: LyricsDocumentPurpose, encoding: LyricsEncodingChoice = LyricsEncodingChoice.AUTO_BOM_OR_UTF8): String? {
@@ -651,6 +701,8 @@ class LyricsEntryViewModel(
         val key = queue?.key()
         if (key != latestKey) {
             latestKey = key
+            registeredRead = null
+            sourceCheckPending = false
             if (restoredOffset == null) savedDrafts.clearOffset()
             if (suspendedDraft?.key != key) suspendedDraft = null
             pendingPreview = null
@@ -795,6 +847,7 @@ class LyricsEntryViewModel(
             val saved = if (context.directPlayback) LyricsTrackReadResult.Ready(LyricsTrackPreferences(entry.trackKey))
                 else tracks.read(entry.trackKey)
             ensureCurrent(operation)
+            registeredRead = RegisteredRead(operation.key, operation.sourceGeneration, context, saved)
             if (saved is LyricsTrackReadResult.Unavailable) {
                 suspendedDraft = null
                 if (operation.action is Action.Resume) replaceWork(null)
@@ -1020,6 +1073,11 @@ class LyricsEntryViewModel(
                 try { operationMemory?.close() }
                 finally {
                     if (activeReadJob === attempt) activeReadJob = null
+                    if (isCurrent(operation) && sourceCheckPending && observedProvider == TrackKey.LOCAL_PROVIDER) {
+                        try { checkLocalSource() }
+                        catch (error: CancellationException) { throw error }
+                        catch (_: Exception) { if (isCurrent(operation)) failCurrent(LyricsLoadIssue.SOURCE_UNAVAILABLE) }
+                    }
                     if (isCurrent(operation) && canStartExternalOnline(operation.key)) requestLoad(operation.key)
                 }
             }
@@ -1169,6 +1227,8 @@ class LyricsEntryViewModel(
         notice: LyricsEntryNotice? = null,
     ) {
         loaded = Loaded(current, primaryRequest, primary, translationRequest, translation, translated, translationFailure)
+        registeredRead = RegisteredRead(current.key, current.identity.sourceGeneration, current.context,
+            LyricsTrackReadResult.Ready(current.preferences))
         mutableState.value = mutableState.value.copy(identity = current.identity,
             documentId = primary.document.documentId,
             content = LyricsPageContent.Ready(primary.document, translated), preferences = current.preferences,
@@ -1391,6 +1451,9 @@ class LyricsEntryViewModel(
     }
 
     private data class QueueKey(val generationId: String, val revision: Long, val entryId: String)
+    /** Retained metadata never replaces the loader's or a command's fresh physical read proof. */
+    private class RegisteredRead(val key: QueueKey, val sourceGeneration: Long, val context: LocalLyricsContext,
+        val saved: LyricsTrackReadResult)
     private data class SourceKey(val generationId: String, val entryId: String)
     private data class ExternalOnlineAttempt(val generation: String, val revision: Long, val entry: String, val source: Long) {
         override fun toString(): String = "<external-current-track-read-epoch>"

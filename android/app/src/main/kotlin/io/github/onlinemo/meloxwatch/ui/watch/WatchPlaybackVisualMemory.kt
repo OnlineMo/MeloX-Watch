@@ -73,7 +73,7 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     }
 
     fun noteBackground(display: PlaybackBackgroundDisplay) {
-        if (!current() || moving || !display.visible || display.frame == null) return
+        if (!current() || moving || !display.visible || display.loading || display.issue != null || display.frame == null) return
         if (background !== display) {
             val image = display.frame.image
             val nextPin = image?.retain()
@@ -84,6 +84,20 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
             previous?.close()
         }
         awaitingBackground = false
+    }
+
+    /** Only an actual surface rebind can extend the existing frame through its pending admission. */
+    fun awaitBackground(viewport: BackgroundViewport?) {
+        if (current() && viewport != null && background?.request?.viewport == viewport) awaitingBackground = true
+    }
+
+    /** A terminal replacement failure or a changed image scope cannot keep an old ready frame. */
+    fun clearBackground() {
+        val previous = backgroundPin
+        backgroundPin = null
+        background = null
+        awaitingBackground = false
+        previous?.close()
     }
 
     fun backgroundFor(viewport: BackgroundViewport?): PlaybackBackgroundDisplay? {

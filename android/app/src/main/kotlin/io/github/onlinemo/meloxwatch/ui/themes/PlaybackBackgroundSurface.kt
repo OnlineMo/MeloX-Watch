@@ -22,6 +22,7 @@ import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundViewport
 import io.github.onlinemo.meloxwatch.data.themes.PlaybackBackgroundImageKey
 import io.github.onlinemo.meloxwatch.data.themes.PlaybackBackgroundOptions
+import io.github.onlinemo.meloxwatch.data.themes.ThemeBackgroundMode
 import io.github.onlinemo.meloxwatch.data.themes.ThemeSnapshot
 import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
 import io.github.onlinemo.meloxwatch.ui.ProbePageRuntime
@@ -42,6 +43,7 @@ internal fun PlaybackBackgroundSurface(
     modifier: Modifier = Modifier,
     visualMemory: WatchPlaybackVisualMemory? = null,
     directMetadata: DirectPlaybackMetadata? = null,
+    coverSourceFailed: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val actualRound = LocalConfiguration.current.isScreenRound
@@ -53,7 +55,8 @@ internal fun PlaybackBackgroundSurface(
     var surfaceBinding by remember(model, pageBinding) {
         mutableStateOf<ProbePageRuntime.BackgroundBinding?>(null)
     }
-    DisposableEffect(model, pageBinding, viewport) {
+    DisposableEffect(model, pageBinding, viewport, visualMemory) {
+        visualMemory?.awaitBackground(viewport)
         // Model identity is checked before retiring any existing slot or claiming resource work.
         val exact = if (viewport != null) pageBinding?.bindBackground(model) else null
         surfaceBinding = exact
@@ -75,11 +78,16 @@ internal fun PlaybackBackgroundSurface(
             viewport ?: BackgroundViewport(1, 1)))
     }
     val active = exact?.isCurrent == true && position == composedPosition && viewport != null
+    val resolutionIssue = if (active) model.resolutionIssue.collectAsStateWithLifecycle().value else null
     // Hidden or rejected pages do not keep a background StateFlow observer alive.
     val shown = if (active) {
         val display by model.display.collectAsStateWithLifecycle()
         if (exact?.isPresented(display, viewport) == true) display else base
     } else base
+    val mode = if (options.mode == ThemeBackgroundMode.DEFAULT) snapshot.effectiveManifest.background.mode else options.mode
+    val needsCover = mode == ThemeBackgroundMode.COVER_BLUR || mode == ThemeBackgroundMode.FLUID
+    val resolvingCover = needsCover &&
+        shown.request?.image == null && resolutionIssue == null && !coverSourceFailed
     Box(modifier.fillMaxSize().onGloballyPositioned { coordinates ->
         val size = coordinates.size
         val origin = coordinates.positionInWindow()
@@ -91,13 +99,20 @@ internal fun PlaybackBackgroundSurface(
                 drawWatchPlaybackBackground(base, readingMask)
                 return@drawWithContent
             }
-            // A synchronous producer can revoke this exact binding after composition and before
-            // draw. Decoration drops to the static base while text and controls remain visible.
+            if (coverSourceFailed && needsCover) {
+                visualMemory?.clearBackground()
+                drawWatchPlaybackBackground(base, readingMask)
+                return@drawWithContent
+            }
+            // Retired work still cancels; the same visual scope keeps only its already drawn pixels.
             val current = position == composedPosition && exact?.isPresented(shown, viewport) == true
-            val retained = visualMemory?.backgroundFor(viewport)
-            if (current && shown.frame != null) {
+            val previous = visualMemory?.backgroundFor(viewport)
+            val retained = previous?.takeUnless { mode == ThemeBackgroundMode.CUSTOM_IMAGE &&
+                options.mode != ThemeBackgroundMode.DEFAULT && it.request?.image != customKey }
+            if (previous != null && retained == null) visualMemory?.clearBackground()
+            if (current && shown.canReplaceBackground(resolvingCover)) {
                 drawContent()
-                visualMemory?.noteBackground(shown)
+                if (shown.issue == null) visualMemory?.noteBackground(shown) else visualMemory?.clearBackground()
             } else if (retained != null) drawWatchPlaybackBackground(retained, readingMask)
             else if (shown === base || current) drawContent()
             else drawWatchPlaybackBackground(base, readingMask)
@@ -105,6 +120,10 @@ internal fun PlaybackBackgroundSurface(
         content()
     }
 }
+
+/** NO_IMAGE before cover resolution is a loading frame; the same result after resolution is terminal. */
+internal fun PlaybackBackgroundDisplay.canReplaceBackground(resolvingCover: Boolean): Boolean =
+    visible && frame != null && !loading && !resolvingCover
 
 private data class PlaybackSurfacePosition(val width: Int, val height: Int, val originX: Float, val originY: Float)
 

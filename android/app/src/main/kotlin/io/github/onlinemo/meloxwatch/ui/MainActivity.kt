@@ -203,6 +203,7 @@ import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistPickerScreen
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistScreen
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistTrackControls
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistTransferFormat
+import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistUiIssue
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistsViewModel
 import io.github.onlinemo.meloxwatch.ui.playlists.playlistPickerContent
 import io.github.onlinemo.meloxwatch.ui.playlists.playlistReference
@@ -263,7 +264,7 @@ import io.github.onlinemo.meloxwatch.ui.fonts.rememberProbeFontPickerLauncher
 import io.github.onlinemo.meloxwatch.ui.lyrics.entry.LyricsEntryViewModel
 import io.github.onlinemo.meloxwatch.ui.lyrics.options.LyricsDisplayEditor
 import io.github.onlinemo.meloxwatch.ui.watch.WatchLyricsAssociationConfirmation
-import io.github.onlinemo.meloxwatch.ui.watch.WatchLyricsDisplaySettings
+import io.github.onlinemo.meloxwatch.ui.watch.watchLyricsDisplaySettings
 import io.github.onlinemo.meloxwatch.ui.watch.WatchLyricsOffsetSettings
 import io.github.onlinemo.meloxwatch.ui.watch.WatchLyricsOptions
 import io.github.onlinemo.meloxwatch.ui.watch.compactPlaybackTitle
@@ -1908,6 +1909,7 @@ private fun ProbeApp(
                     }
                 } else null
         val visiblePage = exactPage?.visibleNow == true
+        val lyricsSettingsEvents = rememberCoroutineScope()
         SideEffect {
             if (visiblePage && page in setOf(ProbePage.SETTINGS, ProbePage.SETTINGS_PLAYER) &&
                 viewModel.uiState.value.hasStaticBackOperationStatus()) backAnchors.forget(page)
@@ -2404,7 +2406,8 @@ private fun ProbeApp(
                             if (page in setOf(ProbePage.HOME, ProbePage.SEEK, ProbePage.VOLUME)) viewModel.setPlaybackInputFocused(page, within, direct)
                         },
                         onVisibleKeys = listVisibleKeys, onVisibleAnchor = parentAnchor,
-                        compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE, ProbePage.LISTEN_NOW, ProbePage.SEARCH, ProbePage.OUTPUT, ProbePage.APPEARANCE) || page.isSettingsRoute(),
+                        compactRows = page in setOf(ProbePage.HOME, ProbePage.LIBRARY, ProbePage.QUEUE, ProbePage.LISTEN_NOW,
+                            ProbePage.SEARCH, ProbePage.OUTPUT, ProbePage.APPEARANCE, ProbePage.LYRICS_SETTINGS) || page.isSettingsRoute(),
                         transparent = page == ProbePage.QUEUE,
                         headerTitle = when {
                             page.isPreferencesEditorPage() && preferences.picker != null -> preferencesPickerTitle(preferences.picker.kind)
@@ -2635,26 +2638,25 @@ private fun ProbeApp(
                                         onCancel = back, preview = { ProbeLyricsExcerpt(entryState) })
                                 }
                             }
-                            ProbePage.LYRICS_SETTINGS -> item(contentType = WatchStaticListItem) {
-                                val events = rememberCoroutineScope()
-                                WatchSystemFontControls {
-                                    WatchLyricsDisplaySettings(displayState, displaySettings, visiblePage,
-                                        onBegin = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.begin() },
-                                        onPreview = {
-                                            if (exactPage?.visibleNow == true &&
-                                                (lyricsDisplayEditor.state.value.draft != null || lyricsDisplayEditor.begin())) {
-                                                lyricsDisplayEditor.preview(it)
-                                            }
-                                        },
-                                        onDefaults = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.previewDefaults() },
-                                        onSave = { if (exactPage != null) events.launch { lyricsDisplayViewModel.save(exactPage) } },
-                                        onReviewRetry = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.reviewRetry() },
-                                        onRetryRead = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.retryRead() },
-                                        onCancel = back,
-                                        onFonts = { if (exactPage?.visibleNow == true) viewModel.showPage(ProbePage.LYRICS_FONTS) },
-                                        preview = { preview -> ProbeLyricsDisplayPreview(lyricsDisplayOptions(preview)) },
-                                        hostOwnsHeader = true)
-                                }
+                            ProbePage.LYRICS_SETTINGS -> {
+                                watchLyricsDisplaySettings(displayState, displaySettings, visiblePage,
+                                    onBegin = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.begin() },
+                                    onPreview = {
+                                        if (exactPage?.visibleNow == true &&
+                                            (lyricsDisplayEditor.state.value.draft != null || lyricsDisplayEditor.begin())) {
+                                            lyricsDisplayEditor.preview(it)
+                                        }
+                                    },
+                                    onDefaults = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.previewDefaults() },
+                                    onSave = {
+                                        if (exactPage != null) lyricsSettingsEvents.launch { lyricsDisplayViewModel.save(exactPage) }
+                                    },
+                                    onReviewRetry = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.reviewRetry() },
+                                    onRetryRead = { if (exactPage?.visibleNow == true) lyricsDisplayEditor.retryRead() },
+                                    onCancel = back,
+                                    onFonts = { if (exactPage?.visibleNow == true) viewModel.showPage(ProbePage.LYRICS_FONTS) },
+                                    preview = { preview -> ProbeLyricsDisplayPreview(lyricsDisplayOptions(preview)) },
+                                    hostOwnsHeader = true)
                             }
                             ProbePage.LYRICS_FONTS -> item(contentType = WatchStaticListItem) {
                                 if (exactPage != null) ProbeLyricsFontPage(app, exactPage, fontPickerViewModel, launchFontPicker,
@@ -3062,7 +3064,11 @@ private fun ProbeApp(
         PlaybackBackgroundSurface(playbackBackgroundViewModel, appearance.theme, visualBackground,
             appearance.customImageKey(useDraft = false), playlistEntry.playingTrack,
             preferences.effective.artworkReadPath, library.artworkRevision, playbackBackgroundPage, physicalCircle,
-            visualMemory = playbackVisualMemory, directMetadata = playlistEntry.directMetadata) {
+            visualMemory = playbackVisualMemory, directMetadata = playlistEntry.directMetadata,
+            coverSourceFailed = playlistEntry.playingTrack == null && playlistEntry.directMetadata == null &&
+                (playlistEntry.queueIssue != null && playlistEntry.queueIssue != PlaylistUiIssue.BUSY ||
+                    playlistEntry.favoriteIssue != null && playlistEntry.favoriteIssue != PlaylistUiIssue.BUSY ||
+                    !state.playback.hasMedia)) {
         val lyricsDimAllowed = remember(appearance.theme.effectiveManifest.palette) {
             readingMaskForPalette(appearance.theme.effectiveManifest.palette) != null
         }
@@ -3772,8 +3778,8 @@ internal fun NowPlayingContent(
         volumeMode = volumeMode, volumeFraction = volumeFraction, statusText = status,
         showVolumeButton = appearance.showVolumeButton,
         hasCrown = crownPresent,
-        volumeRail = { modifier, maximumHeight, round ->
-            WatchPlaybackVolumeRail(volumeFraction, volumeMode, appearance.showVolumeButton,
+        volumeRail = { modifier, maximumHeight, round, showClosedButton ->
+            WatchPlaybackVolumeRail(volumeFraction, volumeMode, appearance.showVolumeButton && showClosedButton,
                 volume.absoluteAdjustable, volume.ownerId,
                 stringResource(if (volumeMode) R.string.watch_volume_close else R.string.watch_volume_open),
                 stringResource(R.string.input_media_volume_title), volumeStatus, volumeReason, maximumHeight,
@@ -3789,7 +3795,7 @@ internal fun NowPlayingContent(
                 onCancel = viewModel.mediaVolume::cancel,
                 onSetProgress = { fraction -> mayAdjustVolume() && viewModel.mediaVolume.setProgress(fraction).also {
                     if (it) viewModel.keepPlaybackVolumeMode()
-                } }, modifier = modifier, round = round)
+                } }, modifier = modifier, round = round, animate = visible)
         },
         artwork = { size ->
             val scale = if (coverScale == 1f) Modifier else Modifier.graphicsLayer {

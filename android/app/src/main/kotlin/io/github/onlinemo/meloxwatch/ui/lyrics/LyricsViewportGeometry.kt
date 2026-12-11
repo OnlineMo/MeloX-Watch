@@ -88,7 +88,10 @@ internal fun lyricsViewportGeometry(
     val readingHalfBand = minOf(bodyHeight.toDouble() / 2.0,
         maxOf(24.0 * bounded.effects.currentLineScale, glyphHalfBand)).toFloat()
     var anchor = if (bounded.focusCoordinateMode == LyricsFocusCoordinateMode.WINDOW) {
-        (windowHeightDp.toDouble() * bounded.windowFocusFraction - topInsetDp - bodyTop)
+        // The reference places focus below its fraction by the font band, capped in the full window.
+        val fontOffset = (bounded.textSizeSp.toDouble() * fontScale * 1.8).coerceIn(30.0, 36.0)
+        (minOf(windowHeightDp.toDouble() * bounded.windowFocusFraction + fontOffset,
+            windowHeightDp.toDouble() * 0.68) - topInsetDp - bodyTop)
             .coerceIn(0.0, bodyHeight.toDouble()).toFloat()
     } else bodyHeight * bounded.anchorFraction
     val minimumReadingWidth = minOf(96f, widthDp)

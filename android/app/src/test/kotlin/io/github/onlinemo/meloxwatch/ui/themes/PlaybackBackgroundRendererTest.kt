@@ -33,6 +33,7 @@ import io.github.onlinemo.meloxwatch.data.themes.ThemeTestFixtures
 import io.github.onlinemo.meloxwatch.data.themes.backgroundKey
 import io.github.onlinemo.meloxwatch.data.themes.backgroundImportRequest
 import io.github.onlinemo.meloxwatch.data.themes.themeContrast
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackVisualMemory
 import io.github.onlinemo.meloxwatch.data.themes.nativeBackgroundBitmap
 import io.github.onlinemo.meloxwatch.data.themes.retireBackgroundTestScope
 import java.io.File
@@ -121,6 +122,8 @@ class PlaybackBackgroundRendererTest {
         val blurred = renderer.render(blurredRequest)
         val maskedRequest = blurredRequest.copy(options = blurredRequest.options.copy(darkMaskPercent = 80))
         val masked = renderer.render(maskedRequest)
+        var scopeCurrent = true
+        val memory = WatchPlaybackVisualMemory { scopeCurrent }
         try {
             assertFalse(backgroundFramePixels(sharp).contentEquals(backgroundFramePixels(blurred)))
             assertTrue(blurred.image?.bitmap === masked.image?.bitmap)
@@ -131,7 +134,32 @@ class PlaybackBackgroundRendererTest {
             val after = drawnBackgroundPixels(masked, maskedRequest)
             assertTrue(Color.red(after[16 * 32 + 8]) < Color.red(before[16 * 32 + 8]))
             assertTrue(Color.blue(after[16 * 32 + 24]) < Color.blue(before[16 * 32 + 24]))
-        } finally { sharp.close(); blurred.close(); masked.close(); owner.trimUnused() }
+            val complete = PlaybackBackgroundDisplay(blurredRequest, blurred, visible = true)
+            assertTrue(complete.canReplaceBackground(resolvingCover = false))
+            memory.noteBackground(complete)
+            memory.awaitBackground(blurredRequest.viewport)
+            val pendingRequest = blurredRequest.copy(image = null)
+            val pending = PlaybackBackgroundDisplay(pendingRequest,
+                PlaybackBackgroundRenderer.fallback(pendingRequest, PlaybackBackgroundIssue.NO_IMAGE),
+                visible = true, loading = true)
+            assertFalse(pending.canReplaceBackground(resolvingCover = false))
+            memory.noteBackground(pending)
+            assertSame(complete, memory.backgroundFor(blurredRequest.viewport))
+            val beforeResolution = pending.copy(loading = false)
+            assertFalse(beforeResolution.canReplaceBackground(resolvingCover = true))
+            assertTrue(beforeResolution.canReplaceBackground(resolvingCover = false))
+            memory.noteBackground(beforeResolution)
+            assertSame(complete, memory.backgroundFor(blurredRequest.viewport))
+            // The original worker can close while the exact display pin still owns its pixels.
+            blurred.close()
+            assertArrayEquals(before, drawnBackgroundPixels(checkNotNull(memory.backgroundFor(blurredRequest.viewport)).frame!!,
+                blurredRequest))
+            assertEquals(2, source.loads.get())
+            assertEquals(1, source.allocations.get())
+            scopeCurrent = false
+            assertFalse(memory.canDraw())
+            assertNull(memory.backgroundFor(blurredRequest.viewport))
+        } finally { memory.close(); sharp.close(); blurred.close(); masked.close(); owner.trimUnused() }
     }
 
     @Test fun staticFluidHasRealColorRegionsAndIgnoresBlurWithoutAnyNewWork() = runBlocking {

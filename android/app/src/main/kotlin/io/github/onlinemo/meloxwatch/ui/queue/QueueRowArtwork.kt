@@ -25,31 +25,38 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkLease
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkLimits
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkPriority
+import io.github.onlinemo.meloxwatch.data.artwork.ArtworkException
+import io.github.onlinemo.meloxwatch.data.artwork.ArtworkIssue
+import io.github.onlinemo.meloxwatch.data.library.LibraryException
+import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
+import io.github.onlinemo.meloxwatch.data.local.SourceReadException
+import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
 import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
 import io.github.onlinemo.meloxwatch.model.QueueEntry
 import io.github.onlinemo.meloxwatch.model.TrackKey
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.watchEdgeBackArtwork
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 /** One cell per exact display request. Retiring a row also rejects a provider's late result. */
 internal class QueueArtworkPresentation {
     private var retired = false
+    private var started = true
     var lease by mutableStateOf<ArtworkLease?>(null)
         private set
 
     @MainThread
     fun publish(candidate: ArtworkLease): Boolean {
-        if (retired) {
+        if (retired || !started) {
             candidate.close()
             return false
         }
@@ -66,11 +73,23 @@ internal class QueueArtworkPresentation {
     }
 
     @MainThread
-    fun retire() {
-        retired = true
+    fun clear() {
         val previous = lease
         lease = null
         previous?.close()
+    }
+
+    @MainThread
+    fun setStarted(value: Boolean) {
+        started = value && !retired
+        if (!started) clear()
+    }
+
+    @MainThread
+    fun retire() {
+        retired = true
+        started = false
+        clear()
     }
 }
 
@@ -89,12 +108,23 @@ internal fun QueueRowArtwork(
     val targetPx = with(density) { size.roundToPx() }.coerceIn(1, ArtworkLimits.OUTPUT_EDGE)
     val location = entry.location
     val canRead = visible && rowsIdentity != null && entry.trackKey.providerId == TrackKey.LOCAL_PROVIDER && location != null
-    val presentation = remember(app, owner, rowsIdentity, generationId, entry.queueEntryId, entry.trackKey,
-        location, path, targetPx, canRead) { QueueArtworkPresentation() }
-    DisposableEffect(presentation) {
-        onDispose { presentation.retire() }
+    // Reader admission can change while this exact row still draws its verified image.
+    val presentation = remember(app, owner, generationId, entry.queueEntryId, entry.trackKey,
+        location, path, targetPx) { QueueArtworkPresentation() }
+    DisposableEffect(presentation, owner) {
+        presentation.setStarted(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> presentation.setStarted(true)
+                Lifecycle.Event.ON_STOP -> presentation.setStarted(false)
+                Lifecycle.Event.ON_DESTROY -> presentation.retire()
+                else -> Unit
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer); presentation.retire() }
     }
-    LaunchedEffect(presentation, canRead) {
+    LaunchedEffect(presentation, canRead, rowsIdentity) {
         if (!canRead) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var held: ArtworkLease? = null
@@ -106,13 +136,19 @@ internal fun QueueRowArtwork(
                 held = app.artworks.acquire(descriptor, path, targetPx, ArtworkPriority.VISIBLE)
                 currentCoroutineContext().ensureActive()
                 val acquired = held
-                if (acquired != null && presentation.publish(acquired)) awaitCancellation()
+                if (acquired == null) presentation.clear()
+                else if (presentation.publish(acquired)) held = null
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
-                // Missing artwork, denied access and bounded-reader failures keep the neutral placeholder.
+            } catch (error: Exception) {
+                // A busy reader can keep already verified pixels; a terminal source failure cannot.
+                val busy = error is ArtworkException && error.issue == ArtworkIssue.BUSY ||
+                    error is LibraryException && error.issue == LibraryIssue.BUSY ||
+                    error is SourceReadException && error.issue == SourceReadIssue.BUSY
+                if (!busy) presentation.clear()
             } finally {
-                held?.let(presentation::release)
+                // Publication transfers the lease to the row, independently of its issuing read.
+                held?.close()
             }
         }
     }

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "source_file": "local-player-F001-F128.md",
   "source_sha256": "2f1e8217436375a7c27cbddd59e7dbe838365ec4a67c48c56f26b544fde9f167",
-  "scope_decision": "Owner explicitly requires all F-001 through F-128; pending source scope is superseded. Authorized construction is in progress; no original acceptance case has passed.",
+  "scope_decision": "All F-001 through F-128 remain required. Construction and per-case verification are in progress; complete feature acceptance is separate from individual case evidence.",
   "feature_count": 128,
   "features": [
     {
@@ -146,7 +146,7 @@
       "normal_acceptance": "AC-013-N",
       "error_acceptance": "AC-013-E",
       "implementation_status": "in_progress",
-      "acceptance_status": "not_run"
+      "acceptance_status": "in_progress"
     },
     {
       "id": "F-014",
@@ -1413,5 +1413,6 @@
       "implementation_status": "in_progress",
       "acceptance_status": "not_run"
     }
-  ]
+  ],
+  "acceptance_case_index": "../acceptance/local-player-cases.json"
 }

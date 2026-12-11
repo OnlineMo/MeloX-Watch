@@ -8,9 +8,6 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.playback.lyrics.ServiceLyricsPlaybackPort
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
 
 /** One business model owns the existing acquisition/reservation across UI and external leases. */
 @MainThread
@@ -26,8 +23,8 @@ class ApplicationLyricsEntryOwner(
                 LyricsEntryViewModel(application.queues, application.lyricsContexts::resolve,
                     application::validateLyricsContext, application.lyricsTracks, application.lyricsDocuments,
                     application.lyricsAuthority, application.lyricsLoader::load, application.lyricsLoader::validate,
-                    playback, libraryChanges = application.library.observeOverview().map { it.revision }
-                        .distinctUntilChanged().drop(1).map { Unit },
+                    playback, libraryChanges = application.lyricsContexts.sourceChanges(),
+                    resolveRegisteredContext = application.lyricsContexts::resolveRegistered,
                     memoryOwner = application.lyricsMemory, onlineLyrics = application.onlineLyrics,
                     awaitReadReady = {
                         application.requireBackupStorageReady()
