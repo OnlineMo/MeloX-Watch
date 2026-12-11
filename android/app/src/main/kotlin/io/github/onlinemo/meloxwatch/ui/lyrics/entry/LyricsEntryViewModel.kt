@@ -1061,25 +1061,35 @@ class LyricsEntryViewModel(
         }
         catch (_: OutOfMemoryError) { if (isCurrent(operation)) failCurrent(LyricsLoadIssue.MEMORY_LIMIT) }
         finally {
-            try {
-                if (!isCurrent(operation) || loaded?.primaryRequest !== primaryRequest) primaryRequest?.let(authority::retire)
-                if (isCurrent(operation)) {
-                    mutableState.value = mutableState.value.copy(loading = false, saving = false,
-                        canChoose = uiVisible && owner != null && owner?.context?.directPlayback != true &&
-                            pendingPreview == null && mutableState.value.offsetDraftMs == null)
-                    updateSampler()
+            finishReadAttempt(operation, primaryRequest, operationMemory, attempt)
+        }
+    }
+
+    /** Keep suspending cleanup out of the per-return copies of the acquisition state machine. */
+    private suspend fun finishReadAttempt(
+        operation: Work,
+        primaryRequest: LyricsLoadRequest?,
+        operationMemory: LyricsMemoryOwner.Lease?,
+        attempt: Job,
+    ) {
+        try {
+            if (!isCurrent(operation) || loaded?.primaryRequest !== primaryRequest) primaryRequest?.let(authority::retire)
+            if (isCurrent(operation)) {
+                mutableState.value = mutableState.value.copy(loading = false, saving = false,
+                    canChoose = uiVisible && owner != null && owner?.context?.directPlayback != true &&
+                        pendingPreview == null && mutableState.value.offsetDraftMs == null)
+                updateSampler()
+            }
+        } finally {
+            try { operationMemory?.close() }
+            finally {
+                if (activeReadJob === attempt) activeReadJob = null
+                if (isCurrent(operation) && sourceCheckPending && observedProvider == TrackKey.LOCAL_PROVIDER) {
+                    try { checkLocalSource() }
+                    catch (error: CancellationException) { throw error }
+                    catch (_: Exception) { if (isCurrent(operation)) failCurrent(LyricsLoadIssue.SOURCE_UNAVAILABLE) }
                 }
-            } finally {
-                try { operationMemory?.close() }
-                finally {
-                    if (activeReadJob === attempt) activeReadJob = null
-                    if (isCurrent(operation) && sourceCheckPending && observedProvider == TrackKey.LOCAL_PROVIDER) {
-                        try { checkLocalSource() }
-                        catch (error: CancellationException) { throw error }
-                        catch (_: Exception) { if (isCurrent(operation)) failCurrent(LyricsLoadIssue.SOURCE_UNAVAILABLE) }
-                    }
-                    if (isCurrent(operation) && canStartExternalOnline(operation.key)) requestLoad(operation.key)
-                }
+                if (isCurrent(operation) && canStartExternalOnline(operation.key)) requestLoad(operation.key)
             }
         }
     }
