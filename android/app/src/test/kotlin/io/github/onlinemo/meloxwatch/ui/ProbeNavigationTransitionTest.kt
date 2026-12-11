@@ -1,6 +1,7 @@
 package io.github.onlinemo.meloxwatch.ui
 
 import android.app.Application
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -63,31 +65,35 @@ class ProbeNavigationTransitionTest {
                 }
             }
         }
+        shadowOf(Looper.getMainLooper()).idle()
         compose.waitForIdle()
+        compose.onNodeWithTag(ProbePage.SETTINGS_AUDIO.name).assertIsDisplayed()
         compose.mainClock.autoAdvance = false
         compose.runOnIdle {
             completedReturn = ProbePage.SETTINGS_AUDIO to ProbePage.SETTINGS
             page = ProbePage.SETTINGS
         }
-        compose.mainClock.advanceTimeBy(32L)
-        compose.waitForIdle()
+        advanceAndDraw(32L)
         compose.onNodeWithTag(ProbePage.SETTINGS.name).assertIsDisplayed()
         compose.onNodeWithTag(ProbePage.SETTINGS_AUDIO.name).assertDoesNotExist()
         val target = compose.onNodeWithTag(ProbePage.SETTINGS.name).getUnclippedBoundsInRoot()
         val root = compose.onNodeWithTag("root").getUnclippedBoundsInRoot()
         assertEquals(root, target)
         compose.runOnIdle { assertTrue(settled); completedReturn = null; page = ProbePage.SETTINGS_AUDIO }
-        compose.mainClock.advanceTimeBy(32L)
-        compose.waitForIdle()
+        advanceAndDraw(32L)
         compose.runOnIdle { assertFalse(settled) }
-        compose.mainClock.advanceTimeBy(600L)
-        compose.waitForIdle()
+        advanceAndDraw(600L)
         compose.runOnIdle { assertTrue(settled); page = ProbePage.SETTINGS }
-        compose.mainClock.advanceTimeBy(32L)
-        compose.waitForIdle()
+        advanceAndDraw(32L)
         compose.runOnIdle { assertFalse(settled) }
-        compose.mainClock.advanceTimeBy(600L)
-        compose.waitForIdle()
+        advanceAndDraw(600L)
         compose.runOnIdle { assertTrue(settled) }
+    }
+
+    private fun advanceAndDraw(milliseconds: Long) {
+        compose.mainClock.advanceTimeBy(milliseconds)
+        // Compose 的手动时钟不排空 Android 的测量/绘制任务；每个断言观察同一帧的真实放置。
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
     }
 }

@@ -3,7 +3,7 @@
     <string name="watch_settings_local_files">本地文件</string>
     <string name="watch_settings_local_list">本地列表</string>
     <string name="watch_settings_volume">音量</string>
-    <string name="watch_controls_volume_help_round">轻点音量按钮会在表圈上显示音量弧。若表冠正用于其他操作，会临时切换为调节音量，3 秒无操作后恢复。</string>
+    <string name="watch_controls_volume_help_round">轻点音量按钮会在同页展开可直接拖动的音量轨。若表冠正用于其他操作，会临时切换为调节音量，3 秒无操作后恢复。</string>
     <string name="watch_controls_volume_help_square">轻点音量按钮会展开音量轨（可直接拖动）。若表冠正用于其他操作，会临时切换为调节音量，3 秒无操作后恢复。</string>
     <string name="watch_controls_compact_title_help">隐藏括号只影响播放页标题，完整名称仍在详情页可见。</string>
     <string name="watch_settings_speed_format">%1$.2f×</string>

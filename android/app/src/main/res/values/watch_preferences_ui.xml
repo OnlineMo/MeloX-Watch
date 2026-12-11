@@ -3,7 +3,7 @@
     <string name="watch_settings_local_files">Local files</string>
     <string name="watch_settings_local_list">Local list</string>
     <string name="watch_settings_volume">Volume</string>
-    <string name="watch_controls_volume_help_round">Tap the volume button to show the volume arc on the watch bezel. If the crown is assigned to another action, it temporarily adjusts volume and returns after 3 seconds without input.</string>
+    <string name="watch_controls_volume_help_round">Tap the volume button to open the draggable volume track on this page. If the crown is assigned to another action, it temporarily adjusts volume and returns after 3 seconds without input.</string>
     <string name="watch_controls_volume_help_square">Tap the volume button to open the draggable volume track. If the crown is assigned to another action, it temporarily adjusts volume and returns after 3 seconds without input.</string>
     <string name="watch_controls_compact_title_help">Hiding brackets only changes the player title. The full name remains available in track details.</string>
     <string name="watch_settings_speed_format">%1$.2f×</string>
