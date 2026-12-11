@@ -66,20 +66,29 @@ class EmbeddedLyricsCancellationTest {
     }
 
     @Test fun cancellationInsideRealVorbisTextParsingCannotReturnTheEarlierCandidate() = runBlocking {
-        val dispatcher = LyricsQueuedDispatcher()
-        val reader = EmbeddedLyricsReader(EmbeddedLyricsLimits(), dispatcher, dispatcher)
-        val fields = listOf(binary.lyrics("first"), binary.lyrics(numberedLyrics(400, "second")))
-        val stream = EmbeddedCountingStream(binary.flacComments(fields))
-        var published: EmbeddedLyricsReadResult? = null
-        val task = async(start = CoroutineStart.UNDISPATCHED) { reader.read(stream).also { published = it } }
-        assertTrue(dispatcher.runNext())
-        assertTrue(dispatcher.pendingTaskCount > 0)
-        assertFalse(task.isCompleted)
-        task.cancel()
-        dispatcher.drain()
-        expectLyricsCancellation { task.await() }
-        assertNull(published)
-        assertFalse(stream.closed)
+        val text = numberedLyrics(400, "second")
+        val containers = listOf(
+            binary.flacComments(listOf(binary.lyrics("first"), binary.lyrics(text))),
+            binary.id3(
+                binary.frame("USLT", binary.uslt("first", descriptor = "one")),
+                binary.frame("USLT", binary.uslt(text, descriptor = "two")),
+            ),
+        )
+        for (bytes in containers) {
+            val dispatcher = LyricsQueuedDispatcher()
+            val reader = EmbeddedLyricsReader(EmbeddedLyricsLimits(), dispatcher, dispatcher)
+            val stream = EmbeddedCountingStream(bytes)
+            var published: EmbeddedLyricsReadResult? = null
+            val task = async(start = CoroutineStart.UNDISPATCHED) { reader.read(stream).also { published = it } }
+            assertTrue(dispatcher.runNext())
+            assertTrue(dispatcher.pendingTaskCount > 0)
+            assertFalse(task.isCompleted)
+            task.cancel()
+            dispatcher.drain()
+            expectLyricsCancellation { task.await() }
+            assertNull(published)
+            assertFalse(stream.closed)
+        }
     }
 
     @Test fun streamCancellationExceptionIsNotConvertedToAnIoDiagnostic() = runBlocking {

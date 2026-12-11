@@ -70,8 +70,10 @@ class EmbeddedLyricsReadResult internal constructor(
     val accountedBytes: Long?,
     val cumulativePayloadBytes: Int,
 ) {
-    /** Within each capability, metadata source order wins; no guessed language preference. */
-    val defaultCandidate: EmbeddedLyricsCandidate? = candidates.firstOrNull { it.document.kind == LyricsKind.SYNCHRONIZED }
+    /** Valid SYLT precedes interpreted text timing; within each capability metadata order wins. */
+    val defaultCandidate: EmbeddedLyricsCandidate? = candidates.firstOrNull {
+        it.source.field == EmbeddedLyricsField.ID3_SYLT && it.document.kind == LyricsKind.SYNCHRONIZED
+    } ?: candidates.firstOrNull { it.document.kind == LyricsKind.SYNCHRONIZED }
         ?: candidates.firstOrNull { it.document.kind == LyricsKind.PLAIN_TEXT }
         ?: candidates.firstOrNull { it.document.kind == LyricsKind.EMPTY }
 }
@@ -182,6 +184,15 @@ internal class EmbeddedLyricsBudget(val limits: EmbeddedLyricsLimits) {
     }
 
     fun parsedTextDocument(document: LyricsDocument, inputLength: Int, check: () -> Unit) {
+        retainTextDocument(document, inputLength.toLong() * 6L + 256L, check)
+    }
+
+    /** ID3 decoding is already charged; this core adds no derived bytes or second decoder. */
+    fun parsedDecodedTextDocument(document: LyricsDocument, check: () -> Unit) {
+        retainTextDocument(document, 256L, check)
+    }
+
+    private fun retainTextDocument(document: LyricsDocument, parserWorkingBytes: Long, check: () -> Unit) {
         if (document.physicalLineCount > limits.lyrics.maxPhysicalLines - physicalLines) {
             embeddedLyricsFailure(EmbeddedLyricsIssue.TOO_MANY_LINES)
         }
@@ -195,7 +206,7 @@ internal class EmbeddedLyricsBudget(val limits: EmbeddedLyricsLimits) {
         }
         if (wordCount > limits.lyrics.maxWordEvents - words) embeddedLyricsFailure(EmbeddedLyricsIssue.TOO_MANY_WORD_EVENTS)
         // Keep earlier parser copies/decoder buffers charged until this whole acquisition returns.
-        charge(document.accountedResidentBytes + inputLength.toLong() * 6L + 256L)
+        charge(document.accountedResidentBytes + parserWorkingBytes)
         physicalLines += document.physicalLineCount
         timedLines += document.timeline.size
         words += wordCount

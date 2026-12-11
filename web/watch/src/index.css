@@ -2087,6 +2087,22 @@ button.mx-ccb:active {
 .mx-volrail .lvl { top: 38px; bottom: 11px; width: 34px; }
 .mx-volrail .lvl::before, .mx-volrail .lvl i { left: 14px; }
 
+/* One visible thumb and independent 48px touch targets; the round disc keeps its original origin. */
+.mx-volrail { overflow: visible; }
+.mx-volrail .ic { left: -7px; top: -7px; width: 48px; height: 48px; background: none; }
+.mx-volrail .lvl { left: -7px; top: 41px; bottom: 11px; width: 48px; }
+.mx-volrail .lvl::before { display: none; }
+.mx-volrail .lvl .track { position: absolute; left: 21px; top: 6px; bottom: 6px; width: 6px; border-radius: 3px; background: rgba(255,255,255,.22); }
+.mx-volrail .lvl .track i { left: 0; bottom: 0; width: 6px; }
+.mx-volrail .lvl .track i::after { content: ""; position: absolute; left: -1px; top: -4px; width: 8px; height: 8px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1.5px rgba(0,0,0,.6); }
+.mx-volrail[data-round="true"] { right: calc(var(--sw) * .1355 + 4px); top: calc(var(--sw) * .1575 + 2.8px); width: 32px; height: 32px; border-radius: 16px; }
+.mx-volrail[data-round="true"] .ic { left: -11.5px; top: -14.5px; }
+.mx-volrail[data-round="true"] .ic svg { transform: translate(3.5px, 6.5px); }
+.mx-volrail[data-round="true"] .lvl { left: -11.5px; top: 36px; }
+.mx-volrail[data-round="true"] .lvl .track { left: 24.5px; }
+.mx-volrail[data-inline="true"] { position: relative !important; left: auto; right: auto; top: auto; margin: 0 auto; }
+.mx-volscroll-fallback { padding: 12px 0 32px; }
+
 /* 播放器三页共用背景：去掉会随页面移动的顶部压暗，歌词页用整层淡入的压暗代替纯黑底 */
 .mx-pager .mx-topfade { --fade: rgba(0, 0, 0, 0); }
 .mx-lydim { position: absolute; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.5s ease; }

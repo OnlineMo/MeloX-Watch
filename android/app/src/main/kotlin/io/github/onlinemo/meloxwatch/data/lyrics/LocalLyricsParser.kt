@@ -39,6 +39,47 @@ class LocalLyricsParser internal constructor(
         val resolved = resolveEncoding(owned, encodingChoice)
         val text = decode(owned, resolved)
         val budget = LyricsMemoryBudget(limits, owned.size.toLong() * 4L + text.length.toLong() * 2L + 256L)
+        parseText(text, resolved.encoding, budget) { digest(owned, resolved.encoding) }
+    }
+
+    /** The caller already owns and accounts the strictly decoded text and its raw-source identity. */
+    internal suspend fun parseDecoded(text: String, documentId: String): LyricsDocument = withContext(workDispatcher) {
+        currentCoroutineContext().ensureActive()
+        parseText(text, LyricsEncoding.UTF8, LyricsMemoryBudget(limits, 256L)) { documentId }
+    }
+
+    /** Uses the same leading-prefix grammar as parsing, without allocating a trial document. */
+    internal suspend fun hasLineTiming(text: String): Boolean = withContext(workDispatcher) {
+        currentCoroutineContext().ensureActive()
+        var start = 0
+        var physicalLines = 0
+        while (start < text.length) {
+            currentCoroutineContext().ensureActive()
+            val lineNumber = ++physicalLines
+            if (lineNumber > limits.maxPhysicalLines) throw LyricsParseException(LyricsParseIssue.TOO_MANY_LINES, lineNumber)
+            var end = start
+            var codePoints = 0
+            while (end < text.length && text[end] != '\n' && text[end] != '\r') {
+                if ((end - start) % 256 == 0) currentCoroutineContext().ensureActive()
+                end += if (Character.isHighSurrogate(text[end]) && end + 1 < text.length &&
+                    Character.isLowSurrogate(text[end + 1])) 2 else 1
+                if (++codePoints > limits.maxLineCodePoints) throw LyricsParseException(LyricsParseIssue.LINE_TOO_LONG, lineNumber)
+            }
+            var timed = false
+            visitLineTimes(text, start, end, {}, { timed = true })
+            if (timed) return@withContext true
+            start = nextLineStart(text, end)
+            if (lineNumber % BATCH_SIZE == 0) yield()
+        }
+        false
+    }
+
+    private suspend fun parseText(
+        text: String,
+        encoding: LyricsEncoding,
+        budget: LyricsMemoryBudget,
+        documentIdentity: suspend () -> String,
+    ): LyricsDocument {
         budget.check()
         val counters = Counters()
         val sources = ArrayList<SourceDraft>()
@@ -52,6 +93,7 @@ class LocalLyricsParser internal constructor(
             var end = start
             var codePoints = 0
             while (end < text.length && text[end] != '\n' && text[end] != '\r') {
+                if ((end - start) % 256 == 0) currentCoroutineContext().ensureActive()
                 val character = text[end]
                 if (character < ' ' && character != '\t') throw LyricsParseException(LyricsParseIssue.INVALID_TEXT, lineNumber)
                 end += if (Character.isHighSurrogate(character) && end + 1 < text.length &&
@@ -84,9 +126,7 @@ class LocalLyricsParser internal constructor(
                 }
             }
             budget.releaseScratch()
-            start = if (end == text.length) end else if (text[end] == '\r' && end + 1 < text.length && text[end + 1] == '\n') {
-                end + 2
-            } else end + 1
+            start = nextLineStart(text, end)
             if (lineNumber % BATCH_SIZE == 0) yield()
         }
         val context = currentCoroutineContext()
@@ -110,13 +150,13 @@ class LocalLyricsParser internal constructor(
             timedLines += LyricsTimedLine(LyricsLineId(source.sourceLineNumber, time.occurrence), time.timeMs, source)
             if (index % BATCH_SIZE == 0) yield()
         }
-        val documentId = digest(owned, resolved.encoding)
+        val documentId = documentIdentity()
         context.ensureActive()
         val sourceOffset = offset ?: 0L
         val timeline = LyricsTimeline(documentId, sourceOffset, immutableLyricsList(timedLines))
-        LyricsDocument(
+        return LyricsDocument(
             documentId = documentId,
-            encoding = resolved.encoding,
+            encoding = encoding,
             sourceOffsetMs = sourceOffset,
             sourceLines = immutableLyricsList(sourceLines),
             timeline = timeline,
@@ -214,23 +254,46 @@ class LocalLyricsParser internal constructor(
     }
 
     private fun lineTimes(raw: String, counters: Counters): LinePrefix {
-        var index = 0
-        while (index < raw.length && (raw[index] == ' ' || raw[index] == '\t')) index++
         val times = ArrayList<Long>()
+        val bodyStart = visitLineTimes(raw, 0, raw.length, { counters.invalidLineTimes++ }, { times += it })
+        return LinePrefix(if (bodyStart != 0) raw.substring(bodyStart) else raw, times)
+    }
+
+    /** Leading time-shaped tags are attempted in order; a non-time tag stops the prefix. */
+    private fun visitLineTimes(
+        text: String,
+        start: Int,
+        end: Int,
+        invalidTimestamp: () -> Unit,
+        timestampFound: (Long) -> Unit,
+    ): Int {
+        var index = start
+        while (index < end && (text[index] == ' ' || text[index] == '\t')) index++
         var consumed = false
-        while (index < raw.length && raw[index] == '[') {
-            val end = raw.indexOf(']', index + 1)
-            if (end < 0) {
-                if (looksTimed(raw, index + 1, raw.length)) counters.invalidLineTimes++
+        while (index < end && text[index] == '[') {
+            val closing = indexOfBefore(text, ']', index + 1, end)
+            if (closing < 0) {
+                if (looksTimed(text, index + 1, end)) invalidTimestamp()
                 break
             }
-            if (!looksTimed(raw, index + 1, end)) break
-            val time = timestamp(raw, index + 1, end)
-            if (time == null) counters.invalidLineTimes++ else times += time
+            if (!looksTimed(text, index + 1, closing)) break
+            val time = timestamp(text, index + 1, closing)
+            if (time == null) invalidTimestamp() else timestampFound(time)
             consumed = true
-            index = end + 1
+            index = closing + 1
         }
-        return LinePrefix(if (consumed) raw.substring(index) else raw, times)
+        return if (consumed) index else start
+    }
+
+    private fun nextLineStart(text: String, end: Int): Int = when {
+        end == text.length -> end
+        text[end] == '\r' && end + 1 < text.length && text[end + 1] == '\n' -> end + 2
+        else -> end + 1
+    }
+
+    private fun indexOfBefore(text: String, character: Char, start: Int, end: Int): Int {
+        for (index in start until end) if (text[index] == character) return index
+        return -1
     }
 
     private fun wordText(raw: String, lineTimes: List<Long>, counters: Counters, lineNumber: Int): WordText {
@@ -333,7 +396,7 @@ class LocalLyricsParser internal constructor(
 
     /** M:S or M:SS, optionally with one to three decimal digits; multiplication is checked. */
     private fun timestamp(text: String, start: Int, end: Int): Long? {
-        val colon = text.indexOf(':', start)
+        val colon = indexOfBefore(text, ':', start, end)
         if (colon <= start || colon >= end) return null
         var minutes = 0L
         for (index in start until colon) {
@@ -343,7 +406,7 @@ class LocalLyricsParser internal constructor(
             if (minutes > (Long.MAX_VALUE - digit) / 10L) return null
             minutes = minutes * 10L + digit
         }
-        val dot = text.indexOf('.', colon + 1).takeIf { it in (colon + 1) until end }
+        val dot = indexOfBefore(text, '.', colon + 1, end).takeIf { it >= 0 }
         val secondsEnd = dot ?: end
         if (secondsEnd - colon - 1 !in 1..2) return null
         var seconds = 0

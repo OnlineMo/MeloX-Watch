@@ -133,12 +133,20 @@ class PackageContractTests(unittest.TestCase):
         self.assertFalse(any('Release' in name or 'Diagnostic' in name for name in selected))
 
     def test_both_role_versions_flags_and_signed_hashes_are_checked(self):
-        for mode in ('debug', 'release', 'diagnostic'):
+        for mode, profileable in (('debug', False), ('release', False), ('diagnostic', True)):
             record = manifest(mode)
             validate_artifacts(record, mode, VERSION, PLAN, signing='stable')
             self.assertEqual(record['artifacts'][1]['package'], expected_identity(mode, VERSION, 'phone')['package'])
-        self.assertFalse(expected_identity('diagnostic', VERSION, 'phone')['profileable'])
-        self.assertTrue(expected_identity('diagnostic', VERSION, 'watch')['profileable'])
+            for index, role in enumerate(('watch', 'phone')):
+                with self.subTest(mode=mode, role=role):
+                    self.assertIs(expected_identity(mode, VERSION, role)['profileable'], profileable)
+                    self.assertIs(record['artifacts'][index]['profileable'], profileable)
+                # Actual APK flags must match the variant, including strict Boolean types.
+                for wrong in (not profileable, int(profileable)):
+                    changed = copy.deepcopy(record)
+                    changed['artifacts'][index]['profileable'] = wrong
+                    with self.subTest(mode=mode, role=role, wrong=wrong), self.assertRaises(ValueError):
+                        validate_artifacts(changed, mode, VERSION, PLAN, signing='stable')
 
     def test_missing_duplicate_or_rebound_phone_apk_cannot_form_a_candidate(self):
         original = manifest()

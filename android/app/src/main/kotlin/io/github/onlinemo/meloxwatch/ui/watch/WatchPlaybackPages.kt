@@ -368,7 +368,7 @@ internal fun WatchNowPlayingPage(
     volumeFraction: Double? = null,
     statusText: String? = null,
     showVolumeButton: Boolean = true,
-    volumeRail: @Composable (Modifier, Dp) -> Unit = { _, _ -> },
+    volumeRail: @Composable (Modifier, Dp, Boolean) -> Unit = { _, _, _ -> },
     physicalCircle: BackgroundRoundClip? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -401,8 +401,8 @@ internal fun WatchNowPlayingPage(
     val topInset = drawingInsets.calculateTopPadding().value
     val round = protectsPhysicalRoundBounds(screenShape, configuration.isScreenRound)
     val displayTitle = compactPlaybackTitle(title, appearance.compactPlaybackTitle)
-    val displayedArtist = statusText ?: artist
-    val statusActive = statusText != null
+    val displayedArtist = artist?.let { statusText ?: it }
+    val statusActive = artist != null && statusText != null
     val titleStyle = TextStyle(color = colors.text, fontSize = 15.5.sp, lineHeight = 19.5.sp,
         fontFamily = fonts.originalFamily, fontWeight = fonts.originalWeight, fontSynthesis = FontSynthesis.None)
     val artistStyle = TextStyle(color = colors.secondary,
@@ -417,12 +417,8 @@ internal fun WatchNowPlayingPage(
         FontStyle.Normal, FontSynthesis.None)
     val resolvedArtistTypeface by fontResolver.resolve(fonts.translationFamily, fonts.translationWeight,
         FontStyle.Normal, FontSynthesis.None)
-    val resolvedSubtitleTypeface by fontResolver.resolve(
-        if (statusActive) fonts.originalFamily else fonts.translationFamily,
-        if (statusActive) FontWeight.SemiBold else fonts.translationWeight, FontStyle.Normal, FontSynthesis.None)
     val titleTypeface = resolvedTitleTypeface as Typeface
     val artistTypeface = resolvedArtistTypeface as Typeface
-    val subtitleTypeface = resolvedSubtitleTypeface as Typeface
     val localeTags = androidx.compose.ui.text.intl.LocaleList.current.joinToString(",") { it.toLanguageTag() }
     val textLocales = remember(localeTags) { LocaleList.forLanguageTags(localeTags) }
     val titlePaint = remember(titleStyle, titleTypeface, density, textLocales) {
@@ -430,9 +426,6 @@ internal fun WatchNowPlayingPage(
     }
     val artistPaint = remember(artistStyle, artistTypeface, density, textLocales) {
         watchHeroTextPaint(artistStyle, artistTypeface, density, textLocales)
-    }
-    val subtitlePaint = remember(displayedArtistStyle, subtitleTypeface, density, textLocales) {
-        watchHeroTextPaint(displayedArtistStyle, subtitleTypeface, density, textLocales)
     }
     val captionHorizontal = watchSpacing(4.dp)
     val captionVertical = watchSpacing(2.dp)
@@ -474,11 +467,12 @@ internal fun WatchNowPlayingPage(
                     overflow = TextOverflow.Ellipsis, constraints = titleConstraints)
                 watchHeroTextMeasurement(displayTitle, layout, titlePaint, density.density, 19.5f)
             }
-            val artistMeasurement = if (displayedArtist != null) remember(measurer, displayedArtist,
-                displayedArtistStyle, subtitlePaint, artistPaint, density, artistConstraints) {
-                val layout = measurer.measure(AnnotatedString(displayedArtist), displayedArtistStyle, maxLines = 1,
+            // Temporary volume/seek text paints into this slot; only the original artist shapes hero geometry.
+            val artistMeasurement = if (artist != null) remember(measurer, artist,
+                artistStyle, artistPaint, density, artistConstraints) {
+                val layout = measurer.measure(AnnotatedString(artist), artistStyle, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, constraints = artistConstraints)
-                watchHeroTextMeasurement(displayedArtist, layout, subtitlePaint, density.density, 17f, artistPaint)
+                watchHeroTextMeasurement(artist, layout, artistPaint, density.density, 17f)
             } else null
             val reference = referenceNowPlayingGeometry(maxWidth.value, maxHeight.value, windowWidth, windowHeight,
                 leftInset + margins.horizontalDp, topInset + margins.verticalDp, round, titleMeasurement.height, artistMeasurement?.height,
@@ -487,6 +481,12 @@ internal fun WatchNowPlayingPage(
             val geometry = reference ?: nowPlayingGeometry(maxWidth.value, maxHeight.value, windowWidth, windowHeight,
                 leftInset + margins.horizontalDp, topInset + margins.verticalDp, round, titleHeight, artistHeight,
                 spacingScale = appearance.scale)
+            val referenceRailHeight = reference?.let { fixed ->
+                val room = fixed.referenceTransport?.next?.top?.let { it - fixed.menuTop - 4f } ?: 48f
+                minOf(if (round) 140f else 125f, room).coerceAtLeast(48f).dp
+            } ?: 48.dp
+            val referenceRailFrame = remember(referenceRailHeight, round) { watchVolumeRailGeometry(referenceRailHeight, round) }
+            val volumeScrollFallback = reference != null && !referenceRailFrame.hasSlider
             if (BuildConfig.DEBUG && (visible || LocalWatchPlaybackDrawing.current)) {
                 val lastLayout = remember { arrayOfNulls<String>(1) }
                 val sample = "reference=${reference != null} round=$round presented=$visible viewport=${maxWidth.value},${maxHeight.value}" +
@@ -575,7 +575,7 @@ internal fun WatchNowPlayingPage(
                                 WatchScrollingHeader(null, menuLabel, WatchGlyph.QUEUE, onMenu,
                                     clockDescription = { "$it, $topLabel" }, onScrollToTop = { if (isPresentedNow()) listState.requestScrollToItem(0) },
                                     visible = visible)
-                                WatchNavigationRow(volumeControlsLabel, WatchGlyph.VOLUME, onClick = onVolumeControls)
+                                WatchNavigationRow(volumeLabel, WatchGlyph.VOLUME, onClick = onVolume)
                                 transport(maxOf(48.dp, watchSpacing(56.dp)), false, null)
                                 BasicText(displayTitle, Modifier.fillMaxWidth().clip(captionShape).background(colors.surface)
                                     .padding(horizontal = captionHorizontal, vertical = captionVertical),
@@ -584,13 +584,18 @@ internal fun WatchNowPlayingPage(
                                     .padding(horizontal = captionHorizontal, vertical = captionVertical)
                                     .then(if (statusActive) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
                                     style = displayedArtistStyle.copy(textAlign = TextAlign.Center))
+                                if (volumeMode) volumeRail(Modifier.align(Alignment.CenterHorizontally), 125.dp, false)
                             }
                         }
                     }
-                    if (reference == null) item(key = "playback:details-and-actions") {
+                    if (reference == null || volumeScrollFallback) item(key = "playback:details-and-actions") {
                         Column(Modifier.absoluteOffset(x = contentLeft.dp).width(contentWidth.dp)
                             .padding(horizontal = detailsHorizontal, vertical = detailsPadding),
-                            verticalArrangement = Arrangement.spacedBy(gap), content = content)
+                            verticalArrangement = Arrangement.spacedBy(gap)) {
+                            if (reference == null) content()
+                            if ((reference != null || geometry != null) && (showVolumeButton || volumeMode))
+                                volumeRail(Modifier.align(Alignment.CenterHorizontally), 125.dp, false)
+                        }
                     }
                 }
                 if (reference != null) {
@@ -598,17 +603,10 @@ internal fun WatchNowPlayingPage(
                     WatchReferenceHeader(null, round, visible, menuLabel, leftGlyph = WatchGlyph.QUEUE,
                         onLeft = onMenu, clockDescription = { "$it, $topLabel" },
                         onScrollToTop = { if (isPresentedNow()) listState.requestScrollToItem(0) }, centeredClock = true)
-                    if (round && showVolumeButton) {
-                        val icon = if (volumeMode) watchVolumeAccent(colors.accent, colors.text, colors.background) else colors.text
-                        WatchCircleButton(volumeLabel, WatchGlyph.VOLUME,
-                            modifier = Modifier.absoluteOffset((pageWidth.value - reference.menuLeft - 48f).dp, reference.menuTop.dp),
-                            visualSize = 32.dp, visualOffset = androidx.compose.ui.unit.DpOffset(3.5.dp, 6.5.dp),
-                            iconColor = icon, onClick = onVolume)
-                    } else if (!round) {
-                        val railRoom = reference.referenceTransport?.next?.top?.let { it - reference.menuTop - 4f } ?: 48f
-                        volumeRail(Modifier.absoluteOffset((pageWidth.value - reference.menuLeft - 48f).dp, reference.menuTop.dp),
-                            minOf(125f, railRoom).coerceAtLeast(48f).dp)
-                    }
+                    // Both shapes retain the original volume-button origin; only the capsule extends down.
+                    if (showVolumeButton || volumeMode) volumeRail(
+                        Modifier.absoluteOffset((pageWidth.value - reference.menuLeft - 48f).dp, reference.menuTop.dp),
+                        referenceRailHeight, round)
                 }
             }
         }
