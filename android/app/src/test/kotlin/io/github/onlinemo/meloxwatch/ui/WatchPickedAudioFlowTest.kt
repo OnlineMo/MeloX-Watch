@@ -35,6 +35,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -72,8 +73,16 @@ import io.github.onlinemo.meloxwatch.playback.PlaybackCommands
 import io.github.onlinemo.meloxwatch.playback.PlaybackBackendState
 import io.github.onlinemo.meloxwatch.playback.QueuePlaybackIssue
 import io.github.onlinemo.meloxwatch.playback.QueueSeekSessionState
+import io.github.onlinemo.meloxwatch.playback.QueueNavigationSessionState
+import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeCommands
+import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeResult
+import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeSnapshot
+import io.github.onlinemo.meloxwatch.playback.route.MusicVolumeValues
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackRouteSessionState
 import io.github.onlinemo.meloxwatch.playback.input.SeekGestureSurface
 import io.github.onlinemo.meloxwatch.ui.playback.PlaybackProgressInputPhase
+import io.github.onlinemo.meloxwatch.ui.playback.ServiceMediaVolumeClient
+import io.github.onlinemo.meloxwatch.ui.playback.MediaVolumeClientContext
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryUiState
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackDrawing
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNowPlayingPage
@@ -248,6 +257,7 @@ class WatchPickedAudioFlowTest {
         val chooseMusic = app.getString(R.string.watch_choose_music)
         val menu = app.getString(R.string.watch_open_menu)
         val unavailablePicker = app.getString(R.string.probe_no_document_picker)
+        val theme = app.themes.state.value
         val oldCommands = commandCount
         compose.runOnUiThread {
             visible = false
@@ -258,7 +268,7 @@ class WatchPickedAudioFlowTest {
                     CompositionLocalProvider(LocalWatchPlaybackDrawing provides true) {
                         NowPlayingContent(ScreenShape.ROUND, state, model, PlaylistEntryUiState(),
                             ArtworkReadPath.SYSTEM_THUMBNAIL, 0L, visible, retained, null,
-                            visibleNow = { visible }, onMenu = model::openMenu)
+                            visibleNow = { visible }, onMenu = model::openMenu, theme = theme)
                     }
                 }
             }
@@ -284,6 +294,118 @@ class WatchPickedAudioFlowTest {
         compose.runOnIdle {
             assertEquals(oldCommands, commandCount)
             assertEquals(0, player.playRequests)
+        }
+        val route = PlaybackRouteSessionState(UUID.randomUUID().toString(), true)
+        var volumeContext = MediaVolumeClientContext(model.playbackConnectionGeneration,
+            "visible-volume", 3L, route, true)
+        val reads = mutableListOf<SettableFuture<SessionResult>>()
+        var contextReads = 0
+        val volume = ServiceMediaVolumeClient(model.viewModelScope, {
+            contextReads++
+            val focused = ReflectionHelpers.getField<Boolean>(model, "playbackInputFocused") && !model.pageMotionBlocked
+            volumeContext.copy(ownerId = volumeContext.ownerId.takeIf { focused }, eligible = volumeContext.eligible && focused)
+        }, { _, command, arguments ->
+            check(command == MediaVolumeCommands.read)
+            MediaVolumeCommands.readRead(arguments)
+            SettableFuture.create<SessionResult>().also(reads::add)
+        }, { throw AssertionError("The controlled read must settle before its original deadline") })
+        fun readReply(index: Int) = SessionResult(SessionResult.RESULT_SUCCESS, MediaVolumeCommands.resultArguments(
+            MediaVolumeResult(MediaVolumeSnapshot(MusicVolumeValues(index, 0, 10, false, false, false), route))))
+        compose.runOnIdle {
+            assertFalse(model.mediaVolume.busy)
+            model.mediaVolume.close()
+            ReflectionHelpers.setField(model, "mediaVolume", volume)
+            model.pickerCancelled()
+            player.current("volume-drawing-entry", "Volume drawing track", false)
+            session.setSessionExtras(PlaybackBackendState(actualBackend = PlaybackBackendKind.MEDIA3,
+                generation = 3L).toSessionExtras().apply {
+                putAll(QueueNavigationSessionState("volume-drawing-session", 3L).toSessionExtras())
+                putAll(route.toSessionExtras())
+            })
+        }
+        await { PlaybackBackendState.fromSessionExtras(controller.sessionExtras)?.generation == 3L }
+        compose.runOnIdle {
+            captureCurrent()
+            model.setPlaybackInputFocused(ProbePage.PLAYBACK, true, true)
+            model.setPlaybackListPriority(ProbePage.PLAYBACK, false)
+        }
+        await { reads.isNotEmpty() }
+        compose.runOnIdle { assertTrue(reads.last().set(readReply(4))) }
+        await { volume.state.value.current == 4 && !volume.busy }
+        compose.runOnIdle { model.togglePlaybackVolumeMode() }
+        await { reads.last().isDone.not() }
+        compose.runOnIdle { assertTrue(reads.last().set(readReply(4))) }
+        await { volume.state.value.current == 4 && !volume.busy }
+        val forty = app.getString(R.string.watch_volume_percent, 40)
+        compose.onNodeWithText(forty).assertIsDisplayed()
+        val presentation = model.bindUiPresentation({}, {})
+        val motion = Any()
+        compose.runOnIdle {
+            assertTrue(model.beginPageMotion(motion, presentation))
+            visible = false
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText(forty).assertIsDisplayed()
+        compose.runOnIdle {
+            volumeContext = volumeContext.copy(ownerId = "returned-volume")
+            model.setPlaybackInputFocused(ProbePage.PLAYBACK, false, false)
+            val beforeReturnReads = reads.size
+            assertTrue(model.endPageMotion(motion))
+            assertFalse(model.playbackVolumeMode.value)
+            assertTrue(model.playbackVolumeReturnPending.value)
+            assertEquals(beforeReturnReads, reads.size)
+            assertNull(volume.state.value.snapshot)
+            visible = true
+        }
+        // This direct content fixture has no outer page focus host; deliver its fresh return callback.
+        compose.runOnIdle { model.setPlaybackInputFocused(ProbePage.PLAYBACK, true, true) }
+        await { model.playbackVolumeMode.value && !model.playbackVolumeReturnPending.value && volume.state.value.readPending }
+        compose.waitForIdle()
+        compose.onNodeWithText(forty).assertIsDisplayed()
+        compose.runOnIdle {
+            assertNull(volume.state.value.snapshot)
+            assertFalse(volume.state.value.absoluteAdjustable)
+            assertNull(retained.volume.ownerId)
+            assertNull(retained.volume.gestureId)
+            assertEquals(4, retained.volumeRead?.values?.current)
+            assertTrue(reads.last().set(readReply(8)))
+        }
+        await { volume.state.value.current == 8 && !volume.busy }
+        compose.waitForIdle()
+        compose.onNodeWithText(forty).assertIsNotDisplayed()
+        val eighty = app.getString(R.string.watch_volume_percent, 80)
+        compose.onNodeWithText(eighty).assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(8, retained.volumeRead?.values?.current)
+            assertTrue(model.playbackVolumeMode.value)
+            model.togglePlaybackVolumeMode()
+        }
+        await { volume.state.value.readPending }
+        compose.onNodeWithText(eighty).assertIsNotDisplayed()
+        compose.runOnIdle {
+            assertFalse(model.playbackVolumeMode.value)
+            assertTrue(reads.last().set(readReply(8)))
+        }
+        await { volume.state.value.current == 8 && !volume.busy }
+        compose.runOnIdle { model.togglePlaybackVolumeMode() }
+        await { volume.state.value.readPending }
+        compose.onNodeWithText(eighty).assertIsDisplayed()
+        compose.runOnIdle { assertTrue(reads.last().set(SessionResult(SessionError.ERROR_INVALID_STATE))) }
+        await { !volume.busy }
+        compose.waitForIdle()
+        compose.onNodeWithText(eighty).assertIsNotDisplayed()
+        compose.runOnIdle {
+            assertNull(retained.volumeRead)
+            assertFalse(model.playbackVolumeMode.value)
+            val beforeReads = reads.size
+            volume.onHidden()
+            val beforeContext = contextReads
+            assertNull(volume.drawingContext())
+            assertEquals(beforeContext, contextReads)
+            volume.refresh()
+            volume.sample()
+            assertEquals(beforeReads, reads.size)
+            presentation.close()
         }
     }
 

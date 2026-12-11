@@ -127,6 +127,7 @@ import io.github.onlinemo.meloxwatch.data.preferences.PreferencesState
 import io.github.onlinemo.meloxwatch.data.library.LibraryTrack
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsEncodingChoice
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
+import io.github.onlinemo.meloxwatch.data.themes.ThemeSnapshot
 import io.github.onlinemo.meloxwatch.data.local.LocalSourceKind
 import io.github.onlinemo.meloxwatch.ui.library.LibraryScreen
 import io.github.onlinemo.meloxwatch.ui.library.LibraryLevel
@@ -169,6 +170,8 @@ import io.github.onlinemo.meloxwatch.playback.QueuePlaybackIssue
 import io.github.onlinemo.meloxwatch.playback.input.SeekGestureMode
 import io.github.onlinemo.meloxwatch.playback.input.SeekGestureSurface
 import io.github.onlinemo.meloxwatch.playback.route.ServiceMediaVolumeIssue
+import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeSnapshot
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackRouteSessionState
 import io.github.onlinemo.meloxwatch.ui.playback.MediaVolumeClientPhase
 import io.github.onlinemo.meloxwatch.ui.playback.ServiceMediaVolumeUiState
 import io.github.onlinemo.meloxwatch.ui.playback.mediaVolumeSliderFraction
@@ -1354,6 +1357,7 @@ private fun ProbeApp(
     val idleDisplayState by watchWindowRuntime.displayState.collectAsStateWithLifecycle()
     val windowVisibility = if (idleDisplayState == WatchDisplayState.ACTIVE) hardwareWindowVisibility
         else hardwareWindowVisibility.copy(focused = false)
+    val edgeWindow by pageRuntime.windowEpoch.collectAsStateWithLifecycle()
     val appearance by appearanceViewModel.state.collectAsStateWithLifecycle()
     var appearanceSectionName by rememberSaveable { mutableStateOf(AppearanceSection.OVERVIEW.name) }
     var appearanceLanguagePickerToken by remember { mutableStateOf<Any?>(null) }
@@ -1514,19 +1518,31 @@ private fun ProbeApp(
     }
     val searchResultsVisible = state.page == ProbePage.SEARCH &&
         online.screen in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG)
-    LifecycleStartEffect(state.page, searchResultsVisible, backup.targetPickerPending, windowVisibility.visible, edgeUiEpoch) {
+    // Capture the visit rather than rereading a delegated State from a retired lifecycle callback.
+    val sharedReadWindow = edgeWindow
+    val sharedReadPage = state.page
+    val sharedReadNavigation = libraryNavigation
+    val sharedReadSourcesHost = sourcesHostPage(sharedReadPage)
+    fun sharedReadWindowCurrent(): Boolean = activityBinding.isCurrent &&
+        pageRuntime.windowEpoch.value === sharedReadWindow && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch)
+    fun sharedReadPageCurrent(): Boolean = sharedReadWindowCurrent() &&
+        viewModel.uiState.value.page == sharedReadPage && !activity.edgeBackInProgress &&
+        watchWindowRuntime.visibility.value.visible && watchWindowRuntime.displayState.value == WatchDisplayState.ACTIVE
+    fun sharedReadLibraryPageCurrent(): Boolean = sharedReadPageCurrent() && sharedReadNavigation.isCurrent &&
+        libraryViewModel.navigation.value === sharedReadNavigation
+    LifecycleStartEffect(state.page, searchResultsVisible, backup.targetPickerPending, windowVisibility.visible, edgeUiEpoch, sharedReadWindow) {
         val libraryVisible = edgeUiVisible && (state.page == ProbePage.LIBRARY || searchResultsVisible || state.page == ProbePage.BACKUP && backup.targetPickerPending) &&
             windowVisibility.visible
-        if (activityBinding.isCurrent && libraryVisible) libraryViewModel.onVisible()
+        if (sharedReadPageCurrent() && libraryVisible) libraryViewModel.onVisible()
         onStopOrDispose {
-            if (activityBinding.isCurrent && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch) && libraryVisible) libraryViewModel.onHidden()
+            if (sharedReadWindowCurrent() && libraryVisible) libraryViewModel.onHidden()
         }
     }
-    LifecycleStartEffect(playlistsViewModel, state.page, windowVisibility.visible, edgeUiEpoch) {
+    LifecycleStartEffect(playlistsViewModel, state.page, windowVisibility.visible, edgeUiEpoch, sharedReadWindow) {
         val visible = edgeUiVisible && state.page == ProbePage.PLAYLISTS && windowVisibility.visible
-        if (activityBinding.isCurrent && visible) playlistsViewModel.onVisible()
+        if (sharedReadPageCurrent() && visible) playlistsViewModel.onVisible()
         onStopOrDispose {
-            if (activityBinding.isCurrent && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch) && visible) playlistsViewModel.onHidden()
+            if (sharedReadWindowCurrent() && visible) playlistsViewModel.onHidden()
         }
     }
     LaunchedEffect(state.page, library.screen, library.detail) {
@@ -1546,25 +1562,26 @@ private fun ProbeApp(
     }
     SideEffect { synchronizeSourcesRoute() }
     val listenNowVisible = state.page == ProbePage.LISTEN_NOW && online.screen == OnlineScreen.HOME
-    LifecycleStartEffect(state.page, library.screen, library.level, listenNowVisible, libraryNavigation, windowVisibility.visible, edgeUiEpoch) {
+    LifecycleStartEffect(state.page, library.screen, library.level, listenNowVisible, libraryNavigation, windowVisibility.visible, edgeUiEpoch, sharedReadWindow) {
         val sourcesVisible = edgeUiVisible && windowVisibility.visible && (state.page == ProbePage.LIBRARY && library.screen == LibraryScreen.SOURCES ||
             state.page == ProbePage.SETTINGS_LIBRARY)
         val localSummaryVisible = state.page == ProbePage.LIBRARY && library.level == LibraryLevel.LOCAL_HOME
         val listeningVisible = edgeUiVisible && windowVisibility.visible && (localSummaryVisible || state.page == ProbePage.LIBRARY &&
             library.screen in setOf(LibraryScreen.HISTORY, LibraryScreen.STATISTICS) ||
             state.page == ProbePage.LISTEN_NOW && online.screen == OnlineScreen.HOME)
-        if (activityBinding.isCurrent && sourcesVisible) {
+        if (sharedReadLibraryPageCurrent() && sourcesVisible) {
             synchronizeSourcesRoute()
-            sourcesViewModel.onVisible(libraryNavigation, sourcesHostPage(state.page))
+            if (sharedReadLibraryPageCurrent())
+                sourcesViewModel.onVisible(sharedReadNavigation, sharedReadSourcesHost)
         }
-        if (activityBinding.isCurrent && listeningVisible) {
+        if (sharedReadLibraryPageCurrent() && listeningVisible) {
             if (localSummaryVisible) listeningViewModel.onSummaryVisible()
             else listeningViewModel.onVisible(if (state.page == ProbePage.LISTEN_NOW) LibraryScreen.HISTORY else library.screen)
         }
         onStopOrDispose {
-            if (activityBinding.isCurrent && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch) && sourcesVisible)
-                sourcesViewModel.onHidden(libraryNavigation, sourcesHostPage(state.page))
-            if (activityBinding.isCurrent && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch) && listeningVisible) listeningViewModel.onHidden()
+            if (sharedReadWindowCurrent() && sourcesVisible)
+                sourcesViewModel.onHidden(sharedReadNavigation, sharedReadSourcesHost)
+            if (sharedReadWindowCurrent() && listeningVisible) listeningViewModel.onHidden()
         }
     }
     val savedPages = rememberSaveableStateHolder()
@@ -1811,8 +1828,10 @@ private fun ProbeApp(
     val edgeRound = screenShape == ScreenShape.ROUND || LocalConfiguration.current.isScreenRound
     var edgeGeometry by remember(activityBinding) { mutableStateOf<WatchEdgeBackGeometry?>(null) }
     val edgeSource by pageRuntime.sourceEpoch.collectAsStateWithLifecycle()
-    val edgeWindow by pageRuntime.windowEpoch.collectAsStateWithLifecycle()
     val visualSource = ProbePageRuntime.SourceStamp.of(state).copy(route = ProbePage.PLAYBACK)
+    val visualConnectionGeneration = viewModel.playbackConnectionGeneration
+    val visualBackendGeneration = state.backend?.generation
+    val visualBackend = state.backend?.actualBackend
     val visualAccountRevision by app.onlineAccountChanges.revision.collectAsStateWithLifecycle()
     val visualWindow = edgeWindow
     val visualTheme = appearance.theme
@@ -1821,13 +1840,17 @@ private fun ProbeApp(
     else appearance.background.effective
     val visualArtworkPath = preferences.effective.artworkReadPath
     val visualArtworkRevision = library.artworkRevision
-    val playbackVisualMemory = remember(activityBinding, visualSource, visualWindow, visualAccountRevision,
+    val playbackVisualMemory = remember(activityBinding, visualSource, visualConnectionGeneration, visualBackendGeneration, visualBackend,
+        visualWindow, visualAccountRevision,
         visualTheme, visualBackground, physicalCircle, fullWindowCircle,
         visualArtworkPath, visualArtworkRevision) {
         WatchPlaybackVisualMemory {
             val currentState = viewModel.uiState.value
             activityBinding.isCurrent && watchWindowRuntime.visibility.value.visible && !activity.edgeBackInProgress &&
                 ProbePageRuntime.SourceStamp.of(currentState).copy(route = ProbePage.PLAYBACK) == visualSource &&
+                viewModel.playbackConnectionGeneration == visualConnectionGeneration &&
+                currentState.backend?.generation == visualBackendGeneration && currentState.backend?.switching != true &&
+                visualBackend != null && currentState.backend?.actualBackend == visualBackend &&
                 app.onlineAccountChanges.revision.value == visualAccountRevision &&
                 pageRuntime.windowEpoch.value === visualWindow &&
                 preferencesViewModel.uiState.value.effective.artworkReadPath == visualArtworkPath &&
@@ -1848,7 +1871,15 @@ private fun ProbeApp(
         onStopOrDispose { playbackVisualMemory.hide() }
     }
     val lyricsMotionLayer = rememberGraphicsLayer()
-    val playbackDrawingValues = remember(state.playback.mediaId) { NowPlayingDrawingValues(playlistEntry) }
+    val playbackDrawingValues = remember(state.playback.mediaId, visualConnectionGeneration, visualBackendGeneration, visualBackend,
+        visualTheme) { NowPlayingDrawingValues(playlistEntry) }
+    DisposableEffect(playbackDrawingValues, presented) {
+        if (!presented) playbackDrawingValues.clearVolumeDrawing()
+        onDispose { if (!presented) playbackDrawingValues.clearVolumeDrawing() }
+    }
+    LifecycleStartEffect(playbackDrawingValues) {
+        onStopOrDispose { playbackDrawingValues.clearVolumeDrawing() }
+    }
     val lyricsMotionDrawing = remember(lyricsMotionLayer, playbackVisualMemory) {
         WatchLyricsMotionDrawing(lyricsMotionLayer, playbackVisualMemory::canDraw) {
             val epoch = app.backupMutationBarrier.captureReadyEpoch()
@@ -2317,7 +2348,7 @@ private fun ProbeApp(
                     preferences.effective.artworkReadPath, library.artworkRevision, visiblePage,
                     retained = playbackDrawingValues,
                     physicalCircle = physicalCircle, visibleNow = { exactPage?.visibleNow == true },
-                    hasCrown = preferences.effective.hasCrown == true, onMenu = openMenu)
+                    hasCrown = preferences.effective.hasCrown == true, onMenu = openMenu, theme = appearance.theme)
             } else {
                 val paneKey: Any = when {
                     page.isPreferencesEditorPage() -> preferences.picker?.kind?.name ?: "root"
@@ -2931,7 +2962,8 @@ private fun ProbeApp(
             }
             }
             }
-            CompositionLocalProvider(LocalProbePageDrawing provides (presented && page == state.page)) {
+            CompositionLocalProvider(LocalProbePageDrawing provides (presented && page == state.page),
+                LocalWatchPlaybackVisualMemory provides playbackVisualMemory.takeIf { page == ProbePage.PLAYBACK }) {
                 if (page in setOf(ProbePage.LYRICS, ProbePage.LYRICS_FONTS, ProbePage.APPEARANCE)) renderContent()
                 else ProbeThemeUiFonts(app, exactPage, appearance.theme,
                     probePageVisibleText(page, state, library, queue, playlists, playlistEntry, visibleKeys,
@@ -3625,7 +3657,19 @@ internal class NowPlayingDrawingValues(var entry: PlaylistEntryUiState) {
     var volumeMode = false
     var hasCrown = true
     var progress = PlaybackProgressInputState()
+    var volumeRead: MediaVolumeSnapshot? = null
+    var volumeReadScope: NowPlayingVolumeDrawingScope? = null
+
+    fun clearVolumeDrawing() {
+        volume = ServiceMediaVolumeUiState()
+        volumeMode = false
+        volumeRead = null
+        volumeReadScope = null
+    }
 }
+
+internal data class NowPlayingVolumeDrawingScope(val mediaId: String, val connectionGeneration: Long,
+    val backend: PlaybackBackendKind, val backendGeneration: Long, val route: PlaybackRouteSessionState, val theme: ThemeSnapshot)
 
 @Composable
 internal fun NowPlayingContent(
@@ -3641,6 +3685,7 @@ internal fun NowPlayingContent(
     visibleNow: () -> Boolean,
     hasCrown: Boolean = true,
     onMenu: () -> Unit,
+    theme: ThemeSnapshot? = null,
 ) {
     if (!visible && retained.probeState == null) {
         // A newly mounted pager has no normal frame to replay until its PageBinding is admitted.
@@ -3726,19 +3771,51 @@ internal fun NowPlayingContent(
     }
     val coverScale = if (appearance.shrinkPaused && playback.hasMedia && !playback.playWhenReady) 0.94f else 1f
     // 拖动和菜单退出层使用最后一次显示值；退役后不订阅媒体输入，也不替换为另一套占位布局。
-    val volume = if (visible) viewModel.mediaVolume.state.collectAsStateWithLifecycle().value else retained.volume
-    val volumeMode = if (visible) viewModel.playbackVolumeMode.collectAsStateWithLifecycle().value else retained.volumeMode
+    val liveVolume = if (visible) viewModel.mediaVolume.state.collectAsStateWithLifecycle().value else null
+    val volume = liveVolume ?: retained.volume
+    val liveVolumeMode = if (visible) viewModel.playbackVolumeMode.collectAsStateWithLifecycle().value else retained.volumeMode
+    val pendingVolumeReturn = visible && viewModel.playbackVolumeReturnPending.collectAsStateWithLifecycle().value
+    val volumeContext = if (visible) viewModel.mediaVolume.drawingContext() else null
+    val volumeBackend = state.backend
+    val volumeScope = if (theme != null && playback.mediaId != null && volumeContext?.backendGeneration != null &&
+        volumeBackend?.actualBackend != null && volumeContext.backendGeneration == volumeBackend.generation && !volumeBackend.switching)
+        NowPlayingVolumeDrawingScope(playback.mediaId, volumeContext.connectionGeneration,
+            volumeBackend.actualBackend, volumeContext.backendGeneration, volumeContext.route, theme) else null
+    val holdingVolumeRead = visible && !volume.readFailed && (pendingVolumeReturn || volume.readPending) && volume.snapshot == null && volumeScope != null &&
+        retained.volumeReadScope == volumeScope && retained.volumeRead != null
+    val volumeDrawing = if (holdingVolumeRead) ServiceMediaVolumeUiState(snapshot = retained.volumeRead) else volume
+    val volumeMode = liveVolumeMode || pendingVolumeReturn
     val progress = if (visible) viewModel.playbackInput.mainState.collectAsStateWithLifecycle().value else retained.progress
+    val volumeDrawingOnly = LocalWatchPlaybackDrawing.current
+    LaunchedEffect(visible, pendingVolumeReturn, liveVolume?.phase, liveVolume?.readPending, liveVolume?.readFailed, liveVolume?.issue) {
+        if (visible && visibleNow()) {
+            val current = viewModel.mediaVolume.state.value
+            if (current.readFailed || !pendingVolumeReturn && !current.readPending &&
+                current.phase == MediaVolumeClientPhase.IDLE && current.issue != null)
+                viewModel.dismissPlaybackVolumeMode()
+        }
+    }
     SideEffect {
         if (visible) {
             if (!awaitingMetadata) retained.entry = entry
-            retained.volume = volume
+            retained.volume = volumeDrawing.copy(ownerId = null, gestureId = null)
             retained.volumeMode = volumeMode
+            if (volume.readFailed || retained.volumeReadScope != volumeScope || !pendingVolumeReturn && !volume.readPending &&
+                volume.phase !in setOf(MediaVolumeClientPhase.PREVIEW, MediaVolumeClientPhase.COMMITTING)) {
+                retained.volumeRead = null
+                retained.volumeReadScope = null
+            }
+            if (volumeScope != null && volume.phase == MediaVolumeClientPhase.IDLE && volume.issue == null &&
+                volume.snapshot?.route == volumeScope.route) {
+                retained.volumeRead = volume.snapshot
+                retained.volumeReadScope = volumeScope
+            }
             retained.progress = progress
-        }
+        } else if (!volumeDrawingOnly) retained.clearVolumeDrawing()
     }
-    val volumeFraction = mediaVolumeSliderFraction(volume)
+    val volumeFraction = mediaVolumeSliderFraction(volumeDrawing)
     val volumeReason = stringResource(when {
+        pendingVolumeReturn || volume.readPending -> R.string.input_volume_busy
         volume.issue == ServiceMediaVolumeIssue.UNAVAILABLE -> R.string.input_volume_unavailable
         volume.phase !in setOf(MediaVolumeClientPhase.IDLE, MediaVolumeClientPhase.PREVIEW) -> R.string.input_volume_busy
         volume.issue != null -> volumeIssueText(volume.issue)
@@ -3746,7 +3823,7 @@ internal fun NowPlayingContent(
         else -> R.string.input_volume_unavailable
     })
     val volumeStatus = volumeFraction?.let { fraction ->
-        stringResource(if (volume.preview != null) R.string.watch_volume_preview_percent else R.string.watch_volume_percent,
+        stringResource(if (volumeDrawing.preview != null) R.string.watch_volume_preview_percent else R.string.watch_volume_percent,
             (fraction * 100.0).roundToInt())
     } ?: stringResource(R.string.watch_volume_unknown)
     val duration = playback.durationMs?.takeIf { it > 0L }
@@ -3780,7 +3857,7 @@ internal fun NowPlayingContent(
         hasCrown = crownPresent,
         volumeRail = { modifier, maximumHeight, round, showClosedButton ->
             WatchPlaybackVolumeRail(volumeFraction, volumeMode, appearance.showVolumeButton && showClosedButton,
-                volume.absoluteAdjustable, volume.ownerId,
+                visible && liveVolume?.absoluteAdjustable == true, liveVolume?.ownerId,
                 stringResource(if (volumeMode) R.string.watch_volume_close else R.string.watch_volume_open),
                 stringResource(R.string.input_media_volume_title), volumeStatus, volumeReason, maximumHeight,
                 onToggle = { if (mayAdjustVolume()) viewModel.togglePlaybackVolumeMode() },
@@ -3796,7 +3873,9 @@ internal fun NowPlayingContent(
                 onSetProgress = { fraction -> mayAdjustVolume() && viewModel.mediaVolume.setProgress(fraction).also {
                     if (it) viewModel.keepPlaybackVolumeMode()
                 } }, modifier = modifier, round = round, animate = visible,
-                commitPending = volume.phase == MediaVolumeClientPhase.COMMITTING && volume.preview != null)
+                commitPending = volume.phase == MediaVolumeClientPhase.COMMITTING && volume.preview != null,
+                drawEnabled = holdingVolumeRead || volumeDrawing.issue == null && volumeDrawing.snapshot?.absoluteAdjustable == true,
+                toggleEnabled = visible)
         },
         artwork = { size ->
             val scale = if (coverScale == 1f) Modifier else Modifier.graphicsLayer {

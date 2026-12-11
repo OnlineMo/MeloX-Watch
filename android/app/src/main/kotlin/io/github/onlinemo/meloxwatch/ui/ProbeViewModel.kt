@@ -46,6 +46,7 @@ import io.github.onlinemo.meloxwatch.model.QueueSeekBinding
 import io.github.onlinemo.meloxwatch.model.QueueSeekRequest
 import io.github.onlinemo.meloxwatch.model.QueueSnapshot
 import io.github.onlinemo.meloxwatch.model.PlaybackControlsPreferences
+import io.github.onlinemo.meloxwatch.model.PlaybackBackendKind
 import io.github.onlinemo.meloxwatch.model.TrackKey
 import io.github.onlinemo.meloxwatch.playback.PlaybackCommands
 import io.github.onlinemo.meloxwatch.playback.OnlineQueueCommand
@@ -266,8 +267,16 @@ class ProbeViewModel(
     private val _uiState = MutableStateFlow(ProbeUiState(page = restoredPage))
     val uiState = _uiState.asStateFlow()
     private val uiPresentation = ProbeUiPresentation()
-    private class PageMotion(val token: Any, val presentation: ProbeUiPresentation.Binding)
+    private data class VolumeMotionScope(val mediaId: String, val connectionGeneration: Long,
+        val backend: PlaybackBackendKind, val backendGeneration: Long, val route: PlaybackRouteSessionState,
+        val controlsStateKey: String, val settingsRevision: Long)
+    private class PageMotion(val token: Any, val presentation: ProbeUiPresentation.Binding,
+        val volumeScope: VolumeMotionScope?, var volumeIntent: PlaybackVolumeMode.MotionIntent? = null)
+    private data class PendingVolumeReturn(val scope: VolumeMotionScope, val intent: PlaybackVolumeMode.MotionIntent)
     private var pageMotion: PageMotion? = null
+    private var pendingVolumeReturn: PendingVolumeReturn? = null
+    private val mutablePlaybackVolumeReturnPending = MutableStateFlow(false)
+    internal val playbackVolumeReturnPending = mutablePlaybackVolumeReturnPending.asStateFlow()
     private var pageInputPresentation: ProbeUiPresentation.Binding? = null
     internal val pageMotionBlocked: Boolean get() = pageMotion != null || pageInputPresentation?.isCurrent == false
     private val lyricsChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1,
@@ -286,26 +295,40 @@ class ProbeViewModel(
     @androidx.annotation.MainThread
     internal fun beginPageMotion(token: Any, presentation: ProbeUiPresentation.Binding): Boolean {
         if (!presentation.isCurrent || pageMotion != null) return false
-        pageMotion = PageMotion(token, presentation)
+        val scope = volumeMotionScope()
+        val waiting = currentPendingVolumeReturn()?.takeIf { it.scope == scope }
+        val motion = PageMotion(token, presentation, scope, waiting?.intent)
+        clearPendingVolumeReturn()
+        pageMotion = motion
+        motion.volumeIntent = volumeMode.suspendForMotion() ?: motion.volumeIntent
+        if (pageMotion !== motion || !presentation.isCurrent) {
+            if (pageMotion === motion) endPageMotion(token)
+            return false
+        }
         refreshPageMotionInput()
         return true
     }
 
     @androidx.annotation.MainThread
     internal fun endPageMotion(token: Any): Boolean {
-        if (pageMotion?.token !== token) return false
+        val motion = pageMotion?.takeIf { it.token === token } ?: return false
         pageMotion = null
-        refreshPageMotionInput()
+        if (motion.presentation.isCurrent && motion.volumeScope != null && motion.volumeScope == volumeMotionScope())
+            motion.volumeIntent?.let { retainPendingVolumeReturn(motion.volumeScope, it) }
+        refreshPageMotionInput {
+            resumePendingVolumeReturn()
+        }
         return true
     }
 
-    private fun refreshPageMotionInput() {
+    private fun refreshPageMotionInput(onFreshContext: () -> Unit = {}) {
         inputFocusToken = UUID.randomUUID().toString()
         publishUiState { it.copy(inputFocusEpoch = inputFocusToken) }
         // Existing invalidation retains each original future's slot until its real completion.
         playbackInput.invalidate()
         mediaVolume.invalidate()
         synchronizePlaybackVolumeMode()
+        onFreshContext()
         updateVolumeVisibility()
         updateProgressSampling()
     }
@@ -314,6 +337,7 @@ class ProbeViewModel(
     private fun publishUiState(change: (ProbeUiState) -> ProbeUiState) {
         _uiState.update(change)
         synchronizePlaybackVolumeMode()
+        currentPendingVolumeReturn()
         mediaOutput.contextChanged()
         if (!_uiState.value.playback.isPlaying) mediaOutput.clearActualOutput()
         // All producers, including file results and controller disconnection, share this path.
@@ -321,10 +345,12 @@ class ProbeViewModel(
         lyricsChanges.tryEmit(Unit)
     }
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingVolumeReturnDeadline: Runnable? = null
     private val mainExecutor = Executor { command -> mainHandler.post(command) }
     private var connectionFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var connectionGeneration = 0L
+    internal val playbackConnectionGeneration: Long get() = connectionGeneration
     private var seekPositionEpoch = 0L
     private val seekPositionChanges = MutableStateFlow<SeekPositionChange?>(null)
     private var volumeConnectionRetryRequired = false
@@ -375,10 +401,21 @@ class ProbeViewModel(
 
     fun togglePlaybackVolumeMode() {
         if (_uiState.value.page != ProbePage.PLAYBACK || !isForeground || !windowFocused || !windowPresented) return
+        if (currentPendingVolumeReturn() != null) {
+            clearPendingVolumeReturn()
+            return
+        }
         // Scrolling details or an unavailable inline owner keeps the explicit volume controls reachable.
         if (playbackVolumeModeContext().ownerId == null) showPage(ProbePage.VOLUME) else volumeMode.toggle()
     }
-    fun keepPlaybackVolumeMode() = volumeMode.keep()
+    fun keepPlaybackVolumeMode() {
+        clearPendingVolumeReturn()
+        volumeMode.keep()
+    }
+    internal fun dismissPlaybackVolumeMode() {
+        clearPendingVolumeReturn()
+        if (_uiState.value.page == ProbePage.PLAYBACK && isForeground && volumeMode.active.value) volumeMode.toggle()
+    }
 
     /** Lyrics sample this same controller on Main; they never create another player or clock. */
     val lyricsPlayback = object : io.github.onlinemo.meloxwatch.ui.lyrics.entry.LyricsPlaybackPort {
@@ -865,6 +902,7 @@ class ProbeViewModel(
         publishUiState { it.copy(inputFocusEpoch = inputFocusToken) }
         playbackInput.invalidate()
         mediaVolume.invalidate()
+        if (focused) resumePendingVolumeReturn()
         updateVolumeVisibility()
         updateProgressSampling()
     }
@@ -875,6 +913,7 @@ class ProbeViewModel(
         synchronizePlaybackVolumeMode()
         playbackInput.contextChanged()
         mediaVolume.contextChanged()
+        if (!priority) resumePendingVolumeReturn()
     }
 
     fun pickerCancelled() {
@@ -1414,6 +1453,69 @@ class ProbeViewModel(
         return PlaybackVolumeModeContext(owner, state.inputControls)
     }
 
+    private fun volumeMotionScope(): VolumeMotionScope? {
+        val state = _uiState.value
+        val active = controller ?: return null
+        if (state.page != ProbePage.PLAYBACK || !isForeground || !windowFocused || !windowPresented ||
+            pageInputPresentation?.isCurrent == false ||
+            !active.isConnected || state.playback.hasError || state.queueIssue != null || state.sessionQueueIssue != null ||
+            state.startupRecoveryRequired || state.fileIssue != null || state.listeningIssue != null || state.isReading ||
+            state.playbackCommandPending || playbackCommandBusy || state.outputSafety?.issue != null) return null
+        val mediaId = state.playback.mediaId ?: return null
+        if (active.currentMediaItem?.mediaId != mediaId) return null
+        val backend = PlaybackBackendState.fromSessionExtras(active.sessionExtras) ?: return null
+        val kind = backend.actualBackend ?: return null
+        if (backend.switching || backend.issue != null || backend.speed.pending || backend.speed.issue != null) return null
+        val route = PlaybackRouteSessionState.fromSessionExtras(active.sessionExtras) ?: return null
+        return VolumeMotionScope(mediaId, connectionGeneration, kind, backend.generation, route,
+            state.controlsStateKey, state.settingsRevision)
+    }
+
+    private fun retainPendingVolumeReturn(scope: VolumeMotionScope, intent: PlaybackVolumeMode.MotionIntent) {
+        clearPendingVolumeReturn()
+        if (pendingVolumeReturn != null) return
+        if (volumeMode.motionIntentRemaining(intent) == null) return
+        val waiting = PendingVolumeReturn(scope, intent)
+        val deadline = Runnable { clearPendingVolumeReturn(waiting) }
+        pendingVolumeReturn = waiting
+        pendingVolumeReturnDeadline = deadline
+        mutablePlaybackVolumeReturnPending.value = true
+        // Synchronous display observers may close or replace the intention before scheduling.
+        if (pendingVolumeReturn !== waiting || pendingVolumeReturnDeadline !== deadline) return
+        val remaining = volumeMode.motionIntentRemaining(intent)
+        if (remaining == null) {
+            clearPendingVolumeReturn(waiting)
+            return
+        }
+        if (!mainHandler.postDelayed(deadline, remaining)) clearPendingVolumeReturn(waiting)
+    }
+
+    /** Fresh focus admits a new owner only after the old input and READ have been invalidated. */
+    private fun resumePendingVolumeReturn() {
+        val waiting = currentPendingVolumeReturn() ?: return
+        if (playbackVolumeModeContext().ownerId == null) return
+        if (volumeMode.resumeAfterMotion(waiting.intent) || volumeMode.motionIntentRemaining(waiting.intent) == null)
+            clearPendingVolumeReturn(waiting)
+    }
+
+    private fun currentPendingVolumeReturn(): PendingVolumeReturn? {
+        val waiting = pendingVolumeReturn ?: return null
+        if (pageMotionBlocked || waiting.scope != volumeMotionScope() || mediaVolume.state.value.readFailed ||
+            volumeMode.motionIntentRemaining(waiting.intent) == null) {
+            clearPendingVolumeReturn(waiting)
+            return null
+        }
+        return waiting
+    }
+
+    private fun clearPendingVolumeReturn(expected: PendingVolumeReturn? = null) {
+        if (expected != null && pendingVolumeReturn !== expected) return
+        pendingVolumeReturnDeadline?.let(mainHandler::removeCallbacks)
+        pendingVolumeReturnDeadline = null
+        pendingVolumeReturn = null
+        mutablePlaybackVolumeReturnPending.value = false
+    }
+
     private fun synchronizePlaybackVolumeMode() {
         val context = playbackVolumeModeContext()
         if (context != lastObservedMediaVolumeContext) {
@@ -1716,6 +1818,7 @@ class ProbeViewModel(
     }
 
     override fun onCleared() {
+        clearPendingVolumeReturn()
         lyricsSeekVisibility?.close()
         uiPresentation.close()
         onBackground()

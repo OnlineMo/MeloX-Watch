@@ -7,9 +7,9 @@
   "normal_cases": 128,
   "error_cases": 128,
   "unregistered_status": "not_registered",
-  "passed_cases": 4,
+  "passed_cases": 5,
   "passed_normal_cases": 1,
-  "passed_error_cases": 3,
+  "passed_error_cases": 4,
   "complete_features": 0,
   "cases": [
     {
@@ -278,6 +278,119 @@
         "complete_feature": true,
         "physical_device_GUI_performance": true,
         "APK_signature_candidate_release": true
+      }
+    },
+    {
+      "id": "AC-116-E",
+      "feature": "F-116",
+      "status": "passed",
+      "recorded_on": "2026-12-12",
+      "case_conditions": "无wght轴、越界轴值和字体切换不崩溃或假报生效。",
+      "verification_kind": "native_font_and_editor_software_error_case",
+      "environment": {
+        "Robolectric_API": [
+          26,
+          30
+        ],
+        "boundary": "Real unchanged TTF/OTF files and Android native glyph pixels on API30; actual managed-file editor state with an injected font decoder on API26.",
+        "physical_watch_test": false
+      },
+      "source_sha": "c4e3a280c38bdc8e1e36881d2343332390ce75ae",
+      "build_sha": "05c440ea8c695cebff8e2b74ca1497aacb276ead",
+      "tree_sha": "362994a772c00f6dc552e5be1d5d65d3abc9c6d2",
+      "run_id": 48853932822,
+      "attempt": 1,
+      "report_artifact_id": 16560274832,
+      "reports_sha256": "f7d50002f0d83eb730ce1120192883d9aa2d260de9e188b86d490ad15ede4d23",
+      "report_proof_sha256": "82fde449d3c4d836fa4ff7076f47e52fc27595212e0cda156f2b7a3df3bd6afb",
+      "XML": [
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.data.fonts.AndroidLyricsFontNativeTest.xml",
+          "sha256": "d17a16784a4512d377a5c6191ecebb88b5c8e2dc08ae14db823f5d13ea89b086"
+        },
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.ui.fonts.LyricsFontEditorTest.xml",
+          "sha256": "13162cc26030efeabe96c3040c2cdb1448e857eb9d08045ec304cb42cef97427"
+        }
+      ],
+      "conditions": [
+        {
+          "condition": "A real static OTF without a wght axis reports NO_AXIS and no configured weight; a weight request renders the same visible native glyph pixels as the regular font.",
+          "result": "passed",
+          "methods": [
+            "realStaticOtfDecodesRegularWithoutSynthesizingThePreviousVariableWeight"
+          ]
+        },
+        {
+          "condition": "Out-of-range requests -500 and 5000 clamp to the actual 100 and 700 endpoints and render the corresponding native glyph pixels; an absent request uses the actual 400 default.",
+          "result": "passed",
+          "methods": [
+            "outOfRangeRequestsClampToRealEndpointGlyphsAndDefaultUsesRealDefault"
+          ]
+        },
+        {
+          "condition": "Switching from a variable font to a static OTF disables weight adjustment and never reports the old request as configured; invalid adjustment is explicit and the confirmed static selection clears the weight request.",
+          "result": "passed",
+          "methods": [
+            "switchingToAStaticFontDisablesWeightAndNeverReportsTheOldRequestAsConfigured"
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.fonts.AndroidLyricsFontNativeTest",
+          "name": "realStaticOtfDecodesRegularWithoutSynthesizingThePreviousVariableWeight",
+          "seconds": "0.027",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.fonts.AndroidLyricsFontNativeTest",
+          "name": "outOfRangeRequestsClampToRealEndpointGlyphsAndDefaultUsesRealDefault",
+          "seconds": "0.035",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.ui.fonts.LyricsFontEditorTest",
+          "name": "switchingToAStaticFontDisablesWeightAndNeverReportsTheOldRequestAsConfigured",
+          "seconds": "0.033",
+          "result": "SUCCESS"
+        }
+      ],
+      "source_inputs": [
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/fonts/AndroidLyricsFontDecoder.kt",
+          "source_sha256_lf": "a4f5c3d48b3153a1891346805559699cb1113b584db26fa97af13ecee551bddf"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/fonts/SfntFontInfo.kt",
+          "source_sha256_lf": "57fcbe3de1c7b96e2bf435e47240816a386a506ca9564e894ec5cc7a3461077f"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/fonts/LyricsFontEditor.kt",
+          "source_sha256_lf": "c0c8658271430edadf4c8ea56354004ce361bb0e99de88e67a673031532ee80e"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/fonts/LyricsFontEditorState.kt",
+          "source_sha256_lf": "41fff200dd828a6f959b431f3974db9a6de64d62f1314c99f52c832da9e1b7a8"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/fonts/AndroidLyricsFontNativeTest.kt",
+          "source_sha256_lf": "56a63968cd3228dc318de76ab2bdb14a394668f2ca90c67bce99b1c0111e2164"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/ui/fonts/LyricsFontEditorTest.kt",
+          "source_sha256_lf": "4489b085266affad83d664c9a6d5047278dc9be636e882929f39aa3d92445f2e"
+        }
+      ],
+      "review_basis": "Complete original predicates, original successful XML, unchanged production and test inputs, native glyph assertions and editor assertions independently reviewed. The font switch state uses an injected decoder; native static and endpoint rendering are verified separately.",
+      "ungranted_credit": {
+        "AC-116-N": true,
+        "complete_F-116": true,
+        "physical_device_GUI_performance": true,
+        "candidate_or_release": true
       }
     },
     {
