@@ -368,6 +368,7 @@ internal fun WatchNowPlayingPage(
     volumeFraction: Double? = null,
     statusText: String? = null,
     showVolumeButton: Boolean = true,
+    hasCrown: Boolean = true,
     volumeRail: @Composable (Modifier, Dp, Boolean) -> Unit = { _, _, _ -> },
     physicalCircle: BackgroundRoundClip? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -543,7 +544,7 @@ internal fun WatchNowPlayingPage(
                             Box(Modifier.fillMaxWidth().height(pageHeight), contentAlignment = AbsoluteAlignment.TopLeft) {
                                 WatchPlaybackProgressTrace(progressFraction, round, geometry, physicalCircle,
                                     windowWidth, windowHeight, leftInset + margins.horizontalDp, topInset + margins.verticalDp,
-                                    volumeMode = volumeMode, volumeFraction = volumeFraction)
+                                    volumeMode = hasCrown && volumeMode, volumeFraction = volumeFraction)
                                 if (reference == null) WatchCircleButton(menuLabel, WatchGlyph.QUEUE,
                                     modifier = Modifier.absoluteOffset(geometry.menuLeft.dp, geometry.menuTop.dp), onClick = onMenu)
                                 geometry.artwork?.let { cover ->
@@ -627,6 +628,7 @@ private fun WatchPlaybackProgressTrace(
     volumeMode: Boolean = false,
     volumeFraction: Double? = null,
 ) {
+    // 无表冠在独立音量轨调整音量，歌曲进度保持原值；有表冠保留既有模式反馈。
     val volumeShown = round && volumeMode
     val fraction = (if (volumeShown) volumeFraction else value)?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: return
     if (!round && geometry.artwork == null) return

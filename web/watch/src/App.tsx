@@ -163,6 +163,7 @@ export default function App() {
       const t = e.target as HTMLElement | null;
       const tag = t?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (getState().settings.hasCrown === null) return;
       if (e.key === " " && tag !== "BUTTON") {
         e.preventDefault();
         player.toggle();

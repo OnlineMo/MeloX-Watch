@@ -150,6 +150,7 @@ class DataStoreUserPreferencesRepository internal constructor(
                                 help = draft.help,
                                 bluetoothLyricsEnabled = draft.bluetoothLyricsEnabled,
                                 metadataLookupEnabled = draft.metadataLookupEnabled,
+                                hasCrown = draft.hasCrown,
                             ),
                         )
                     }

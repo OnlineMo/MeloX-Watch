@@ -1774,12 +1774,20 @@ button.mx-ccb:active {
   opacity: 0;
   transition: opacity 0.25s, stroke-dashoffset 0.12s;
 }
-.mx-trace[data-vol="true"] .vol {
-  opacity: 1;
-}
+.mx-trace[data-vol="true"] .vol { opacity: 1; }
 .mx-trace[data-vol="true"] .prg,
-.mx-trace[data-vol="true"] .knob {
-  opacity: 0;
+.mx-trace[data-vol="true"] .knob { opacity: 0; }
+.mx-crown-question {
+  position: absolute;
+  inset: 0;
+  color: var(--text, white);
+  background: #000;
+  isolation: isolate;
+}
+.mx-crown-question-error {
+  padding: 12px 20px;
+  text-align: center;
+  font-size: 12px;
 }
 
 .mx-pl-status {

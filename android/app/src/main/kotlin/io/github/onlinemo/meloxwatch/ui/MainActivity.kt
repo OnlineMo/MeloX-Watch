@@ -179,6 +179,7 @@ import io.github.onlinemo.meloxwatch.ui.playback.SleepTimerControls
 import io.github.onlinemo.meloxwatch.ui.playback.rememberSleepTimerSummaryListContent
 import io.github.onlinemo.meloxwatch.ui.playback.sleepTimerCommandIssueText
 import io.github.onlinemo.meloxwatch.ui.preferences.watchPreferencesControls
+import io.github.onlinemo.meloxwatch.ui.preferences.WatchCrownProfileQuestion
 import io.github.onlinemo.meloxwatch.ui.preferences.PreferencesPicker
 import io.github.onlinemo.meloxwatch.ui.preferences.PreferencesEditorState
 import io.github.onlinemo.meloxwatch.ui.preferences.preferencesPickerTitle
@@ -687,6 +688,8 @@ class MainActivity : ComponentActivity() {
                 val appearanceState by appearanceViewModel.state.collectAsStateWithLifecycle()
                 val preferencesState by preferencesViewModel.uiState.collectAsStateWithLifecycle()
                 var contentReady by remember(exactActivity) { mutableStateOf(false) }
+                var crownQuestionPending by remember(exactActivity) { mutableStateOf(false) }
+                var crownQuestionShape by remember(exactActivity) { mutableStateOf<ScreenShape?>(null) }
                 var showReadRecovery by remember(exactActivity) { mutableStateOf(false) }
                 val appearanceReadFinished = !appearanceState.requiresRead ||
                     appearanceState.operation == AppearanceOperation.IDLE &&
@@ -694,6 +697,16 @@ class MainActivity : ComponentActivity() {
                         appearanceState.backgroundIssue != null)
                 val savedValuesKnown = preferencesState.storage is PreferencesState.Ready &&
                     appearanceReadFinished
+                val readyPreferences = preferencesState.storage as? PreferencesState.Ready
+                val crownQuestionRequired = savedValuesKnown && preferencesState.shouldAskHasCrown
+                val crownProfileConfirmed = readyPreferences?.preferences?.hasCrown != null
+                val showCrownQuestion = !crownProfileConfirmed && (crownQuestionPending || crownQuestionRequired)
+                SideEffect {
+                    if (crownQuestionRequired) {
+                        crownQuestionPending = true
+                        crownQuestionShape = readyPreferences?.preferences?.screenShape
+                    } else if (crownProfileConfirmed) crownQuestionPending = false
+                }
                 LaunchedEffect(savedValuesKnown) {
                     // Saved shape must be known; completed appearance errors retain their existing safe fallback.
                     // Admission is once per Activity; later editor reads cannot replace its pages.
@@ -707,8 +720,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val contentEpoch = startupContentEpoch
-                LaunchedEffect(contentReady, contentEpoch) {
-                    if (contentReady) noteStartupContentAdmitted(exactActivity, contentEpoch)
+                LaunchedEffect(contentReady, contentEpoch, showCrownQuestion) {
+                    // 首问先完成；必要播放连接保持独立，业务维护等待正常页面就绪。
+                    if (contentReady && !showCrownQuestion) noteStartupContentAdmitted(exactActivity, contentEpoch)
                 }
                 val displayEditor = lyricsDisplayViewModel.editor
                 LaunchedEffect(exactRuntime, appearanceState.appearance) { exactRuntime.onAppearanceChanged() }
@@ -719,7 +733,23 @@ class MainActivity : ComponentActivity() {
                     }
                 } else WatchThemeScope(appearanceState.theme.effectiveManifest.palette, appearanceState.appearance.effective) {
                     ProbeTheme {
-                        ProbeApp(probeViewModel, preferencesViewModel, queueViewModel,
+                        if (showCrownQuestion) {
+                            val windowVisibility by exactWindow.visibility.collectAsStateWithLifecycle()
+                            val displayState by exactWindow.displayState.collectAsStateWithLifecycle()
+                            val questionMayUse = {
+                                exactActivity.isCurrent && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                                    exactWindow.visibility.value.visible && exactWindow.displayState.value == WatchDisplayState.ACTIVE
+                            }
+                            val physicalCircle = completeRoundClipInWindow(this).takeIf { LocalConfiguration.current.isScreenRound }
+                            WatchCrownProfileQuestion(preferencesState,
+                                screenShape = readyPreferences?.preferences?.screenShape ?: crownQuestionShape ?: preferencesState.effective.screenShape,
+                                physicalCircle = physicalCircle, ownerKey = exactActivity,
+                                visible = exactActivity.isCurrent && windowVisibility.visible && displayState == WatchDisplayState.ACTIVE,
+                                isPresentedNow = questionMayUse,
+                                onAnswer = { if (questionMayUse()) preferencesViewModel.answerHasCrown(it) },
+                                onReload = { if (questionMayUse()) preferencesViewModel.reloadCrownProfile() },
+                                onRetryRead = { if (questionMayUse()) preferencesViewModel.retryRead() })
+                        } else ProbeApp(probeViewModel, preferencesViewModel, queueViewModel,
                             libraryViewModel, sourcesViewModel, fileOperationsViewModel, libraryTrackLyricsViewModel, libraryTrackPlaylistsViewModel, listeningViewModel, playlistsViewModel,
                             playlistEntryViewModel, appearanceViewModel, transferViewModel, onlineViewModel, radioViewModel, metingSettingsViewModel, metadataLookupViewModel, dspViewModel, aboutViewModel, backupViewModel, playbackBackgroundViewModel,
                             lyricsEntryViewModel, displayEditor, lyricsDisplayViewModel, fontPickerViewModel, lyricsPickerViewModel,
@@ -2284,7 +2314,8 @@ private fun ProbeApp(
                 NowPlayingContent(screenShape, state, viewModel, playlistEntry,
                     preferences.effective.artworkReadPath, library.artworkRevision, visiblePage,
                     retained = playbackDrawingValues,
-                    physicalCircle = physicalCircle, visibleNow = { exactPage?.visibleNow == true }, onMenu = openMenu)
+                    physicalCircle = physicalCircle, visibleNow = { exactPage?.visibleNow == true },
+                    hasCrown = preferences.effective.hasCrown == true, onMenu = openMenu)
             } else {
                 val paneKey: Any = when {
                     page.isPreferencesEditorPage() -> preferences.picker?.kind?.name ?: "root"
@@ -3586,6 +3617,7 @@ internal class NowPlayingDrawingValues(var entry: PlaylistEntryUiState) {
     var probeState: ProbeUiState? = null
     var volume = ServiceMediaVolumeUiState()
     var volumeMode = false
+    var hasCrown = true
     var progress = PlaybackProgressInputState()
 }
 
@@ -3601,6 +3633,7 @@ internal fun NowPlayingContent(
     retained: NowPlayingDrawingValues,
     physicalCircle: BackgroundRoundClip?,
     visibleNow: () -> Boolean,
+    hasCrown: Boolean = true,
     onMenu: () -> Unit,
 ) {
     if (!visible && retained.probeState == null) {
@@ -3615,6 +3648,8 @@ internal fun NowPlayingContent(
     val incomingState = state
     val state = if (visible) incomingState else retained.probeState ?: incomingState
     SideEffect { if (visible) retained.probeState = incomingState }
+    val crownPresent = if (visible) hasCrown else retained.hasCrown
+    SideEffect { if (visible) retained.hasCrown = hasCrown }
     val playback = state.playback
     val awaitingMetadata = entry.playingTrack == null && entry.directMetadata == null &&
         (retained.entry.playingTrack != null || retained.entry.directMetadata != null) && entry.queueIssue == null
@@ -3736,6 +3771,7 @@ internal fun NowPlayingContent(
         onVolumeControls = { if (mayAdjustVolume()) viewModel.showPage(ProbePage.VOLUME) },
         volumeMode = volumeMode, volumeFraction = volumeFraction, statusText = status,
         showVolumeButton = appearance.showVolumeButton,
+        hasCrown = crownPresent,
         volumeRail = { modifier, maximumHeight, round ->
             WatchPlaybackVolumeRail(volumeFraction, volumeMode, appearance.showVolumeButton,
                 volume.absoluteAdjustable, volume.ownerId,

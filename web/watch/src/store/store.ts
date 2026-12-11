@@ -160,6 +160,10 @@ function load(): State {
     const settings = { ...DEFAULT_SETTINGS };
     if (p.settings && typeof p.settings === "object") {
       for (const k of Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]) {
+        if (k === "hasCrown") {
+          settings.hasCrown = typeof p.settings.hasCrown === "boolean" ? p.settings.hasCrown : null;
+          continue;
+        }
         if (typeof p.settings[k] === typeof DEFAULT_SETTINGS[k]) (settings as Record<string, unknown>)[k] = p.settings[k];
       }
       for (const key of Object.keys(choices) as (keyof typeof choices)[]) {
@@ -195,13 +199,17 @@ let state: State = load();
 const listeners = new Set<() => void>();
 let saveTimer = 0;
 
+function writePersistedState(snapshot: State) {
+  const { volume, favorites, downloads, history, output, settings, battery, lowPower } = snapshot;
+  const done = Object.fromEntries(Object.entries(downloads).filter(([, v]) => v === 1));
+  localStorage.setItem(KEY, JSON.stringify({ volume, favorites, downloads: done, history, output, settings, battery, lowPower }));
+}
+
 function persist() {
   window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     try {
-      const { volume, favorites, downloads, history, output, settings, battery, lowPower } = state;
-      const done = Object.fromEntries(Object.entries(downloads).filter(([, v]) => v === 1));
-      localStorage.setItem(KEY, JSON.stringify({ volume, favorites, downloads: done, history, output, settings, battery, lowPower }));
+      writePersistedState(state);
     } catch {
       /* storage unavailable */
     }
@@ -457,6 +465,16 @@ export const player = {
     set({ settings: { ...state.settings, [k]: v } });
     if (k === "autoLowPower" || k === "lpThreshold") evaluateBattery();
 
+  },
+  /** 首问和设备声明先确认本地保存；失败保留原状态，不假装已完成选择。 */
+  setCrownPresence(hasCrown: boolean | null): boolean {
+    if (hasCrown !== null && typeof hasCrown !== "boolean") return false;
+    const next = { ...state, settings: { ...state.settings, hasCrown } };
+    try { writePersistedState(next); } catch { return false; }
+    window.clearTimeout(saveTimer);
+    state = next;
+    listeners.forEach((listener) => listener());
+    return true;
   },
   /** 本地播放设置（独立于在线播放器设置，单独持久化在 mx-local-v1）。 */
   setLocal<K extends keyof import("../local/types").LocalSettings>(k: K, v: import("../local/types").LocalSettings[K]) {

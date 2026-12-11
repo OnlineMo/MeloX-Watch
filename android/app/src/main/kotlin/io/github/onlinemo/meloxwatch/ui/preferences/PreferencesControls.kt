@@ -133,6 +133,13 @@ internal fun LazyListScope.watchPreferencesControls(
             }
         }
         PreferencesSection.CONTROLS -> {
+            preferenceSection("$prefix:crown-title", R.string.watch_crown_profile_title)
+            item(key = "$prefix:has-crown") {
+                PreferenceToggle(stringResource(R.string.watch_crown_profile_setting), draft.hasCrown == true, enabled) {
+                    viewModel.setHasCrown(it)
+                    viewModel.saveDraft()
+                }
+            }
             preferenceSection("$prefix:progress-title", R.string.native_settings_progress)
             item(key = "$prefix:gesture") { PreferencePickerRow(PreferencesPicker.PROGRESS_GESTURE, progressGestureLabel(draft.controls.progressGesture), enabled, viewModel) }
             preferenceSection("$prefix:rotary-title", R.string.native_settings_rotary)
@@ -263,7 +270,7 @@ private fun progressGestureLabel(mode: ProgressGestureMode): String = stringReso
 })
 
 @Composable
-private fun StorageStatus(state: PreferencesEditorState, onRetryRead: () -> Unit) {
+internal fun StorageStatus(state: PreferencesEditorState, onRetryRead: () -> Unit) {
     when (val storage = state.storage) {
         PreferencesState.Loading -> Explanation(stringResource(R.string.prefs_loading))
         is PreferencesState.Unavailable -> {
@@ -357,6 +364,7 @@ private fun recoveryFields(fields: Set<PreferencesField>): String {
     val help = stringResource(R.string.help_title)
     val bluetoothLyrics = stringResource(R.string.bluetooth_lyrics_title)
     val metadataLookup = stringResource(R.string.metadata_lookup_enabled)
+    val crown = stringResource(R.string.watch_crown_profile_title)
     val separator = stringResource(R.string.prefs_field_separator)
     return PreferencesField.entries.filter { field -> field in fields }.joinToString(separator) { field ->
         when (field) {
@@ -383,6 +391,7 @@ private fun recoveryFields(fields: Set<PreferencesField>): String {
             PreferencesField.HELP -> help
             PreferencesField.BLUETOOTH_LYRICS -> bluetoothLyrics
             PreferencesField.METADATA_LOOKUP -> metadataLookup
+            PreferencesField.HAS_CROWN -> crown
         }
     }
 }
