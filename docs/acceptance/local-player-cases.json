@@ -7,9 +7,9 @@
   "normal_cases": 128,
   "error_cases": 128,
   "unregistered_status": "not_registered",
-  "passed_cases": 1,
+  "passed_cases": 3,
   "passed_normal_cases": 0,
-  "passed_error_cases": 1,
+  "passed_error_cases": 3,
   "complete_features": 0,
   "cases": [
     {
@@ -105,6 +105,179 @@
         "complete_F-013": true,
         "GUI_audio_parser_device_performance": true,
         "candidate_or_release": true
+      }
+    },
+    {
+      "id": "AC-083-E",
+      "feature": "F-083",
+      "status": "passed",
+      "recorded_on": "2026-12-11",
+      "case_conditions": "无振动器、快速连续输入和后台状态不崩溃或持续震动。",
+      "verification_kind": "original_software_error_case",
+      "environment": {
+        "Robolectric_API": [
+          26,
+          32
+        ],
+        "boundary": "Android Vibrator and VibratorManager with actual Shadow stop timers",
+        "physical_vibrator_observed": false
+      },
+      "source_sha": "a70ffbe0d7afff22bc736e7467d084f20c8274d2",
+      "build_sha": "ac6a789a807a1a24da627315d5aa7ea3b7f585ce",
+      "tree_sha": "cf3a992b875784fd63d3fc15c173f802fe529500",
+      "run_id": 48812636696,
+      "attempt": 1,
+      "report_artifact_id": 16536524892,
+      "reports_sha256": "5b717b4ebee8d3d82b086e539ab8608b9fb3849e5b0ccfa87a84ffdbb38854f6",
+      "report_proof_sha256": "fba0ce29f7106fc89445192f5cbea01f4fa49279357f0ecb065bc7fc0b4ae3b9",
+      "XML": [
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.playback.input.AndroidRotaryHapticsNativeTest.xml",
+          "sha256": "f932d28be0eb343e8183053473b451a5a57e5f199bf92aae31d6c8b2535da528"
+        }
+      ],
+      "conditions": [
+        {
+          "condition": "An absent vibrator returns without a pulse or replay after capability restoration.",
+          "result": "passed",
+          "methods": [
+            "legacyVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse",
+            "managerVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse"
+          ]
+        },
+        {
+          "condition": "One-millisecond rapid acknowledgements do not sustain the 8ms pulse; the 150ms boundary and retired receipts remain bounded.",
+          "result": "passed",
+          "methods": [
+            "legacyVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse",
+            "managerVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse"
+          ]
+        },
+        {
+          "condition": "Background, changed focus/preferences, list priority and disabled feedback do not request or replay a pulse.",
+          "result": "passed",
+          "methods": [
+            "legacyVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse",
+            "managerVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse"
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.playback.input.AndroidRotaryHapticsNativeTest",
+          "name": "legacyVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse",
+          "seconds": "0.037",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.playback.input.AndroidRotaryHapticsNativeTest",
+          "name": "managerVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse",
+          "seconds": "1.412",
+          "result": "SUCCESS"
+        }
+      ],
+      "source_inputs": [
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/playback/input/AndroidRotaryHapticsNativeTest.kt",
+          "source_sha256_lf": "b486628e8af51b852082bf512a47dca686b12ea1610299a74de5738842306f52"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/playback/input/AndroidRotaryHaptics.kt",
+          "source_sha256_lf": "52080a206f16a7b8a518c04f43604f31dd8b1ed00418067ab20d03e57fee8b7d"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/playback/input/RotaryHapticGate.kt",
+          "source_sha256_lf": "7ba53635503a7f810c12c5899ee6050f01f68bb0ef9b5bb021b882ab5325b24a"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/ProbeViewModel.kt",
+          "source_sha256_lf": "0f9eaa78c7166940cce72a1ec0718fdbaee8447238316a194ca1c42233afab30"
+        }
+      ],
+      "review_basis": "Original predicates, original successful XML, production entry and actual assertions independently reviewed.",
+      "ungranted_credit": {
+        "normal_case": true,
+        "complete_feature": true,
+        "physical_device_GUI_performance": true,
+        "APK_signature_candidate_release": true
+      }
+    },
+    {
+      "id": "AC-105-E",
+      "feature": "F-105",
+      "status": "passed",
+      "recorded_on": "2026-12-11",
+      "case_conditions": "嵌套/未闭合括号、多语言及整个标题是括号时不显示空白或误改数据。",
+      "verification_kind": "original_software_error_case",
+      "environment": {
+        "boundary": "Actual compactPlaybackTitle production function",
+        "samples": 16,
+        "normal_controls": 6
+      },
+      "source_sha": "a70ffbe0d7afff22bc736e7467d084f20c8274d2",
+      "build_sha": "ac6a789a807a1a24da627315d5aa7ea3b7f585ce",
+      "tree_sha": "cf3a992b875784fd63d3fc15c173f802fe529500",
+      "run_id": 48812636696,
+      "attempt": 1,
+      "report_artifact_id": 16536524892,
+      "reports_sha256": "5b717b4ebee8d3d82b086e539ab8608b9fb3849e5b0ccfa87a84ffdbb38854f6",
+      "report_proof_sha256": "fba0ce29f7106fc89445192f5cbea01f4fa49279357f0ecb065bc7fc0b4ae3b9",
+      "XML": [
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.ui.watch.WatchAppearanceTitleTest.xml",
+          "sha256": "72af548ee4140fe4b56134c893f8abe5a17863eaec81bbb05c8465fbddda3ae1"
+        }
+      ],
+      "conditions": [
+        {
+          "condition": "Nested, unclosed, mismatched and multilingual bracket inputs keep a nonblank presentation.",
+          "result": "passed",
+          "methods": [
+            "malformedAndMultilingualBracketTitlesStayNonemptyWithoutRewritingOriginalMetadata"
+          ]
+        },
+        {
+          "condition": "Entirely bracketed titles and outside whitespace keep the original nonblank title.",
+          "result": "passed",
+          "methods": [
+            "malformedAndMultilingualBracketTitlesStayNonemptyWithoutRewritingOriginalMetadata"
+          ]
+        },
+        {
+          "condition": "Original title and complete parsed metadata remain unchanged with presentation enabled or disabled.",
+          "result": "passed",
+          "methods": [
+            "malformedAndMultilingualBracketTitlesStayNonemptyWithoutRewritingOriginalMetadata"
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.ui.watch.WatchAppearanceTitleTest",
+          "name": "malformedAndMultilingualBracketTitlesStayNonemptyWithoutRewritingOriginalMetadata",
+          "seconds": "0.004",
+          "result": "SUCCESS"
+        }
+      ],
+      "source_inputs": [
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/ui/watch/WatchAppearanceTitleTest.kt",
+          "source_sha256_lf": "229ead56afe375481f50bb32415650d2159e2bba56afbc0f31a095d156967679"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/watch/WatchAppearanceLayout.kt",
+          "source_sha256_lf": "4246abfd5bd0bdd4e850845d44e34e53082b8a9f590c6aebeff9d3a836bdd5d4"
+        }
+      ],
+      "review_basis": "Original predicates, original successful XML, production entry and actual assertions independently reviewed.",
+      "ungranted_credit": {
+        "normal_case": true,
+        "complete_feature": true,
+        "physical_device_GUI_performance": true,
+        "APK_signature_candidate_release": true
       }
     }
   ]
