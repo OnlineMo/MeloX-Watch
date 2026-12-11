@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_crown_profile_title">表冠</string>
+    <string name="watch_crown_profile_setting">手表有表冠</string>
+    <string name="watch_crown_profile_question">是否有表冠？</string>
+    <string name="watch_crown_profile_present">有表冠</string>
+    <string name="watch_crown_profile_absent">无表冠</string>
+    <string name="watch_crown_profile_scope">仅保存在此手表，可在控件设置中修改。</string>
+    <string name="watch_crown_profile_saving">正在保存选择…</string>
+    <string name="watch_crown_profile_save_failure">选择未保存，请重新选择以重试。</string>
+    <string name="watch_crown_profile_conflict">设置已变化，请重读后重新选择。</string>
+    <string name="watch_crown_profile_history_limit">设置记录已满，无法保存此选择。</string>
+</resources>

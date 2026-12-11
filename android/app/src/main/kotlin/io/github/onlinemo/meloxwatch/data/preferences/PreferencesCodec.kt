@@ -47,6 +47,7 @@ internal object PreferencesCodec {
     private val gaplessKey = booleanPreferencesKey("gapless_playback")
     private val bluetoothLyricsKey = booleanPreferencesKey("bluetooth_lyrics_enabled")
     private val metadataLookupKey = booleanPreferencesKey("metadata_lookup_enabled")
+    private val hasCrownKey = booleanPreferencesKey("has_crown")
     private val rotaryEnabledKey = booleanPreferencesKey("rotary_enabled")
     private val rotaryActionKey = stringPreferencesKey("rotary_action")
     private val rotaryOrientationKey = stringPreferencesKey("rotary_orientation")
@@ -92,7 +93,7 @@ internal object PreferencesCodec {
         val legacyHelp = legacyControls || schemaVersion == 4
         val legacyBluetooth = legacyHelp || schemaVersion == 5
         val legacyMetadata = legacyBluetooth || schemaVersion == 6
-        if (!legacyMetadata && schemaVersion != 7 && schemaVersion != UserPreferences.CURRENT_SCHEMA_VERSION) {
+        if (!legacyMetadata && schemaVersion != 7 && schemaVersion != 8 && schemaVersion != UserPreferences.CURRENT_SCHEMA_VERSION) {
             val isNewer = schemaVersion != null && schemaVersion > UserPreferences.CURRENT_SCHEMA_VERSION
             val reason = if (isNewer) {
                 PreferencesRecoveryReason.NEWER_SCHEMA
@@ -171,6 +172,13 @@ internal object PreferencesCodec {
             (raw[metadataLookupKey.name] as? Boolean).also {
                 if (it == null) invalidFields.add(PreferencesField.METADATA_LOOKUP)
             } ?: false
+        }
+
+        // 缺失字段保持未确认；读取不代替明确回答，也不写盘迁移。
+        val storedHasCrown = raw[hasCrownKey.name]
+        val hasCrown = if (schemaVersion == UserPreferences.CURRENT_SCHEMA_VERSION) storedHasCrown as? Boolean else null
+        if (schemaVersion == UserPreferences.CURRENT_SCHEMA_VERSION && storedHasCrown != null && storedHasCrown !is Boolean) {
+            invalidFields.add(PreferencesField.HAS_CROWN)
         }
 
         fun controlsBoolean(key: Preferences.Key<Boolean>, field: PreferencesField, default: Boolean): Boolean =
@@ -257,9 +265,12 @@ internal object PreferencesCodec {
                 help = help,
                 bluetoothLyricsEnabled = bluetoothLyrics,
                 metadataLookupEnabled = metadataLookup,
+                hasCrown = hasCrown,
             ),
             recovery = recovery,
-            isCanonical = !legacyMetadata && recovery == null && raw.keys == canonicalNames,
+            // 完整旧格式的无变化保存保留原字节；明确修改本机字段才通过 revision CAS 写入当前格式。
+            isCanonical = !legacyMetadata && recovery == null &&
+                raw.keys == canonicalNames + (if (hasCrown != null) setOf(hasCrownKey.name) else emptySet()),
         )
     }
 
@@ -292,6 +303,7 @@ internal object PreferencesCodec {
         noticeVersionKey to preferences.help.privacyNoticeVersion,
         noticeChoiceKey to preferences.help.privacyNoticeChoice.name,
     ).apply {
+        preferences.hasCrown?.let { this[hasCrownKey] = it }
         LibraryListContext.entries.forEach { context ->
             val sort = preferences.librarySorts.getValue(context)
             this[sortKeys.getValue(context)] = sort.field.name

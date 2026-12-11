@@ -110,7 +110,8 @@ internal fun WatchReferenceHeader(
     val powerSnapshot = LocalWatchPowerSnapshot.current
     val clockStatus = stringResource(R.string.watch_power_clock_status, clockDescription(clock), watchPowerSaveStatusText(powerSnapshot))
     val clockInteraction = remember { MutableInteractionSource() }
-    val clockFocused by clockInteraction.collectIsFocusedAsState()
+    val drawingOnly = LocalWatchBackSceneDrawing.current
+    val clockFocused = if (drawingOnly) false else clockInteraction.collectIsFocusedAsState().value
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val screenWidth = maxWidth
         val disc = if (round) 32.dp else 34.dp
@@ -137,8 +138,8 @@ internal fun WatchReferenceHeader(
             .clip(CircleShape)
             .then(if (clockFocused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier)
             .semantics { contentDescription = clockStatus }
-            .clickable(interactionSource = clockInteraction, indication = null, role = Role.Button,
-                onClick = { if (visible) onScrollToTop() }), contentAlignment = Alignment.TopCenter) {
+            .then(if (drawingOnly) Modifier else Modifier.clickable(interactionSource = clockInteraction, indication = null,
+                role = Role.Button, onClick = { if (visible) onScrollToTop() })), contentAlignment = Alignment.TopCenter) {
             BasicText(clock, Modifier.absoluteOffset(y = if (round) 10.dp else 14.dp), style = TextStyle(
                 color = colors.text, fontFamily = fonts.originalFamily, fontWeight = FontWeight.SemiBold,
                 fontSynthesis = FontSynthesis.None, fontSize = if (round) 15.sp else 16.sp, lineHeight = 18.sp))

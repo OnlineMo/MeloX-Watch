@@ -25,6 +25,8 @@ data class UserPreferences(
     val help: HelpPreferences = HelpPreferences(),
     val bluetoothLyricsEnabled: Boolean = false,
     val metadataLookupEnabled: Boolean = false,
+    /** 本机表冠声明；unknown 等待明确回答，与滚轮控制开关分别保存。 */
+    val hasCrown: Boolean? = null,
 ) {
     init {
         require(schemaVersion == CURRENT_SCHEMA_VERSION)
@@ -49,10 +51,11 @@ data class UserPreferences(
         help = help,
         bluetoothLyricsEnabled = bluetoothLyricsEnabled,
         metadataLookupEnabled = metadataLookupEnabled,
+        hasCrown = hasCrown,
     )
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 8
+        const val CURRENT_SCHEMA_VERSION = 9
     }
 }
 
@@ -73,6 +76,8 @@ data class UserPreferencesDraft(
     val help: HelpPreferences = HelpPreferences(),
     val bluetoothLyricsEnabled: Boolean = false,
     val metadataLookupEnabled: Boolean = false,
+    /** 本机表冠声明；unknown 等待明确回答，与滚轮控制开关分别保存。 */
+    val hasCrown: Boolean? = null,
 ) {
     init {
         require(librarySorts.keys == LibraryListContext.entries.toSet())

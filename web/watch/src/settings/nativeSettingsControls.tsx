@@ -41,7 +41,8 @@ export function PlaybackNativeSettings() {
 
 export function RotaryNativeSettings() {
   const settings = useNativeSettings();
-  return <><ToggleRow title="启用表冠控制" on={settings.rotaryEnabled} onChange={(v) => setNativeSetting("rotaryEnabled", v)} />
+  return <><ToggleRow title="手表有表冠" on={settings.hasCrown === true} onChange={(v) => setNativeSetting("hasCrown", v)} />
+    <ToggleRow title="启用表冠控制" on={settings.rotaryEnabled} onChange={(v) => setNativeSetting("rotaryEnabled", v)} />
     <NativePickerRow id="rotaryDirection" disabled={!settings.rotaryEnabled} />
     <ToggleRow title="表冠触感" on={settings.rotaryHaptics} disabled={!settings.rotaryEnabled}
       onChange={(v) => setNativeSetting("rotaryHaptics", v)} />

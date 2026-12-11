@@ -42,6 +42,8 @@ internal fun sourcesEntryCapabilities(context: Context): SourcesEntryCapabilitie
     )
 }
 
+internal enum class SourcesHostPage { LIBRARY, SETTINGS }
+
 internal enum class SourcesPickerKind {
     FILE, TREE, MEDIA_ALL, MEDIA_PRIMARY;
     val isMedia: Boolean get() = this == MEDIA_ALL || this == MEDIA_PRIMARY
@@ -80,6 +82,7 @@ internal class SourcesPickerRequests(private val saved: SavedStateHandle) {
     private class Request(val ticket: SourcesPickerTicket, val owner: LibraryNavigationOwner, val route: Any)
     private class Returned(val request: Request, val uri: Uri?, val flags: Int)
     private var owner: LibraryNavigationOwner? = null
+    private var host: SourcesHostPage? = null
     private var route: Any? = null
     private var request: Request? = null
     private var platform: SourcesPickerTicket? = restorePlatform()
@@ -89,12 +92,13 @@ internal class SourcesPickerRequests(private val saved: SavedStateHandle) {
     val awaitingForeground: Boolean get() = returned != null
     val restoredDrain: Boolean get() = platform != null && request == null
 
-    fun selectPage(next: LibraryNavigationOwner?): Boolean {
-        if (owner === next && next?.isCurrent == true && route != null) return false
+    fun selectPage(next: LibraryNavigationOwner?, nextHost: SourcesHostPage = SourcesHostPage.LIBRARY): Boolean {
+        if (owner === next && host == nextHost && next?.isCurrent == true && route != null) return false
         val changed = owner != null || request != null || returned != null
         request = null
         returned = null
         owner = next?.takeIf { it.isCurrent }
+        host = nextHost.takeIf { owner != null }
         route = owner?.let { Any() }
         return changed
     }

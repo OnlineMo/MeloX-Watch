@@ -300,17 +300,18 @@ function traceD(shape: Shape, sw: number, art: number, top: number) {
 function ProgressTrace({ show, scrubbing, volMode, preview }: { show: boolean; scrubbing: boolean; volMode: boolean; preview: number | null }) {
   const { shape, sw, sh, art, artTop } = useWatch();
   const track = useCurrentTrack();
+  const hasCrown = useStore((s) => s.settings.hasCrown);
   const volume = useStore((s) => s.volume);
   const shownVolume = preview ?? volume;
   const prog = useRef<SVGPathElement>(null);
   const knob = useRef<SVGCircleElement>(null);
-  const round = shape === "round";
   const d = traceD(shape, sw, art, artTop);
-  // 圆屏的音量也画在表圈上，所以音量模式下同样需要显示
-  const visible = show || scrubbing || (round && volMode);
+  const volumeShown = shape === "round" && hasCrown === true && volMode;
+  // 无表冠保留歌曲进度；有表冠采用既有音量模式反馈。
+  const visible = show || scrubbing || volumeShown;
 
   useEffect(() => {
-    if (!visible || (round && volMode)) return;
+    if (!visible || volumeShown) return;
     let raf = 0;
     let len = 0;
     let last = -1;
@@ -329,14 +330,14 @@ function ProgressTrace({ show, scrubbing, volMode, preview }: { show: boolean; s
     };
     loop();
     return () => cancelAnimationFrame(raf);
-  }, [visible, track, d, round, volMode]);
+  }, [visible, track, d, volumeShown]);
 
   return (
-    <svg className="mx-trace" data-show={visible} data-scrub={scrubbing} data-vol={round && volMode} viewBox={`0 0 ${sw} ${sh}`} aria-hidden="true">
+    <svg className="mx-trace" data-show={visible} data-scrub={scrubbing} data-vol={volumeShown} viewBox={`0 0 ${sw} ${sh}`} aria-hidden="true">
       <path className="trk" d={d} />
       <path ref={prog} className="prg" d={d} pathLength={1} strokeDasharray="1" strokeDashoffset="1" />
       <circle ref={knob} className="knob" r="3.2" cx="-20" cy="-20" />
-      {round && <path className="vol" d={d} pathLength={1} strokeDasharray="1" strokeDashoffset={1 - shownVolume} />}
+      {shape === "round" && <path className="vol" d={d} pathLength={1} strokeDasharray="1" strokeDashoffset={1 - shownVolume} />}
     </svg>
   );
 }

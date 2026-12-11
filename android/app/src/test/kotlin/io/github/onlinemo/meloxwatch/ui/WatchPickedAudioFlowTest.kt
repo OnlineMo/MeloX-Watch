@@ -377,6 +377,50 @@ class WatchPickedAudioFlowTest {
     }
 
     @Test(timeout = 40_000L)
+    fun aSourcePreviewOpensPlaybackWhileItsRealReplyIsHeldAndALateReplyCannotPullBackTheLaterRoute() {
+        for (leaveBeforeReply in listOf(false, true)) {
+            val file = audio(if (leaveBeforeReply) "source-preview-late-reply" else "source-preview-held-reply")
+            compose.runOnIdle { model.showPage(ProbePage.PLAYBACK_ACTIONS) }
+            choose(file)
+            awaitSelection(file)
+            val entry = checkNotNull(model.uiState.value.selectedQueueEntry)
+            val previousMedia = controller.currentMediaItem?.mediaId
+            val previousCommands = commandCount
+            val previousGrants = app.contentResolver.persistedUriPermissions.toList()
+            compose.runOnIdle {
+                model.showPage(ProbePage.LIBRARY)
+                model.playSourcePreview(entry)
+                assertEquals(ProbePage.PLAYBACK, model.uiState.value.page)
+            }
+            await { pending != null }
+            val request = checkNotNull(pending)
+            compose.runOnIdle {
+                assertTrue(model.uiState.value.playbackCommandPending)
+                assertEquals(previousCommands + 1, commandCount)
+                assertEquals(previousMedia, controller.currentMediaItem?.mediaId)
+                assertFalse(request.result.isDone)
+                assertFalse(request.result.isCancelled)
+                assertEquals(previousGrants, app.contentResolver.persistedUriPermissions.toList())
+                if (leaveBeforeReply) model.returnFromPage()
+                val laterPage = model.uiState.value.page
+                if (leaveBeforeReply) assertEquals(ProbePage.HOME, laterPage)
+                reply(accepted = true)
+            }
+            await { !model.uiState.value.playbackCommandPending && model.uiState.value.playback.mediaId == entry.queueEntryId }
+            compose.runOnIdle {
+                assertEquals(if (leaveBeforeReply) ProbePage.HOME else ProbePage.PLAYBACK, model.uiState.value.page)
+                assertTrue(request.result.isDone)
+                assertFalse(request.result.isCancelled)
+                assertEquals(entry.queueEntryId, controller.currentMediaItem?.mediaId)
+                assertEquals(previousCommands + 1, commandCount)
+                assertEquals(previousGrants, app.contentResolver.persistedUriPermissions.toList())
+                assertNull(pending)
+                assertNull(model.uiState.value.nowPlayingScrollRequest)
+            }
+        }
+    }
+
+    @Test(timeout = 40_000L)
     fun onlyAnAcceptedExplicitSelectionCommandReturnsToTheHeroAndALaterRouteKeepsItsAuthority() {
         for (existing in listOf(false, true)) {
             compose.runOnIdle {

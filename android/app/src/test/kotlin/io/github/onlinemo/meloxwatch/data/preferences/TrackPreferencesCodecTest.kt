@@ -49,12 +49,12 @@ class TrackPreferencesCodecTest {
         }
     }
 
-    @Test fun trackWritesSchemaEightUsingTheOriginalFieldSet() {
+    @Test fun trackWritesCurrentNativeSchemaUsingTheOriginalFieldSet() {
         val original = UserPreferences()
         assertTrue(original.controls.rotaryEnabled)
         val track = original.copy(controls = original.controls.copy(rotaryAction = RotaryAction.TRACK))
         val stored = PreferencesCodec.encode(track)
-        assertEquals(8, stored[intPreferencesKey("schema_version")])
+        assertEquals(UserPreferences.CURRENT_SCHEMA_VERSION, stored[intPreferencesKey("schema_version")])
         assertEquals(PreferencesCodec.encode(original).asMap().keys, stored.asMap().keys)
         assertEquals(track, PreferencesCodec.decode(stored).preferences)
     }

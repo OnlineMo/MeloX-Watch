@@ -123,6 +123,15 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+/** Mirrors the early-return branches before Sources; status stays with the rendered content. */
+internal fun libraryShowsSourcesContent(
+    state: LibraryUiState,
+    fileOperations: FileOperationsUiState?,
+    hasFileOperationsModel: Boolean,
+): Boolean = state.level == LibraryLevel.BROWSE && state.screen == LibraryScreen.SOURCES &&
+    !(hasFileOperationsModel && fileOperations?.batch != null) &&
+    !(hasFileOperationsModel && fileOperations?.single != null && !isInlineTrackDeletion(state, fileOperations))
+
 @OptIn(ExperimentalFoundationApi::class)
 internal fun LazyListScope.libraryContent(
     state: LibraryUiState,
@@ -161,6 +170,7 @@ internal fun LazyListScope.libraryContent(
     trackPlaylists: LibraryTrackPlaylistsUiState? = null,
     trackPlaylistsModel: LibraryTrackPlaylistsViewModel? = null,
     hostOwnsHeader: Boolean = false,
+    sourcePlaybackStatus: (LazyListScope.() -> Unit)? = null,
 ) {
     if (fileOperations?.batch != null && fileOperationsModel != null) {
         libraryBatchContent(fileOperations, fileOperationsModel)
@@ -199,7 +209,7 @@ internal fun LazyListScope.libraryContent(
     }
     if (state.screen == LibraryScreen.SOURCES) {
         sourcesContent(sources, sourceModel, commandPending, onPlayPreview, onChooseFile, onChooseTree, onMediaStore,
-            onPermissionSettings, onSourceHelp, onSourceTransfer)
+            onPermissionSettings, onSourceHelp, onSourceTransfer, sourcePlaybackStatus)
         return
     }
     if (state.screen in setOf(LibraryScreen.HISTORY, LibraryScreen.STATISTICS)) {

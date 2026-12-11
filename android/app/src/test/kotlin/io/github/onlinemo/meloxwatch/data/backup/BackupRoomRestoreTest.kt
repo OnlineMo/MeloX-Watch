@@ -83,6 +83,23 @@ class BackupRoomRestoreTest {
             stage.record(BackupTestFixtures.queueMeta(queueCount, 123L))
             for (ordinal in 0 until queueCount) stage.record(BackupTestFixtures.queueEntry(ordinal, queueCount, "fixture-track-$ordinal"))
         }
+        suspend fun assertCompleteMemberOrder() {
+            fixture.database.withTestReaderSql {
+                suspend fun members(playlistId: String): List<Pair<Long, String>> = query(
+                    "SELECT m.ordinal,m.trackId FROM playlist_heads h " +
+                        "JOIN playlist_generations g ON g.generationId=h.activeGenerationId " +
+                        "JOIN playlist_members m ON m.generationId=g.dataGenerationId " +
+                        "WHERE h.playlistId=? ORDER BY m.ordinal", playlistId,
+                ) { rows ->
+                    buildList {
+                        while (rows.step()) add(rows.getLong(0) to rows.getText(1))
+                    }
+                }
+                // 比较完整原序，不用数量或末项代替收藏和歌单的成员身份。
+                assertEquals(listOf(0L to "fixture-track-0", 1L to "fixture-track-1"), members("system:favorites"))
+                assertEquals((0L until tracks).map { it to "fixture-track-$it" }, members("fixture-playlist"))
+            }
+        }
         fixture.attachClosedPlayback()
         val preview = fixture.coordinator.previewRestore(input(), BackupMergeMode.REPLACE_SELECTED)
         assertEquals(tracks, preview.impacts.single { it.scope == BackupScope.LIBRARY }.missingReferences)
@@ -98,6 +115,7 @@ class BackupRoomRestoreTest {
             assertEquals("fixture-track-256", scalarText("SELECT m.trackId FROM playlist_heads h JOIN playlist_generations g ON g.generationId=h.activeGenerationId JOIN playlist_members m ON m.generationId=g.dataGenerationId WHERE h.playlistId='fixture-playlist' AND m.ordinal=256"))
             assertEquals(2L, scalarLong("SELECT g.memberCount FROM playlist_heads h JOIN playlist_generations g ON g.generationId=h.activeGenerationId WHERE h.playlistId='system:favorites'"))
         }
+        assertCompleteMemberOrder()
         var count = 0L
         var after: String? = null
         do {
@@ -117,6 +135,7 @@ class BackupRoomRestoreTest {
         fixture.database.withTestReaderSql {
             assertEquals(tracks, scalarLong("SELECT g.memberCount FROM playlist_heads h JOIN playlist_generations g ON g.generationId=h.activeGenerationId WHERE h.playlistId='fixture-playlist'"))
         }
+        assertCompleteMemberOrder()
     }
 
     @Test(timeout = 60_000L)

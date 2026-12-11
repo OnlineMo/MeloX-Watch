@@ -64,6 +64,8 @@ data class PreferencesEditorState(
     val feedback: PreferencesEditFeedback? = null,
     val previewEnabled: Boolean = true,
     val picker: PreferencesPickerTicket? = null,
+    val crownProfileFailure: PreferencesFailure? = null,
+    val crownProfileConflict: UserPreferences? = null,
 ) {
     /** Ready 是本次确认的值；Unavailable 只能提供最后确认值或临时安全默认。 */
     val effective: UserPreferences
@@ -72,6 +74,12 @@ data class PreferencesEditorState(
             is PreferencesState.Unavailable -> current.lastKnown ?: UserPreferences()
             PreferencesState.Loading -> UserPreferences()
         }
+
+    val shouldAskHasCrown: Boolean
+        get() = storage is PreferencesState.Ready && storage.canWrite && storage.preferences.hasCrown == null
+
+    val canAnswerHasCrown: Boolean
+        get() = shouldAskHasCrown && !isSaving && crownProfileConflict == null
 
     val hasConflict: Boolean
         get() = conflict != null || (
@@ -150,6 +158,8 @@ class PreferencesViewModel(
                 storage = repository.state.value,
                 isSaving = current.isSaving,
                 previewEnabled = false,
+                crownProfileFailure = current.crownProfileFailure,
+                crownProfileConflict = current.crownProfileConflict,
             )
         }
     }
@@ -225,6 +235,56 @@ class PreferencesViewModel(
     @MainThread
     fun setGaplessPlayback(enabled: Boolean) {
         editDraft { it.copy(gaplessPlayback = enabled) }
+    }
+
+    @MainThread
+    fun setHasCrown(hasCrown: Boolean) {
+        editDraft { it.copy(hasCrown = hasCrown) }
+    }
+
+    /** 首问只提交权威快照的这一个字段；已有设置草稿及其基线保持，不能顺带保存。 */
+    @MainThread
+    fun answerHasCrown(hasCrown: Boolean) {
+        val current = _uiState.value
+        val shown = current.storage as? PreferencesState.Ready ?: return
+        if (!current.canAnswerHasCrown || mutationJob?.isActive == true) return
+        val actual = repository.state.value as? PreferencesState.Ready ?: return
+        if (!actual.canWrite || actual.preferences.hasCrown != null) return
+        if (shown.preferences.revision != actual.preferences.revision) {
+            updateEditor { it.copy(storage = actual, crownProfileConflict = actual.preferences) }
+            return
+        }
+        updateEditor { it.copy(storage = actual, isSaving = true, crownProfileFailure = null, crownProfileConflict = null) }
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = repository.save(actual.preferences.revision, actual.preferences.asDraft().copy(hasCrown = hasCrown))
+                updateEditor { editor ->
+                    val updated = editor.copy(storage = repository.state.value)
+                    when (result) {
+                        is PreferencesWriteResult.Saved, is PreferencesWriteResult.Unchanged ->
+                            updated.copy(crownProfileFailure = null, crownProfileConflict = null)
+                        is PreferencesWriteResult.Conflict -> updated.copy(crownProfileConflict = result.current)
+                        is PreferencesWriteResult.Failed -> updated.copy(crownProfileFailure = result.failure)
+                        is PreferencesWriteResult.Cancelled -> updated
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } finally {
+                mutationJob = null
+                updateEditor { it.copy(isSaving = false) }
+            }
+        }
+        mutationJob = job
+        job.start()
+    }
+
+    /** 冲突后明确重读当前确认值，不重放上次回答或普通设置草稿。 */
+    @MainThread
+    fun reloadCrownProfile() {
+        if (_uiState.value.isSaving) return
+        val actual = repository.state.value as? PreferencesState.Ready ?: return
+        updateEditor { it.copy(storage = actual, crownProfileFailure = null, crownProfileConflict = null) }
     }
 
     @MainThread
@@ -466,6 +526,9 @@ class PreferencesViewModel(
         val legacyHelp = legacyControls || editorSchema == 4
         val legacyBluetooth = legacyHelp || editorSchema == 5
         val help = restoredHelp(legacyHelp)
+        val hasCrown = if (editorSchema == UserPreferences.CURRENT_SCHEMA_VERSION) {
+            savedStateHandle.get<Any>(KEY_HAS_CROWN) as? Boolean
+        } else null
         val bluetoothLyrics = if (legacyBluetooth) false else {
             savedStateHandle.get<Any>(KEY_BLUETOOTH_LYRICS) as? Boolean
         }
@@ -509,7 +572,7 @@ class PreferencesViewModel(
             mediaButtons != null && audioFocus != null && gapless != null &&
             rotaryEnabled != null && rotaryAction != null && rotaryOrientation != null && rotaryHaptics != null &&
             mainProgress != null && progressGesture != null && sleepSummary != null &&
-            help != null && bluetoothLyrics != null && (legacyBluetooth || editorSchema == 7 || editorSchema == UserPreferences.CURRENT_SCHEMA_VERSION)
+            help != null && bluetoothLyrics != null && (legacyBluetooth || editorSchema == 7 || editorSchema == 8 || editorSchema == UserPreferences.CURRENT_SCHEMA_VERSION)
         ) {
             UserPreferencesDraft(
                 restorePosition = restore,
@@ -527,6 +590,7 @@ class PreferencesViewModel(
                     mainProgress, progressGesture, sleepSummary),
                 help = help,
                 bluetoothLyricsEnabled = bluetoothLyrics,
+                hasCrown = hasCrown,
             )
         } else {
             null
@@ -584,6 +648,8 @@ class PreferencesViewModel(
             savedStateHandle[KEY_SPEED] = draft.playbackSpeedTenths
             savedStateHandle[KEY_GAPLESS] = draft.gaplessPlayback
             savedStateHandle[KEY_BLUETOOTH_LYRICS] = draft.bluetoothLyricsEnabled
+            if (draft.hasCrown == null) savedStateHandle.remove<Boolean>(KEY_HAS_CROWN)
+            else savedStateHandle[KEY_HAS_CROWN] = draft.hasCrown
             savedStateHandle[KEY_ROTARY_ENABLED] = draft.controls.rotaryEnabled
             savedStateHandle[KEY_ROTARY_ACTION] = draft.controls.rotaryAction.name
             savedStateHandle[KEY_ROTARY_ORIENTATION] = draft.controls.rotaryOrientation.name
@@ -616,6 +682,7 @@ class PreferencesViewModel(
             savedStateHandle.remove<Int>(KEY_SPEED)
             savedStateHandle.remove<Boolean>(KEY_GAPLESS)
             savedStateHandle.remove<Boolean>(KEY_BLUETOOTH_LYRICS)
+            savedStateHandle.remove<Boolean>(KEY_HAS_CROWN)
             savedStateHandle.remove<Boolean>(KEY_ROTARY_ENABLED)
             savedStateHandle.remove<String>(KEY_ROTARY_ACTION)
             savedStateHandle.remove<String>(KEY_ROTARY_ORIENTATION)
@@ -652,6 +719,7 @@ class PreferencesViewModel(
         const val KEY_SPEED = "preferences.editor.speed_tenths"
         const val KEY_GAPLESS = "preferences.editor.gapless"
         const val KEY_BLUETOOTH_LYRICS = "preferences.editor.bluetooth_lyrics"
+        const val KEY_HAS_CROWN = "preferences.editor.has_crown"
         const val KEY_ROTARY_ENABLED = "preferences.editor.rotary_enabled"
         const val KEY_ROTARY_ACTION = "preferences.editor.rotary_action"
         const val KEY_ROTARY_ORIENTATION = "preferences.editor.rotary_orientation"
