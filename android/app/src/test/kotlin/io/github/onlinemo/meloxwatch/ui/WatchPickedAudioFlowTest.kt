@@ -60,18 +60,26 @@ import io.github.onlinemo.meloxwatch.data.backup.BackupStartupState
 import io.github.onlinemo.meloxwatch.data.local.FixtureAudioProvider
 import io.github.onlinemo.meloxwatch.data.local.fixtureAudioProvider
 import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
+import io.github.onlinemo.meloxwatch.model.PlaybackBackendKind
 import io.github.onlinemo.meloxwatch.model.QueueMode
 import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
+import io.github.onlinemo.meloxwatch.model.QueueSeekBinding
+import io.github.onlinemo.meloxwatch.model.QueueSeekReceipt
 import io.github.onlinemo.meloxwatch.model.ScreenShape
 import io.github.onlinemo.meloxwatch.playback.LibraryQueueAction
 import io.github.onlinemo.meloxwatch.playback.LibraryQueueCommand
 import io.github.onlinemo.meloxwatch.playback.PlaybackCommands
+import io.github.onlinemo.meloxwatch.playback.PlaybackBackendState
 import io.github.onlinemo.meloxwatch.playback.QueuePlaybackIssue
+import io.github.onlinemo.meloxwatch.playback.QueueSeekSessionState
+import io.github.onlinemo.meloxwatch.playback.input.SeekGestureSurface
+import io.github.onlinemo.meloxwatch.ui.playback.PlaybackProgressInputPhase
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryUiState
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackDrawing
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNowPlayingPage
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -123,10 +131,12 @@ class WatchPickedAudioFlowTest {
     private lateinit var player: ReplyPlayer
     private lateinit var session: MediaSession
     private lateinit var controller: MediaController
+    private lateinit var controllerPlayerListener: Player.Listener
     private var host: ActivityController<ComponentActivity>? = null
     private var visible by mutableStateOf(true)
     private var pending: PendingReply? = null
     private var commandCount = 0
+    private var activeSeekBinding: QueueSeekBinding? = null
     private val releases = mutableListOf<CountDownLatch>()
 
     @Before fun createActualOwners() {
@@ -144,12 +154,18 @@ class WatchPickedAudioFlowTest {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
                     MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                         .setAvailableSessionCommands(SessionCommands.Builder().add(PlaybackCommands.replaceLocal)
-                            .add(PlaybackCommands.replaceLibraryView).build())
+                            .add(PlaybackCommands.replaceLibraryView).add(PlaybackCommands.beginSeek).add(PlaybackCommands.seekQueue).build())
                         .setAvailablePlayerCommands(player.availableCommands).build()
 
                 override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
                     customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
-                    check(customCommand in setOf(PlaybackCommands.replaceLocal, PlaybackCommands.replaceLibraryView) && pending == null)
+                    if (customCommand == PlaybackCommands.beginSeek) {
+                        PlaybackCommands.readBeginSeek(args)
+                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS,
+                            PlaybackCommands.seekBindingArguments(checkNotNull(activeSeekBinding))))
+                    }
+                    check(customCommand in setOf(PlaybackCommands.replaceLocal, PlaybackCommands.replaceLibraryView,
+                        PlaybackCommands.seekQueue) && pending == null)
                     commandCount++
                     return SettableFuture.create<SessionResult>().also { pending = PendingReply(customCommand, Bundle(args), it) }
                 }
@@ -162,7 +178,9 @@ class WatchPickedAudioFlowTest {
             // Connect the actual VM to this explicit in-process session, avoiding a second Service owner.
             ReflectionHelpers.setField(model, "controller", controller)
             ReflectionHelpers.setField(model, "isForeground", true)
-            controller.addListener(ReflectionHelpers.getField<Player.Listener>(model, "playerListener"))
+            controllerPlayerListener = ReflectionHelpers.callInstanceMethod(model, "createPlayerListener",
+                ReflectionHelpers.ClassParameter.from(MediaController::class.java, controller))
+            controller.addListener(controllerPlayerListener)
             model.setWindowPresented(true)
             model.setWindowFocused(true)
             captureCurrent()
@@ -374,6 +392,62 @@ class WatchPickedAudioFlowTest {
             assertEquals(oldCommands + 1, commandCount)
             assertNull(pending)
         }
+        for (origin in listOf(12_000L, 40_000L)) for (eventFirst in listOf(false, true)) {
+            val owner = UUID.randomUUID().toString()
+            val binding = QueueSeekBinding(UUID.randomUUID().toString(), UUID.randomUUID().toString(),
+                3L, "seek-queue", 2L, firstEntry.queueEntryId, "seek-location", 1L, 60_000L)
+            compose.runOnIdle {
+                activeSeekBinding = binding
+                player.current(firstEntry.queueEntryId, "Current seek track", false)
+                player.position(origin)
+                session.setSessionExtras(PlaybackBackendState(
+                    actualBackend = PlaybackBackendKind.MEDIA3, generation = 3L).toSessionExtras().apply {
+                    putAll(QueueSeekSessionState(owner, binding.previewId).toSessionExtras())
+                })
+            }
+            await { QueueSeekSessionState.fromSessionExtras(controller.sessionExtras)?.ownerId == owner }
+            compose.runOnIdle {
+                captureCurrent()
+                model.setPlaybackInputFocused(ProbePage.PLAYBACK, true, true)
+                assertTrue(model.playbackInput.setProgress(SeekGestureSurface.MAIN_PROGRESS, 0.5))
+            }
+            await { pending?.command == PlaybackCommands.seekQueue }
+            val seekReply = checkNotNull(pending)
+            val request = PlaybackCommands.readSeek(seekReply.args)
+            val actual = 29_760L
+            compose.runOnIdle {
+                assertEquals(30_000L, model.playbackInput.mainState.value.previewPositionMs)
+                if (eventFirst) player.position(actual, Player.DISCONTINUITY_REASON_SEEK)
+            }
+            if (eventFirst) await { model.uiState.value.playback.positionMs == actual }
+            compose.runOnIdle {
+                pending = null
+                seekReply.result.set(SessionResult(SessionResult.RESULT_SUCCESS, PlaybackCommands.seekReceiptArguments(
+                    QueueSeekReceipt(request, actual))))
+            }
+            if (!eventFirst) {
+                compose.waitForIdle()
+                compose.runOnIdle {
+                    assertEquals(PlaybackProgressInputPhase.COMMITTING,
+                        model.playbackInput.mainState.value.phase)
+                    assertEquals(30_000L, model.playbackInput.mainState.value.previewPositionMs)
+                    assertEquals(origin, model.uiState.value.playback.positionMs)
+                    player.position(origin + 1_000L)
+                }
+                await { model.uiState.value.playback.positionMs == origin + 1_000L }
+                compose.runOnIdle {
+                    assertEquals(30_000L, model.playbackInput.mainState.value.previewPositionMs)
+                    player.position(actual, Player.DISCONTINUITY_REASON_SEEK)
+                }
+            }
+            await { model.playbackInput.mainState.value.phase == PlaybackProgressInputPhase.IDLE }
+            compose.runOnIdle {
+                assertEquals(actual, model.uiState.value.playback.positionMs)
+                assertNull(model.playbackInput.mainState.value.previewPositionMs)
+                assertEquals(request, PlaybackCommands.readSeekReceipt(seekReply.result.get().extras).request)
+                assertNull(pending)
+            }
+        }
     }
 
     @Test(timeout = 40_000L)
@@ -577,6 +651,10 @@ class WatchPickedAudioFlowTest {
                     assertFalse(ReflectionHelpers.getField<Boolean>(model, "windowPresented"))
                     ReflectionHelpers.setField(model, "controller", controller)
                     ReflectionHelpers.setField(model, "isForeground", true)
+                    controller.removeListener(controllerPlayerListener)
+                    controllerPlayerListener = ReflectionHelpers.callInstanceMethod(model, "createPlayerListener",
+                        ReflectionHelpers.ClassParameter.from(MediaController::class.java, controller))
+                    controller.addListener(controllerPlayerListener)
                     model.setWindowPresented(true)
                     captureCurrent()
                 } else if (retirement == "runtime") model.setWindowPresented(true)
@@ -866,22 +944,34 @@ class WatchPickedAudioFlowTest {
         private var item: MediaItem? = null
         private var playing = false
         private var closed = false
+        private var positionMs = 0L
+        private var discontinuity: Int? = null
         var playRequests = 0
             private set
 
         override fun getState(): State {
             val media = item
-            return State.Builder().setAvailableCommands(if (closed) Player.Commands.EMPTY else COMMANDS)
-                .setPlaylist(media?.let { listOf(MediaItemData.Builder(it.mediaId).setMediaItem(it).setDurationUs(60_000_000L).build()) }
+            val position = positionMs
+            val state = State.Builder().setAvailableCommands(if (closed) Player.Commands.EMPTY else COMMANDS)
+                .setPlaylist(media?.let { listOf(MediaItemData.Builder(it.mediaId).setMediaItem(it).setDurationUs(60_000_000L).setIsSeekable(true).build()) }
                     ?: emptyList())
                 .setCurrentMediaItemIndex(if (media == null) C.INDEX_UNSET else 0)
                 .setPlaybackState(if (media == null || closed) Player.STATE_IDLE else Player.STATE_READY)
-                .setPlayWhenReady(playing && !closed, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).build()
+                .setPlayWhenReady(playing && !closed, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                .setContentPositionMs(PositionSupplier { position })
+            discontinuity?.let { state.setPositionDiscontinuity(it, positionMs) }
+            return state.build().also { discontinuity = null }
         }
 
         fun current(id: String?, title: String, play: Boolean) {
             item = id?.let { MediaItem.Builder().setMediaId(it).setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build() }
             playing = play
+            invalidateState()
+        }
+
+        fun position(value: Long, reason: Int? = null) {
+            positionMs = value
+            discontinuity = reason
             invalidateState()
         }
 
@@ -899,7 +989,8 @@ class WatchPickedAudioFlowTest {
 
         companion object {
             private val COMMANDS = Player.Commands.Builder().addAll(Player.COMMAND_PLAY_PAUSE,
-                Player.COMMAND_GET_CURRENT_MEDIA_ITEM, Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_METADATA).build()
+                Player.COMMAND_GET_CURRENT_MEDIA_ITEM, Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_METADATA,
+                Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM).build()
         }
     }
 

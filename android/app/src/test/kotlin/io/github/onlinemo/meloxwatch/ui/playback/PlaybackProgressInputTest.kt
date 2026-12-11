@@ -289,12 +289,18 @@ class PlaybackProgressInputTest {
 
     @Test(timeout = 30000L) fun uiAndCoreDraftsAreConsumedBeforeTheOneDispatch() = runBlocking {
         val fixture = Fixture(this, holdSeek = true)
+        val projectionEntered = CompletableDeferred<Unit>()
+        val projectionReady = CompletableDeferred<Unit>()
         try {
+            fixture.beforeSeekSettled = {
+                projectionEntered.complete(Unit)
+                projectionReady.await()
+            }
             val id = requireNotNull(fixture.input.begin())
             fixture.beforeDispatch = {
                 assertEquals(PlaybackProgressInputPhase.COMMITTING, fixture.input.state.value.phase)
-                assertNull(fixture.input.state.value.previewFraction)
-                assertNull(fixture.input.state.value.previewPositionMs)
+                assertEquals(0.5, requireNotNull(fixture.input.state.value.previewFraction), 0.0)
+                assertEquals(30_000L, fixture.input.state.value.previewPositionMs)
                 assertFalse(fixture.input.release(id))
                 assertFalse(fixture.input.drag(id, 0.9))
                 assertFalse(fixture.input.tap(id, 0.9))
@@ -304,8 +310,20 @@ class PlaybackProgressInputTest {
             fixture.input.release(id)
             fixture.request()
             assertEquals(1, fixture.client.requests.size)
+            fixture.context = fixture.context.copy(positionMs = 12_000L)
+            fixture.input.contextChanged()
+            assertEquals(30_000L, fixture.input.state.value.previewPositionMs)
+            assertEquals(0.5, requireNotNull(fixture.input.state.value.previewFraction), 0.0)
             fixture.client.seekResult.complete(true)
+            withTimeout(10_000L) { projectionEntered.await() }
+            fixture.input.contextChanged()
+            assertEquals(PlaybackProgressInputPhase.COMMITTING, fixture.input.state.value.phase)
+            assertEquals(30_000L, fixture.input.state.value.previewPositionMs)
+            assertEquals(0.5, requireNotNull(fixture.input.state.value.previewFraction), 0.0)
+            fixture.context = fixture.context.copy(positionMs = 30_000L)
+            projectionReady.complete(Unit)
             fixture.idle()
+            assertNull(fixture.input.state.value.previewPositionMs)
             assertFalse(fixture.input.release(id))
             assertEquals(1, fixture.client.requests.size)
         } finally { fixture.close() }
@@ -376,12 +394,14 @@ class PlaybackProgressInputTest {
             seekFailure.idle()
             assertEquals(PlaybackProgressInputIssue.REQUEST_FAILED, seekFailure.input.state.value.issue)
             assertEquals(CONTEXT.ownerId, seekFailure.input.state.value.issueOwnerId)
+            assertNull(seekFailure.input.state.value.previewPositionMs)
             seekFailure.client.seekError = null
             seekFailure.client.seekResult.complete(false)
             assertTrue(seekFailure.input.setProgress(0.6))
             seekFailure.idle()
             assertEquals(PlaybackProgressInputIssue.SEEK_REJECTED, seekFailure.input.state.value.issue)
             assertEquals(CONTEXT.ownerId, seekFailure.input.state.value.issueOwnerId)
+            assertNull(seekFailure.input.state.value.previewPositionMs)
             assertEquals(2, seekFailure.client.requests.size)
             assertEquals(2, seekFailure.client.acquisitions)
         } finally { seekFailure.close() }
@@ -652,6 +672,7 @@ class PlaybackProgressInputTest {
         var context = initialContext
         var expectedBinding = actualBinding
         var beforeDispatch: (QueueSeekRequest) -> Unit = {}
+        var beforeSeekSettled: suspend () -> Unit = {}
         var onContextRead: () -> Unit = {}
         val client = ControlledClient(ignoreBindingCancellation, ignoreSeekCancellation)
         val input = PlaybackProgressInput(scope, surface, {
@@ -661,7 +682,7 @@ class PlaybackProgressInputTest {
             { captured, binding -> captured.ownerId == context.ownerId && binding == expectedBinding },
             {
                 request -> beforeDispatch(request)
-                client.seek(request)
+                client.seek(request).also { if (it) beforeSeekSettled() }
             })
 
         init {

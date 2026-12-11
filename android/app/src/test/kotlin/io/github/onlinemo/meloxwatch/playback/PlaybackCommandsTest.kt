@@ -16,6 +16,7 @@ import io.github.onlinemo.meloxwatch.model.QueueMutation
 import io.github.onlinemo.meloxwatch.model.QueueMutationRequest
 import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
 import io.github.onlinemo.meloxwatch.model.QueueSeekBinding
+import io.github.onlinemo.meloxwatch.model.QueueSeekReceipt
 import io.github.onlinemo.meloxwatch.model.QueueSeekRequest
 import io.github.onlinemo.meloxwatch.model.QueueSnapshot
 import io.github.onlinemo.meloxwatch.model.TrackKey
@@ -467,6 +468,12 @@ class PlaybackCommandsTest {
         assertEquals(request, decoded)
         assertEquals(binding, PlaybackCommands.readSeekBinding(PlaybackCommands.seekBindingArguments(binding)))
         PlaybackCommands.readBeginSeek(PlaybackCommands.beginSeekArguments())
+        val completed = QueueSeekReceipt(QueueSeekRequest(binding, 30_000L), 29_760L)
+        val reply = PlaybackCommands.seekReceiptArguments(completed)
+        assertEquals(completed, PlaybackCommands.readSeekReceipt(reply))
+        reply.putLong("completed_position", 12_000L)
+        assertEquals(29_760L, completed.positionMs)
+        assertEquals(12_000L, PlaybackCommands.readSeekReceipt(reply).positionMs)
     }
 
     @Test
@@ -492,6 +499,14 @@ class PlaybackCommandsTest {
         rejects("begin-seek schema two has no traversal fence") { PlaybackCommands.readBeginSeek(Bundle().apply { putInt("schema", 2) }) }
         rejects("begin-seek cannot accept unrecognized arguments") {
             PlaybackCommands.readBeginSeek(PlaybackCommands.beginSeekArguments().apply { putLong("position", 1L) })
+        }
+        val completed = QueueSeekReceipt(QueueSeekRequest(seekBinding(), 30_000L), 29_760L)
+        val replyMutations: List<Bundle.() -> Unit> = mutations + listOf(
+            { remove("completed_position") }, { putInt("completed_position", 29_760) },
+            { putLong("completed_position", -1L) }, { putLong("completed_position", 60_001L) },
+        )
+        for (mutate in replyMutations) rejects("malformed completed seek receipt") {
+            PlaybackCommands.readSeekReceipt(PlaybackCommands.seekReceiptArguments(completed).apply(mutate))
         }
     }
 

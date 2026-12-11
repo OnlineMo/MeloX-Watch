@@ -50,6 +50,7 @@ import io.github.onlinemo.meloxwatch.playback.sleep.SleepTimerSessionState
 import io.github.onlinemo.meloxwatch.data.queue.QueueStoreException
 import io.github.onlinemo.meloxwatch.data.queue.QueueStoreIssue
 import io.github.onlinemo.meloxwatch.model.OnlineCatalogException
+import io.github.onlinemo.meloxwatch.model.QueueSeekReceipt
 import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeCommands
 import io.github.onlinemo.meloxwatch.playback.route.OutputSelectionCommands
 import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeResult
@@ -1061,8 +1062,13 @@ class ProbePlaybackService : MediaSessionService() {
                         SessionResult.RESULT_SUCCESS, QueueNavigationCommands.receiptArguments(receipt)) else completed
                 }
                 PlaybackCommands.seekQueue.customAction -> commandFuture {
-                    checkNotNull(coordinator).seek(PlaybackCommands.readSeek(args))
-                    playbackResult()
+                    val request = PlaybackCommands.readSeek(args)
+                    val snapshot = checkNotNull(coordinator).seek(request)
+                    val completed = playbackResult()
+                    if (completed.resultCode == SessionResult.RESULT_SUCCESS) SessionResult(
+                        SessionResult.RESULT_SUCCESS, PlaybackCommands.seekReceiptArguments(
+                            QueueSeekReceipt(request, snapshot.checkpoint.positionMs)))
+                    else completed
                 }
                 // 恢复命令可检查尚未加载的 file journal；内部仍先核验 Backup 和真实释放围栏。
                 PlaybackCommands.retryRestore.customAction -> commandFuture(retryInitialization = true) {

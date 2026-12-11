@@ -320,7 +320,8 @@ class ServiceMediaVolumeClient(
             val request = VolumeRequest(command, context, epoch, expectedDraft?.observed?.route, caller, onSettled)
             pending = request
             draft = null
-            mutableState.value = mutableState.value.copy(preview = null, gestureId = null, ownerId = uiEpoch,
+            // Retire the editable draft while retaining its target through the original SET reply.
+            mutableState.value = mutableState.value.copy(preview = expectedDraft?.target, gestureId = null, ownerId = uiEpoch,
                 phase = if (command == MediaVolumeCommands.read) MediaVolumeClientPhase.READING else MediaVolumeClientPhase.COMMITTING)
             // 状态观察者可同步离页/撤销；紧邻发送前再核对，不能把发布 pending 当作已授权写。
             if (!isCurrent(request, currentContext())) {
