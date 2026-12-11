@@ -11,9 +11,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -67,8 +64,7 @@ import io.github.onlinemo.meloxwatch.playback.QueueNavigationSessionState
 import io.github.onlinemo.meloxwatch.ui.playback.QueueNavigationClientContext
 import io.github.onlinemo.meloxwatch.ui.playback.ServiceQueueNavigationClient
 import io.github.onlinemo.meloxwatch.playback.input.RotaryAppliedStep
-import io.github.onlinemo.meloxwatch.playback.input.RotaryHapticGate
-import io.github.onlinemo.meloxwatch.playback.input.RotaryHapticState
+import io.github.onlinemo.meloxwatch.playback.input.AndroidRotaryHaptics
 import io.github.onlinemo.meloxwatch.playback.input.RotaryInputContext
 import io.github.onlinemo.meloxwatch.playback.input.RotaryStep
 import io.github.onlinemo.meloxwatch.ui.playback.PlaybackPageInput
@@ -345,7 +341,7 @@ class ProbeViewModel(
     private var rotaryInputFocused = false
     private var playbackListHasPriority = true
     private var inputFocusToken = UUID.randomUUID().toString()
-    private var hapticState = RotaryHapticState()
+    private val rotaryHaptics = AndroidRotaryHaptics(getApplication<Application>())
     private val volumeHost = ServiceMediaVolumeHost(::mediaVolumeContext)
     val mediaVolume = ServiceMediaVolumeClient(viewModelScope, ::mediaVolumeContext,
         volumeHost::dispatch, onSnapshotSettled = ::onMediaVolumeObserved, onUnsettledReply = ::onUnsettledVolumeReply)
@@ -1517,19 +1513,7 @@ class ProbeViewModel(
     }
 
     private fun onRotaryApplied(applied: RotaryAppliedStep, context: RotaryInputContext) {
-        val application = getApplication<Application>()
-        val vibrator = try {
-            if (Build.VERSION.SDK_INT >= 31) application.getSystemService(VibratorManager::class.java)?.defaultVibrator
-            else application.getSystemService(Vibrator::class.java)
-        } catch (_: RuntimeException) { null }
-        val hasVibrator = try { vibrator?.hasVibrator() == true } catch (_: RuntimeException) { false }
-        val decision = RotaryHapticGate.evaluate(hapticState, applied, context, SystemClock.elapsedRealtime(),
-            enabled = _uiState.value.inputControls.rotaryHaptics, hasVibrator = hasVibrator)
-        hapticState = decision.state
-        if (decision.requestPulse) {
-            try { vibrator?.vibrate(VibrationEffect.createOneShot(RotaryHapticGate.PULSE_DURATION_MS, VibrationEffect.DEFAULT_AMPLITUDE)) }
-            catch (_: RuntimeException) { }
-        }
+        rotaryHaptics.onApplied(applied, context) { _uiState.value.inputControls.rotaryHaptics }
     }
 
     fun cancelFileRead() {
