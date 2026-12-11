@@ -3570,7 +3570,7 @@ internal fun NowPlayingContent(
         onVolumeControls = { if (mayAdjustVolume()) viewModel.showPage(ProbePage.VOLUME) },
         volumeMode = volumeMode, volumeFraction = volumeFraction, statusText = status,
         showVolumeButton = appearance.showVolumeButton,
-        volumeRail = { modifier, maximumHeight ->
+        volumeRail = { modifier, maximumHeight, round ->
             WatchPlaybackVolumeRail(volumeFraction, volumeMode, appearance.showVolumeButton,
                 volume.absoluteAdjustable, volume.ownerId,
                 stringResource(if (volumeMode) R.string.watch_volume_close else R.string.watch_volume_open),
@@ -3587,7 +3587,7 @@ internal fun NowPlayingContent(
                 onCancel = viewModel.mediaVolume::cancel,
                 onSetProgress = { fraction -> mayAdjustVolume() && viewModel.mediaVolume.setProgress(fraction).also {
                     if (it) viewModel.keepPlaybackVolumeMode()
-                } }, modifier = modifier)
+                } }, modifier = modifier, round = round)
         },
         artwork = { size ->
             val scale = if (coverScale == 1f) Modifier else Modifier.graphicsLayer {
@@ -3615,8 +3615,8 @@ internal fun NowPlayingContent(
         OperationStatus(state, onCancel = viewModel::cancelFileRead, onRetryQueue = viewModel::retryQueueRestore)
         PlaybackStatus(state, viewModel)
         if (state.inputControls.showMainProgress) PlaybackProgressControl(state, viewModel, SeekGestureSurface.MAIN_PROGRESS)
-        WatchNavigationRow(stringResource(R.string.input_media_volume_title), WatchGlyph.VOLUME) {
-            if (mayAdjustVolume()) viewModel.showPage(ProbePage.VOLUME)
+        WatchNavigationRow(stringResource(if (volumeMode) R.string.watch_volume_close else R.string.watch_volume_open), WatchGlyph.VOLUME) {
+            if (mayAdjustVolume()) viewModel.togglePlaybackVolumeMode()
         }
         WatchNavigationRow(stringResource(R.string.watch_playback_actions), WatchGlyph.MENU) { viewModel.showPage(ProbePage.PLAYBACK_ACTIONS) }
         WatchNavigationRow(stringResource(R.string.watch_playback_details), WatchGlyph.INFO) { viewModel.showPage(ProbePage.PLAYBACK_DETAILS) }

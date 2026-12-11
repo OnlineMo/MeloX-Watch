@@ -14,7 +14,7 @@ internal data class EmbeddedId3Lyrics(
     val document: LyricsDocument,
 )
 
-/** USLT and SYLT text stays literal; only the explicit Vorbis LYRICS mapping invokes the LRC dialect. */
+/** USLT recognizes real leading LRC times; untimed USLT and timestamped SYLT text stay literal. */
 internal class EmbeddedLyricsDocumentBuilder(
     private val budget: EmbeddedLyricsBudget,
     private val context: CoroutineContext,
@@ -36,7 +36,7 @@ internal class EmbeddedLyricsDocumentBuilder(
         val descriptor = decoder.terminated(cursor, descriptor = true)
         val text = decoder.body(cursor)
         val hash = contentHash(EmbeddedLyricsField.ID3_USLT, bytes)
-        return EmbeddedId3Lyrics(language, descriptor, decoder.wireEncoding, hash, plainText(text, "embedded-lyrics-v1-$hash"))
+        return EmbeddedId3Lyrics(language, descriptor, decoder.wireEncoding, hash, usltDocument(text, "embedded-lyrics-v1-$hash"))
     }
 
     suspend fun sylt(bytes: ByteArray, version: Int): EmbeddedId3Lyrics {
@@ -76,6 +76,33 @@ internal class EmbeddedLyricsDocumentBuilder(
         context.ensureActive()
         budget.parsedTextDocument(document, bytes.size) { context.ensureActive() }
         return contentHash(EmbeddedLyricsField.VORBIS_LYRICS, bytes) to document
+    }
+
+    private suspend fun usltDocument(text: String, documentId: String): LyricsDocument {
+        // The decoder already charged the raw frame and Unicode storage. Recognition owns only
+        // bounded coroutine/prefix scratch; parsing must use the remaining acquisition allowance.
+        budget.charge(256L)
+        val timed = try {
+            LocalLyricsParser(budget.limits.lyrics, parserDispatcher).hasLineTiming(text)
+        } catch (error: LyricsParseException) {
+            context.ensureActive()
+            budget.textParserFailed()
+            throw EmbeddedLyricsReadException(error.issue.toEmbeddedIssue())
+        }
+        context.ensureActive()
+        if (!timed) return plainText(text, documentId)
+        val parserLimits = budget.textParserLimits(text.length)
+        val document = try {
+            LocalLyricsParser(parserLimits, parserDispatcher).parseDecoded(text, documentId)
+        } catch (error: LyricsParseException) {
+            context.ensureActive()
+            // No plain-text retry can replace a bounded parse failure or reset its working budget.
+            budget.textParserFailed()
+            throw EmbeddedLyricsReadException(error.issue.toEmbeddedIssue())
+        }
+        context.ensureActive()
+        budget.parsedDecodedTextDocument(document) { context.ensureActive() }
+        return document
     }
 
     private suspend fun plainText(text: String, documentId: String): LyricsDocument {

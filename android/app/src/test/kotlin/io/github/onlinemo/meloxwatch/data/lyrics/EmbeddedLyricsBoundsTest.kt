@@ -96,16 +96,20 @@ class EmbeddedLyricsBoundsTest {
 
     @Test fun rawLyricsAllowanceIsCumulativeIncludingARejectedCandidate() = runBlocking {
         val first = binary.uslt("a", language = "e1g")
-        val second = binary.uslt("b")
-        val bytes = binary.id3(binary.frame("USLT", first), binary.frame("USLT", second))
-        val exact = EmbeddedLyricsLimits(lyrics = LyricsLimits(maxInputBytes = first.size + second.size))
-        val result = readEmbedded(bytes, exact)
-        assertTrue(result.metadataComplete)
-        assertEquals(first.size + second.size, result.cumulativePayloadBytes)
-        assertEquals("b", result.defaultCandidate!!.document.sourceLines.single().text)
-        assertEquals(2, result.defaultCandidate!!.source.ordinal)
-        assertEmbeddedFatal(readEmbedded(bytes, exact.copy(lyrics = exact.lyrics.copy(maxInputBytes = first.size + second.size - 1))),
-            EmbeddedLyricsIssue.LYRICS_INPUT_TOO_LARGE)
+        for (body in listOf("b", "[00:01]" + "é".repeat(200))) {
+            val second = binary.uslt(body)
+            val bytes = binary.id3(binary.frame("USLT", first), binary.frame("USLT", second))
+            val exact = EmbeddedLyricsLimits(lyrics = LyricsLimits(maxInputBytes = first.size + second.size))
+            val result = readEmbedded(bytes, exact)
+            assertTrue(result.metadataComplete)
+            assertEquals(first.size + second.size, result.cumulativePayloadBytes)
+            val document = result.defaultCandidate!!.document
+            assertEquals(body.removePrefix("[00:01]"), document.sourceLines.single().text)
+            assertEquals(if (body.startsWith('[')) LyricsKind.SYNCHRONIZED else LyricsKind.PLAIN_TEXT, document.kind)
+            assertEquals(2, result.defaultCandidate!!.source.ordinal)
+            assertEmbeddedFatal(readEmbedded(bytes, exact.copy(lyrics = exact.lyrics.copy(maxInputBytes = first.size + second.size - 1))),
+                EmbeddedLyricsIssue.LYRICS_INPUT_TOO_LARGE)
+        }
     }
 
     @Test fun unsupportedTransformedLyricsStillConsumesTheRawLyricsAllowance() = runBlocking {
@@ -135,12 +139,24 @@ class EmbeddedLyricsBoundsTest {
             binary.frame("USLT", binary.uslt("c\nd", descriptor = "two")))
         assertTrue(readEmbedded(bytes, EmbeddedLyricsLimits(lyrics = LyricsLimits(maxPhysicalLines = 4))).metadataComplete)
         assertEmbeddedFatal(readEmbedded(bytes, EmbeddedLyricsLimits(lyrics = LyricsLimits(maxPhysicalLines = 3))), EmbeddedLyricsIssue.TOO_MANY_LINES)
+        val mixed = binary.id3(
+            binary.frame("USLT", binary.uslt("[00:01]a\nuntimed", descriptor = "one"), 4),
+            binary.frame("SYLT", binary.sylt(listOf("c\nd" to 2_000L), descriptor = "two"), 4), version = 4,
+        )
+        assertTrue(readEmbedded(mixed, EmbeddedLyricsLimits(lyrics = LyricsLimits(maxPhysicalLines = 4))).metadataComplete)
+        assertEmbeddedFatal(readEmbedded(mixed, EmbeddedLyricsLimits(lyrics = LyricsLimits(maxPhysicalLines = 3))), EmbeddedLyricsIssue.TOO_MANY_LINES)
     }
 
     @Test fun timelineEntryCountIsSharedAcrossSynchronizedCandidates() = runBlocking {
         val frames = (1..3).map { index -> binary.frame("SYLT", binary.sylt(listOf("line" to 1_000L), descriptor = "source$index"), 4) }
         val bytes = binary.id3(*frames.toTypedArray(), version = 4)
         assertEmbeddedFatal(readEmbedded(bytes, EmbeddedLyricsLimits(lyrics = LyricsLimits(maxTimelineEntries = 2))), EmbeddedLyricsIssue.TOO_MANY_TIMED_LINES)
+        val mixed = binary.id3(
+            binary.frame("USLT", binary.uslt("[00:01][00:02]text"), 4),
+            binary.frame("SYLT", binary.sylt(listOf("line" to 1_000L)), 4), version = 4,
+        )
+        assertTrue(readEmbedded(mixed, EmbeddedLyricsLimits(lyrics = LyricsLimits(maxTimelineEntries = 3))).metadataComplete)
+        assertEmbeddedFatal(readEmbedded(mixed, EmbeddedLyricsLimits(lyrics = LyricsLimits(maxTimelineEntries = 2))), EmbeddedLyricsIssue.TOO_MANY_TIMED_LINES)
     }
 
     @Test fun rawSyltEventsIncludeEmptyAndEqualTimeEventsInTheirBound() = runBlocking {
@@ -178,6 +194,13 @@ class EmbeddedLyricsBoundsTest {
         assertTrue(readEmbedded(binary.id3(one), limits).metadataComplete)
         assertTrue(readEmbedded(binary.id3(two), limits).metadataComplete)
         assertEmbeddedFatal(readEmbedded(binary.id3(one, two), limits), EmbeddedLyricsIssue.MEMORY_LIMIT)
+        val timed = "[00:01]0123456789\n".repeat(20)
+        val timedOne = binary.frame("USLT", binary.uslt(timed, descriptor = "one"))
+        val timedTwo = binary.frame("USLT", binary.uslt(timed, descriptor = "two"))
+        val timedLimits = limits.copy(lyrics = limits.lyrics.copy(maxAccountedBytes = 25_000L))
+        assertTrue(readEmbedded(binary.id3(timedOne), timedLimits).metadataComplete)
+        assertTrue(readEmbedded(binary.id3(timedTwo), timedLimits).metadataComplete)
+        assertEmbeddedFatal(readEmbedded(binary.id3(timedOne, timedTwo), timedLimits), EmbeddedLyricsIssue.MEMORY_LIMIT)
     }
 
     @Test fun frozenVorbisParserReceivesTheRemainingSharedMemoryAndLineBudget() = runBlocking {
