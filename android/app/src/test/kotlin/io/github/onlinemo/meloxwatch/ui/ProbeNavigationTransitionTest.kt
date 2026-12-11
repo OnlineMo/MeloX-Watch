@@ -44,6 +44,7 @@ class ProbeNavigationTransitionTest {
     private var page by mutableStateOf(ProbePage.SETTINGS_AUDIO)
     private var completedReturn by mutableStateOf<Pair<ProbePage, ProbePage>?>(null)
     private var settled = false
+    private val transforms = mutableListOf<String>()
 
     @After fun closeHost() {
         compose.runOnUiThread { controller?.close(); controller = null }
@@ -59,7 +60,10 @@ class ProbeNavigationTransitionTest {
                 Box(Modifier.size(192.dp).testTag("root")) {
                     ProbeNavigationTransition(page, presented = true,
                         returning = ProbePage.SETTINGS_AUDIO to ProbePage.SETTINGS,
-                        completedReturn = completedReturn, onSettled = { settled = it }) { route, _ ->
+                        completedReturn = completedReturn, onSettled = { settled = it },
+                        onTransform = { initial, target, back, instant ->
+                            if (transforms.size < 16) transforms += "$initial>$target back=$back instant=$instant"
+                        }) { route, _ ->
                         BasicText(route.name, Modifier.fillMaxSize().testTag(route.name))
                     }
                 }
@@ -69,12 +73,36 @@ class ProbeNavigationTransitionTest {
         compose.waitForIdle()
         compose.onNodeWithTag(ProbePage.SETTINGS_AUDIO.name).assertIsDisplayed()
         compose.mainClock.autoAdvance = false
+        val startTime = compose.mainClock.currentTime
         compose.runOnIdle {
             completedReturn = ProbePage.SETTINGS_AUDIO to ProbePage.SETTINGS
             page = ProbePage.SETTINGS
         }
         advanceAndDraw(32L)
-        compose.onNodeWithTag(ProbePage.SETTINGS.name).assertIsDisplayed()
+        try {
+            compose.onNodeWithTag(ProbePage.SETTINGS.name).assertIsDisplayed()
+        } catch (failure: AssertionError) {
+            fun placement(tag: String): String = runCatching {
+                val selected = compose.onNodeWithTag(tag)
+                val node = selected.fetchSemanticsNode()
+                val parents = mutableListOf<Boolean>()
+                var parent = node.layoutInfo.parentInfo
+                while (parent != null && parents.size < 12) {
+                    parents += parent.isPlaced
+                    parent = parent.parentInfo
+                }
+                "$tag placed=${node.layoutInfo.isPlaced} parents=$parents " +
+                    "clipped=${node.boundsInRoot} unclipped=${selected.getUnclippedBoundsInRoot()}"
+            }.getOrElse { "$tag unavailable=${it.javaClass.simpleName}" }
+            val window = checkNotNull(controller).get().window.decorView
+            val visible = android.graphics.Rect()
+            val shown = window.getGlobalVisibleRect(visible)
+            throw AssertionError("native-transition elapsed=${compose.mainClock.currentTime - startTime} " +
+                "page=$page completed=$completedReturn settled=$settled transforms=$transforms " +
+                "${placement(ProbePage.SETTINGS.name)} ${placement("root")} " +
+                "windowAttached=${window.isAttachedToWindow} windowShown=${window.isShown} " +
+                "windowVisible=$shown visibleRect=$visible").apply { initCause(failure) }
+        }
         compose.onNodeWithTag(ProbePage.SETTINGS_AUDIO.name).assertDoesNotExist()
         val target = compose.onNodeWithTag(ProbePage.SETTINGS.name).getUnclippedBoundsInRoot()
         val root = compose.onNodeWithTag("root").getUnclippedBoundsInRoot()
