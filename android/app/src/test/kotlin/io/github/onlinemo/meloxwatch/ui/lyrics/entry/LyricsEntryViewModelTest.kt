@@ -64,8 +64,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -680,7 +682,7 @@ class LyricsEntryViewModelTest {
 
     @Test fun qualityRequestsUseTheExistingClockAndStopOnPauseAndPresentationRetirement(): Unit = runTest {
         val fixture = fixture()
-        fixture.automaticText = "[00:00]<00:00>one<00:00.500>two<00:01>"
+        fixture.automaticText = "[00:00]<00:00>one<00:00.500>two<00:01>\n[00:01]<00:01>next<00:01.500>line<00:02>"
         fixture.playback.playing = true
         try {
             fixture.vm.onVisible(LyricsEntrySurface.PAGE)
@@ -711,6 +713,36 @@ class LyricsEntryViewModelTest {
             advanceTimeBy(801L)
             runCurrent()
             assertEquals(2, fixture.playback.clockReads - sparseReads)
+            val original = fixture.vm.uiState.value
+            val originalDocument = (original.content as LyricsPageContent.Ready).document
+            val validations = fixture.contextValidations to fixture.sourceValidations
+            for (position in listOf(1_200L, 1_700L, 2_200L)) {
+                fixture.queues.checkpointPosition(position)
+                fixture.notifyLibraryChange()
+                runCurrent()
+                val current = fixture.vm.uiState.value
+                assertFalse(current.loading)
+                assertEquals(original.identity, current.identity)
+                assertEquals(original.documentId, current.documentId)
+                assertSame(originalDocument, (current.content as LyricsPageContent.Ready).document)
+                assertEquals(position, fixture.vm.mediaClock.value?.positionMs)
+                assertEquals(1, fixture.loads)
+                assertEquals(validations, fixture.contextValidations to fixture.sourceValidations)
+            }
+            fixture.audio = fixture.audio.copy(source = fixture.audio.source.copy(authEpoch = fixture.audio.source.authEpoch + 1L))
+            fixture.notifyLibraryChange()
+            runCurrent()
+            assertEquals(2, fixture.loads)
+            assertEquals(checkNotNull(original.identity).sourceGeneration + 1L,
+                fixture.vm.uiState.value.identity?.sourceGeneration)
+            fixture.tracks.preferences = fixture.tracks.preferences.copy(revision = fixture.tracks.preferences.revision + 1L,
+                primary = fixture.documents.goodAssociation())
+            fixture.notifyLibraryChange()
+            runCurrent()
+            assertEquals(3, fixture.loads)
+            assertEquals(LyricsSourceOrigin.EXPLICIT_DOCUMENT, fixture.vm.uiState.value.sourceOrigin)
+            assertEquals(checkNotNull(original.identity).sourceGeneration + 2L,
+                fixture.vm.uiState.value.identity?.sourceGeneration)
             fixture.vm.onHidden()
             fixture.vm.setDisplayQuality(LyricsWordAnimationQuality.SMOOTH, advanceMs = 800)
             runCurrent()
@@ -727,7 +759,7 @@ class LyricsEntryViewModelTest {
 }
 
 private class EntryFixture(scope: CoroutineScope, private val dispatcher: CoroutineDispatcher, cueAudio: LocalReadDescriptor? = null) {
-    val audio = cueAudio ?: LocalLyricsLoadFixture().audio
+    var audio = cueAudio ?: LocalLyricsLoadFixture().audio
     val queues = EntryQueues(QueueEntry("entry-one", audio.trackKey, 0L, 0L, location = audio.location, cueReference = audio.cueReference))
     val tracks = EntryTracks(audio.trackKey, queues)
     val documents = EntryDocuments()
@@ -743,7 +775,9 @@ private class EntryFixture(scope: CoroutineScope, private val dispatcher: Corout
     var automaticText: String? = "[00:01]automatic\n[00:02]second"
     var beforeLoad: (suspend () -> Unit)? = null
     private val libraryFailures = MutableStateFlow<Exception?>(null)
+    private val libraryNotifications = MutableSharedFlow<Unit>()
     fun failLibraryObservation() { libraryFailures.value = IOException("Controlled library observer failure") }
+    suspend fun notifyLibraryChange() { libraryNotifications.emit(Unit) }
     val vm = LyricsEntryViewModel(
         queues = queues,
         resolveContext = { entry ->
@@ -785,7 +819,8 @@ private class EntryFixture(scope: CoroutineScope, private val dispatcher: Corout
             authority.isCurrent(request) && loaded.binding == request.binding
         },
         playback = playback,
-        libraryChanges = libraryFailures.transform<Exception?, Unit> { error -> if (error != null) throw error },
+        libraryChanges = merge(libraryNotifications,
+            libraryFailures.transform<Exception?, Unit> { error -> if (error != null) throw error }),
         translationMatcher = LyricsTranslationMatcher(LyricsLimits(), dispatcher),
         scopeOverride = scope,
         awaitDisplayFrame = {},
@@ -872,6 +907,10 @@ private class EntryQueues(val first: QueueEntry) : QueueStore {
     val current: QueueSnapshot get() = state.value
     fun failObservation() { observationFailure.value = IOException("Controlled queue observer failure") }
     fun reviseWithoutSelecting() { state.value = current.copy(queueRevision = current.queueRevision + 1L) }
+    fun checkpointPosition(position: Long) {
+        state.value = current.copy(checkpointRevision = current.checkpointRevision + 1L,
+            checkpoint = QueueCheckpoint(first.queueEntryId, position))
+    }
     fun selectDuplicate() {
         state.value = current.copy(checkpointRevision = current.checkpointRevision + 1L,
             checkpoint = QueueCheckpoint(duplicate.queueEntryId, 0L), currentOriginalOrder = 1L, currentPlaybackOrder = 1L)

@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "source_file": "../requirements/local-player-F001-F128.md",
+  "source_sha256": "2f1e8217436375a7c27cbddd59e7dbe838365ec4a67c48c56f26b544fde9f167",
+  "required_features": 128,
+  "required_cases": 256,
+  "normal_cases": 128,
+  "error_cases": 128,
+  "unregistered_status": "not_registered",
+  "passed_cases": 1,
+  "passed_normal_cases": 0,
+  "passed_error_cases": 1,
+  "complete_features": 0,
+  "cases": [
+    {
+      "id": "AC-013-E",
+      "feature": "F-013",
+      "status": "passed",
+      "recorded_on": "2026-12-11",
+      "case_conditions": "同名不同艺人专辑不轻易误合并；部分标签缺失不崩溃。",
+      "verification_kind": "native_Room_data_error_case",
+      "environment": {
+        "Robolectric_API": 26,
+        "database": "real Room with bundled native SQLite",
+        "metadata": "deterministic registered scan input"
+      },
+      "source_sha": "3d91fb1fceb1cfdcc5839d5078fbef635a57779c",
+      "tree_sha": "c889a326c7824e372dad9a6459e11c7f5099921b",
+      "run_id": 48765029079,
+      "attempt": 1,
+      "report_artifact_id": 16513619395,
+      "reports_sha256": "3752d814c024c4b50518ca09f2369cd994cd4e8f536d779421ea8e6e4575ae01",
+      "XML_member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.data.transfer.RoomCompanionDisplayTest.xml",
+      "XML_sha256": "6ccfe3a024e70d9892999019bf60c25d6646249ed3ecaa59ea9355caf0ec4e1f",
+      "full_pair_proof_sha256": "85a44beee9826367eb52c8914a9b13119cba432a0e5b43ad154272438078e803",
+      "report_proof_sha256": "1449d6c692e3340e7a2e63bd7cb252fe451c2ab4f3cc7aada79e68bda25f2e51",
+      "conditions": [
+        {
+          "condition": "Same album title with different available album credits is not merged.",
+          "result": "passed",
+          "methods": [
+            "longSameNamedAlbumsHaveStableSeparateWireIdsAndCompleteParentPages"
+          ]
+        },
+        {
+          "condition": "Missing metadata fields keep an accessible unknown group and do not crash the indexed path.",
+          "result": "passed",
+          "methods": [
+            "displayWriteOnlyCanRenameUnknownFallbacksButCannotAssignOrRemoveTheirMembership",
+            "separateHundredTrackAlbumPatchesCanGrowAndEmptyTheWholeGroupWhileRawAlbumsSurvive"
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.transfer.RoomCompanionDisplayTest",
+          "name": "longSameNamedAlbumsHaveStableSeparateWireIdsAndCompleteParentPages",
+          "result": "SUCCESS",
+          "seconds": "1.096"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.transfer.RoomCompanionDisplayTest",
+          "name": "displayWriteOnlyCanRenameUnknownFallbacksButCannotAssignOrRemoveTheirMembership",
+          "result": "SUCCESS",
+          "seconds": "0.341"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.transfer.RoomCompanionDisplayTest",
+          "name": "separateHundredTrackAlbumPatchesCanGrowAndEmptyTheWholeGroupWhileRawAlbumsSurvive",
+          "result": "SUCCESS",
+          "seconds": "1.625"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.transfer.RoomCompanionDisplayTest",
+          "name": "aliasRenameChangesClassificationSearchAndTrackDisplayWithoutChangingScannedMetadataOrSameNamedAlbum",
+          "result": "SUCCESS",
+          "seconds": "0.57"
+        }
+      ],
+      "source_inputs": [
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/transfer/RoomCompanionDisplayTest.kt",
+          "source_sha256_lf": "0f2d98f4482bc0b52fe2663e6dbd77c57e84b9769b74c8c7713d4f23d276ffe8"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/transfer/CompanionRoomFixture.kt",
+          "source_sha256_lf": "a3e61f533b0b84a9e8242d9ab8230639f1bccc737a09350dab705992af4ba942"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/transfer/RoomCompanionTransferBackend.kt",
+          "source_sha256_lf": "aecfd1d4605c6a16810b4b31e133a56a96b1296659aca9f3aabc4a8a0ea09f0c"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/library/LibrarySql.kt",
+          "source_sha256_lf": "ddc33113c7fa55b92fcc7f1e0a99357f223cb89f6fe574b7758d8ac497b305e7"
+        }
+      ],
+      "review_basis": "Original case predicates, original successful XML and actual assertions reviewed independently; watch and companion catalogue queries share LibrarySql.groups.",
+      "ungranted_credit": {
+        "AC-013-N": true,
+        "complete_F-013": true,
+        "GUI_audio_parser_device_performance": true,
+        "candidate_or_release": true
+      }
+    }
+  ]
+}

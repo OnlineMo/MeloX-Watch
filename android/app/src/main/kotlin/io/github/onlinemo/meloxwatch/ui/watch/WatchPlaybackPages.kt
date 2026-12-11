@@ -294,7 +294,8 @@ internal fun WatchPlaybackPages(
             // Conditional drawing can retire a child before its pager key moves. Preserve only
             // its saveable UI values under the semantic route; hidden owners remain disposed.
             pageStates.SaveableStateProvider(current.name) {
-                CompositionLocalProvider(LocalWatchPlaybackDrawing provides true) { content(current, active) }
+                CompositionLocalProvider(LocalWatchPlaybackDrawing provides
+                    (LocalWatchPlaybackDrawing.current || !active)) { content(current, active) }
             }
         } else Box(Modifier.fillMaxSize().clearAndSetSemantics { })
     }
@@ -369,7 +370,7 @@ internal fun WatchNowPlayingPage(
     statusText: String? = null,
     showVolumeButton: Boolean = true,
     hasCrown: Boolean = true,
-    volumeRail: @Composable (Modifier, Dp, Boolean) -> Unit = { _, _, _ -> },
+    volumeRail: @Composable (Modifier, Dp, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     physicalCircle: BackgroundRoundClip? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -585,7 +586,7 @@ internal fun WatchNowPlayingPage(
                                     .padding(horizontal = captionHorizontal, vertical = captionVertical)
                                     .then(if (statusActive) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
                                     style = displayedArtistStyle.copy(textAlign = TextAlign.Center))
-                                if (volumeMode) volumeRail(Modifier.align(Alignment.CenterHorizontally), 125.dp, false)
+                                volumeRail(Modifier.align(Alignment.CenterHorizontally), 125.dp, false, false)
                             }
                         }
                     }
@@ -594,8 +595,8 @@ internal fun WatchNowPlayingPage(
                             .padding(horizontal = detailsHorizontal, vertical = detailsPadding),
                             verticalArrangement = Arrangement.spacedBy(gap)) {
                             if (reference == null) content()
-                            if ((reference != null || geometry != null) && (showVolumeButton || volumeMode))
-                                volumeRail(Modifier.align(Alignment.CenterHorizontally), 125.dp, false)
+                            if (reference != null || geometry != null)
+                                volumeRail(Modifier.align(Alignment.CenterHorizontally), 125.dp, false, true)
                         }
                     }
                 }
@@ -605,9 +606,9 @@ internal fun WatchNowPlayingPage(
                         onLeft = onMenu, clockDescription = { "$it, $topLabel" },
                         onScrollToTop = { if (isPresentedNow()) listState.requestScrollToItem(0) }, centeredClock = true)
                     // Both shapes retain the original volume-button origin; only the capsule extends down.
-                    if (showVolumeButton || volumeMode) volumeRail(
+                    volumeRail(
                         Modifier.absoluteOffset((pageWidth.value - reference.menuLeft - 48f).dp, reference.menuTop.dp),
-                        referenceRailHeight, round)
+                        referenceRailHeight, round, true)
                 }
             }
         }

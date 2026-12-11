@@ -59,6 +59,19 @@ interface LibraryDao {
         io.github.onlinemo.meloxwatch.data.playlists.PlaylistGenerationEntity::class,
         io.github.onlinemo.meloxwatch.data.playlists.PlaylistMemberEntity::class])
     fun observePresentationMeta(query: RoomRawQuery): Flow<LibraryMetaEntity?>
+    /** Invalidation is a cue to compare the current source, not permission to reopen its file. */
+    @RawQuery(observedEntities = [LibraryMetaEntity::class, LibrarySourceEntity::class, LibraryGrantEntity::class,
+        LibraryLocationEntity::class, LibraryLocationVersionEntity::class, LibraryTrackLocationEntity::class,
+        LibraryTrackVersionEntity::class, LibraryAliasEntity::class, LibraryAliasVersionEntity::class,
+        LibraryNodeEntity::class, LibraryNodeVersionEntity::class,
+        io.github.onlinemo.meloxwatch.data.lyrics.store.LyricsTrackPreferencesEntity::class,
+        io.github.onlinemo.meloxwatch.data.cue.CueDocumentEntity::class,
+        io.github.onlinemo.meloxwatch.data.cue.CueGroupVersionEntity::class,
+        io.github.onlinemo.meloxwatch.data.cue.CueNativeSegmentEntity::class,
+        io.github.onlinemo.meloxwatch.data.cue.CueAliasEntity::class,
+        io.github.onlinemo.meloxwatch.data.cue.CueAliasVersionEntity::class,
+        io.github.onlinemo.meloxwatch.data.cue.CueAliasSegmentEntity::class])
+    fun observeLyricsSourceChanges(query: RoomRawQuery): Flow<Long>
     @RawQuery suspend fun favoriteSnapshot(query: RoomRawQuery): LibraryFavoriteSnapshot?
     @RawQuery suspend fun favoriteRows(query: RoomRawQuery): List<LibraryFavoriteRecord>
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertMeta(value: LibraryMetaEntity): Long
