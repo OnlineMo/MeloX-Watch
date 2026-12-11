@@ -57,7 +57,7 @@ class AppliedThemeResourcesTest {
         val installed = install(Fixture.packageOf(assets = listOf(picture) + icons,
             icons = ThemeIconRole.entries.associate { it.name.lowercase(java.util.Locale.ROOT) to it.name.lowercase(java.util.Locale.ROOT) }))
         val resources = AppliedThemeResources(installed.directory, installed.io, installed.owner)
-        val backgrounds = List(3) { resources.loadImage(installed.snapshot, picture.id, 32) }
+        val backgrounds = List(3) { resources.loadImage(installed.snapshot, picture.id, 32) }.toMutableList()
         var visible = true
         val memory = WatchPlaybackVisualMemory { visible }
         val scope = installed.snapshot to 32
@@ -87,6 +87,9 @@ class AppliedThemeResourcesTest {
                     assertFalse(fresh.displaySettled)
                     memory.iconScope(scope, pending = !fresh.displaySettled)
                     assertSame(held, memory.iconForMotion(ThemeIconRole.PLAY))
+                    // The shared-atlas check fills four slots; the successor needs one free display lease.
+                    backgrounds.removeAt(backgrounds.lastIndex).close()
+                    assertEquals(backgrounds.size + 1, installed.owner.usage().leases)
                     fresh.load()
                     assertTrue(fresh.displaySettled)
                     assertTrue(fresh.displayReady)
@@ -113,7 +116,7 @@ class AppliedThemeResourcesTest {
             bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
             damaged.writeBytes(bytes)
             Fixture.expectSuspending(ThemeIssue.INTEGRITY_FAILED) { resources.loadIcons(installed.snapshot, 32) }
-            assertEquals(4, installed.owner.usage().leases)
+            assertEquals(backgrounds.size + 1, installed.owner.usage().leases)
             val failed = WatchThemeIconPresentation(resources, installed.io, installed.snapshot, 32) { visible }
             try {
                 failed.bind { visible }
@@ -125,7 +128,7 @@ class AppliedThemeResourcesTest {
                 memory.iconScope(scope, pending = !failed.displaySettled)
                 assertNull(memory.iconForMotion(ThemeIconRole.PLAY))
             } finally { failed.releaseMemory(); failed.cancelRetiredWork() }
-            assertEquals(3, installed.owner.usage().leases)
+            assertEquals(backgrounds.size, installed.owner.usage().leases)
         } finally { memory.close(); backgrounds.forEach { it.close() }; installed.owner.trimUnused() }
         assertEquals(0, installed.owner.usage().leases)
         assertEquals(0L, installed.owner.usage().occupiedBytes)

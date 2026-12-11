@@ -191,7 +191,10 @@ class ProbeFontPickerReturnHostTest {
                             install = failedSlot::install) { host -> SideEffect { failedHost.set(host) } }
                     }
                 }
-                compose.waitUntil(5_000L) { failedHost.get()?.displaySettled == true }
+                compose.waitUntil(5_000L) {
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    failedHost.get()?.displaySettled == true
+                }
                 assertEquals(LyricsFontIssue.SOURCE_UNAVAILABLE, failedHost.get()?.coverageIssue)
                 assertTrue(checkNotNull(nativeRead.get()).isCancelled)
                 assertNull(failedHost.get()?.state?.original?.font?.typeface)
@@ -200,6 +203,7 @@ class ProbeFontPickerReturnHostTest {
                     failedEpoch.value = Any()
                 }
                 compose.waitUntil(5_000L) {
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
                     failedHost.get()?.displaySettled == true && failedHost.get()?.coverageIssue == LyricsFontIssue.BUSY
                 }
                 assertTrue(failedHost.get()?.state?.isBusy == true)

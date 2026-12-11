@@ -357,6 +357,8 @@ class WatchPickedAudioFlowTest {
             assertNull(volume.state.value.snapshot)
             visible = true
         }
+        // This direct content fixture has no outer page focus host; deliver its fresh return callback.
+        compose.runOnIdle { model.setPlaybackInputFocused(ProbePage.PLAYBACK, true, true) }
         await { model.playbackVolumeMode.value && !model.playbackVolumeReturnPending.value && volume.state.value.readPending }
         compose.waitForIdle()
         compose.onNodeWithText(forty).assertIsDisplayed()
