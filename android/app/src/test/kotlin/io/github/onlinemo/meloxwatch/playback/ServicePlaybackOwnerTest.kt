@@ -258,6 +258,27 @@ class ServicePlaybackOwnerTest {
             assertEquals(PlaybackRouteSessionState(), owner.routeState.value)
             assertFalse(queues.sessionPlayer.playWhenReady)
         }
+        // Finish the original engine before constructing another owner with an already saved choice.
+        owner.close()
+        idleMain()
+        owner.awaitClosed()
+        val application: Application = RuntimeEnvironment.getApplication()
+        val savedSystem = MutablePreferences().apply { publish(PlaybackBackendKind.SYSTEM_MEDIA_PLAYER) }
+        val startup = ServicePlaybackOwner(application, scope, savedSystem, LocalProviderIo(),
+            ensureForeground = { throw AssertionError("Saved startup remains paused") },
+            onFailure = { throw AssertionError("Saved startup must create its chosen engine: $it") })
+        try {
+            assertEquals(PlaybackBackendKind.SYSTEM_MEDIA_PLAYER, startup.state.value.actualBackend)
+            assertEquals(1L, startup.state.value.generation)
+            assertTrue(startup.initialPlayer is SystemMediaPlayerAdapter)
+            assertSame(startup.initialPlayer, startup.initialOperations.player)
+            assertFalse(startup.initialPlayer.playWhenReady)
+            assertFalse(startup.requestPlay())
+        } finally {
+            startup.close()
+            idleMain()
+            startup.awaitClosed()
+        }
     }
 
     @Test

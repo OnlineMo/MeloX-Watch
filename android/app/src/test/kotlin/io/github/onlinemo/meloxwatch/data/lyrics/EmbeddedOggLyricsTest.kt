@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -203,12 +204,17 @@ class EmbeddedOggLyricsTest {
         assertEquals(0, result.defaultCandidate!!.document.timeline.position(1_000L)!!.anchorIndex)
     }
 
-    @Test fun emptyLyricsAndAbsentLyricsAreCompleteMetadataWithoutAChosenSource() = runBlocking {
+    @Test fun emptyLyricsAreChosenWhileAbsentLyricsRemainWithoutASource() = runBlocking {
         for (fields in listOf(emptyList(), listOf(binary.lyrics("")))) {
             val result = readEmbedded(ogg.vorbis(fields))
             assertTrue(result.metadataComplete)
-            assertNull(result.defaultCandidate)
-            if (fields.isNotEmpty()) assertEquals(LyricsKind.EMPTY, result.candidates.single().document.kind)
+            if (fields.isEmpty()) {
+                assertNull(result.defaultCandidate)
+            } else {
+                val candidate = result.candidates.single()
+                assertEquals(LyricsKind.EMPTY, candidate.document.kind)
+                assertSame(candidate, result.defaultCandidate)
+            }
         }
     }
 

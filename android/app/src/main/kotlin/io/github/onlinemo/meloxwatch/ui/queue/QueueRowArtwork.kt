@@ -101,7 +101,7 @@ internal fun QueueRowArtwork(
             try {
                 // Cached artist text is not authorization: resolve the exact location/content again for images.
                 val selected = checkNotNull(location)
-                val descriptor = app.library.resolveLocalRead(entry.trackKey, selected.locationId, selected.contentRevision)
+                val descriptor = app.resolvePlaybackRead(entry.trackKey, selected.locationId, selected.contentRevision)
                 currentCoroutineContext().ensureActive()
                 held = app.artworks.acquire(descriptor, path, targetPx, ArtworkPriority.VISIBLE)
                 currentCoroutineContext().ensureActive()

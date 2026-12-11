@@ -1,0 +1,22 @@
+[
+  {
+    "tag_name": "preview-0.0.1",
+    "html_url": "https://github.com/OnlineMo/MeloX-Watch/releases/tag/preview-0.0.1",
+    "draft": false,
+    "prerelease": true,
+    "user": {
+      "login": "github-actions[bot]",
+      "type": "Bot"
+    },
+    "body": "合成首预览；设备与正式发布验收保持独立。\n\n<details><summary>完整来源与核验信息</summary>\n\n```json\n{\n  \"schema_version\": 1,\n  \"kind\": \"watch-test-preview\",\n  \"preview_version\": \"0.0.1\",\n  \"tag\": \"preview-0.0.1\",\n  \"tag_source_sha\": \"6d82c51e3e537e4d5626104bc0bf8c68c1b2d271\",\n  \"source_sha\": \"1111111111111111111111111111111111111111\",\n  \"tree_sha\": \"2222222222222222222222222222222222222222\",\n  \"build_sha\": \"1111111111111111111111111111111111111111\",\n  \"run_id\": 7,\n  \"run_attempt\": 1,\n  \"artifact_id\": 9,\n  \"archive_sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n  \"build_manifest_sha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\n  \"unsigned_artifact_id\": 8,\n  \"unsigned_archive_sha256\": \"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\n  \"watch\": {\n    \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"bytes\": 31002837,\n    \"asset\": \"MeloX-Watch-preview.apk\",\n    \"certificate_sha256\": \"ebc8227eb1ed5f7a1cda29d28bbd44a6b03d11aa46b9af9e607ef200166597ef\",\n    \"abis\": [\n      \"arm64-v8a\",\n      \"x86_64\"\n    ],\n    \"identity\": {\n      \"package\": \"io.github.onlinemo.meloxwatch.dev\",\n      \"version_name\": \"0.0.1\",\n      \"version_code\": \"1\",\n      \"debuggable\": true,\n      \"profileable\": false\n    }\n  },\n  \"publication_scope\": [\n    \"watch\"\n  ],\n  \"signing_kind\": \"stable-debug\",\n  \"device_acceptance\": \"PENDING\",\n  \"full_128_256_acceptance\": \"PENDING\",\n  \"formal_candidate_approval\": \"NOT_GRANTED\",\n  \"native_companion_asset\": \"EXCLUDED\"\n}\n```\n</details>\n\n<!-- TEST-PREVIEW-01-LATEST source=1111111111111111111111111111111111111111 run=7 attempt=1 sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->\n",
+    "assets": [
+      {
+        "name": "MeloX-Watch-preview.apk",
+        "state": "uploaded",
+        "size": 31002837,
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "browser_download_url": "https://github.com/OnlineMo/MeloX-Watch/releases/download/preview-0.0.1/MeloX-Watch-preview.apk"
+      }
+    ]
+  }
+]

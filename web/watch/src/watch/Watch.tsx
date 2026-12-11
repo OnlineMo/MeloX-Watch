@@ -396,6 +396,7 @@ export function Watch({ shape, scale, dp }: { shape: Shape; scale: number; dp: D
   const aod = useStore((s) => s.settings.aod);
   const theater = useStore((s) => s.settings.theater);
   const lowPower = useStore((s) => s.lowPower);
+  const dynamicBlurEnabled = useStore((s) => s.settings.dynamicBlurEnabled);
   const notice = useStore((s) => s.notice);
 
   const live = useRef({ navState, npPage, face, cc, torch, locked, sleep, volMode });
@@ -703,6 +704,7 @@ export function Watch({ shape, scale, dp }: { shape: Shape; scale: number; dp: D
               className="mx-screen"
               data-shape={shape}
               data-lp={lowPower || undefined}
+              data-blur-off={!dynamicBlurEnabled || undefined}
               data-sleep={sleep ? (aod && !theater && !lowPower ? "aod" : "off") : undefined}
               style={{ left: g.bezel, top: g.bezel, width: g.sw, height: g.sh, "--art": `${art}px`, "--art-top": `${artTop}px`, "--sw": `${g.sw}px`, "--side-b": `${sideB}px` } as CSSProperties}
             >

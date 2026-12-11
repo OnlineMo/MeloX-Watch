@@ -1359,7 +1359,7 @@ class ProbeViewModel(
         val extras = active?.sessionExtras
         val navigation = extras?.let(QueueNavigationSessionState::fromSessionExtras)
         val backend = extras?.let(PlaybackBackendState::fromSessionExtras)
-        // Child slider focus remains in this page. Rotary dispatch independently requires direct focus.
+        // Non-editable playback child controls retain page input focus and its admitted rotary scope.
         val available = isForeground && windowFocused && windowPresented && playbackInputFocused && !pageMotionBlocked &&
             state.page == ProbePage.PLAYBACK && !playbackListHasPriority && active?.isConnected == true &&
             navigation?.sessionId != null && backend?.actualBackend != null && backend.switching != true &&

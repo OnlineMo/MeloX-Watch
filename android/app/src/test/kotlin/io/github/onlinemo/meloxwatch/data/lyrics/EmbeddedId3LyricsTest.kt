@@ -4,7 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -39,6 +39,24 @@ class EmbeddedId3LyricsTest {
         assertEquals(listOf("星空", "音乐"), result.defaultCandidate!!.document.sourceLines.map { it.text })
         assertEquals("", result.defaultCandidate!!.source.descriptor)
         assertEquals(EmbeddedLyricsWireEncoding.UTF16_BOM, result.defaultCandidate!!.source.wireEncoding)
+        val text = "[00:01.000]synthetic\n[00:02.000]文字"
+        for (version in listOf(3, 4)) {
+            val payload = binary.join(byteArrayOf(1), "   ".toByteArray(Charsets.US_ASCII),
+                byteArrayOf(0xff.toByte(), 0xfe.toByte(), 0, 0),
+                byteArrayOf(0xff.toByte(), 0xfe.toByte()), text.toByteArray(Charsets.UTF_16LE))
+            val tagged = binary.id3(
+                binary.frame("APIC", ByteArray(300_000) { 0x5a.toByte() }, version),
+                binary.frame("USLT", payload, version), version = version, padding = ByteArray(32))
+            val blankLanguage = readEmbedded(tagged)
+            val selected = checkNotNull(blankLanguage.defaultCandidate)
+            assertTrue(blankLanguage.metadataComplete)
+            assertTrue(blankLanguage.diagnostics.isEmpty())
+            assertEquals("und", selected.source.language)
+            assertEquals("", selected.source.descriptor)
+            assertEquals(LyricsKind.PLAIN_TEXT, selected.document.kind)
+            assertEquals(text.split('\n'), selected.document.sourceLines.map { it.text })
+            assertEquals(0, selected.document.timeline.size)
+        }
     }
 
     @Test fun utf16BigEndianBomDescriptorAndBodyKeepTheDeclaredSource() = runBlocking {
@@ -70,7 +88,7 @@ class EmbeddedId3LyricsTest {
         val result = readEmbedded(binary.id3(binary.frame("USLT", binary.uslt("", encoding = 1, terminateBody = true))))
         assertTrue(result.metadataComplete)
         assertEquals(LyricsKind.EMPTY, result.candidates.single().document.kind)
-        assertNull(result.defaultCandidate)
+        assertSame(result.candidates.single(), result.defaultCandidate)
     }
 
     @Test fun utf16FieldByteOrderCannotChangeBetweenDescriptorAndBody() = runBlocking {
@@ -106,7 +124,10 @@ class EmbeddedId3LyricsTest {
     @Test fun missingDescriptorTerminatorAndInvalidLanguageAreBoundedFailures() = runBlocking {
         val missing = binary.join(byteArrayOf(0), "engdescription".toByteArray())
         assertEmbeddedCandidateFailure(readEmbedded(binary.id3(binary.frame("USLT", missing))), EmbeddedLyricsIssue.INVALID_TEXT)
-        assertEmbeddedCandidateFailure(readEmbedded(binary.id3(binary.frame("USLT", binary.uslt("text", language = "e1g")))), EmbeddedLyricsIssue.INVALID_LANGUAGE)
+        for (language in listOf("e1g", "e g", "  e", "e  ", "\u0000\u0000\u0000")) {
+            assertEmbeddedCandidateFailure(readEmbedded(binary.id3(binary.frame("USLT",
+                binary.uslt("text", language = language)))), EmbeddedLyricsIssue.INVALID_LANGUAGE)
+        }
     }
 
     @Test fun distinctLanguageOrDescriptionSourcesRemainAvailableAndOrdered() = runBlocking {

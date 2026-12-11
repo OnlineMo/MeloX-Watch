@@ -42,16 +42,64 @@ data class ProjectReleaseSummary(
     val notes: String,
     val prerelease: Boolean,
     val sourceSha: String,
-    val snapshotSha: String,
+    val snapshotSha: String?,
     val watchApkSha256: String,
-    val phoneApkSha256: String,
+    val phoneApkSha256: String?,
+    val preview: ProjectPreviewIdentity? = null,
 )
+
+data class ProjectPreviewIdentity(
+    val previewVersion: String,
+    val tagSourceSha: String,
+    val buildSha: String,
+    val runId: Long,
+    val runAttempt: Long,
+    val artifactId: Long,
+    val certificateSha256: String,
+)
+
+enum class ProjectUpdateComparison { AVAILABLE, CURRENT, DIFFERENT_PREVIEW, UNKNOWN_PREVIEW }
+
+internal data class ProjectUpdateCheck(val release: ProjectReleaseSummary, val comparison: ProjectUpdateComparison) {
+    val hasUpdate: Boolean get() = comparison == ProjectUpdateComparison.AVAILABLE ||
+        comparison == ProjectUpdateComparison.DIFFERENT_PREVIEW
+}
+
+/** SHA 不提供时间顺序；同版预览只比较实际 APK 字节，不把差异称为更新版本。 */
+internal fun comparePreviewBuild(
+    release: ProjectReleaseSummary,
+    current: AppVersion,
+    installedApkSha256: String?,
+): ProjectUpdateComparison {
+    require(release.preview != null)
+    val next = checkNotNull(ProjectVersion.parse(release.version.name))
+    val previous = checkNotNull(ProjectVersion.parse(current.name))
+    if (next < previous || release.version.code < current.code) throw ProjectUpdateException(ProjectUpdateIssue.DOWNGRADE)
+    if ((next == previous) != (release.version.code == current.code)) {
+        throw ProjectUpdateException(ProjectUpdateIssue.INVALID_RELEASE)
+    }
+    val knownHash = installedApkSha256?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+    if (release.version != current) {
+        if (knownHash == release.watchApkSha256) throw ProjectUpdateException(ProjectUpdateIssue.INVALID_RELEASE)
+        return ProjectUpdateComparison.AVAILABLE
+    }
+    return when (knownHash) {
+        null -> ProjectUpdateComparison.UNKNOWN_PREVIEW
+        release.watchApkSha256 -> ProjectUpdateComparison.CURRENT
+        else -> ProjectUpdateComparison.DIFFERENT_PREVIEW
+    }
+}
 
 sealed interface ProjectUpdateState {
     data object Idle : ProjectUpdateState
     data object Checking : ProjectUpdateState
     data object Cancelled : ProjectUpdateState
-    data class Checked(val release: ProjectReleaseSummary, val hasUpdate: Boolean, val checkedAtEpochMs: Long) : ProjectUpdateState
+    data class Checked(
+        val release: ProjectReleaseSummary,
+        val hasUpdate: Boolean,
+        val checkedAtEpochMs: Long,
+        val comparison: ProjectUpdateComparison = if (hasUpdate) ProjectUpdateComparison.AVAILABLE else ProjectUpdateComparison.CURRENT,
+    ) : ProjectUpdateState
     data class Failed(val issue: ProjectUpdateIssue, val checkedAtEpochMs: Long) : ProjectUpdateState
 }
 
@@ -64,4 +112,10 @@ object ProjectChannels {
     const val WATCH_PACKAGE = "io.github.onlinemo.meloxwatch"
     const val PHONE_PACKAGE = "io.github.onlinemo.meloxwatch.companion"
     const val RELEASE_CERTIFICATE_SHA256 = "71efe629047abc6a3149a22ddb305d0dce0d2d1012b9e8a054921a121981d188"
+    const val WATCH_PREVIEW_PACKAGE = "io.github.onlinemo.meloxwatch.dev"
+    const val FIRST_PREVIEW_VERSION = "0.0.1"
+    const val FIRST_PREVIEW_TAG = "preview-0.0.1"
+    const val FIRST_PREVIEW_SOURCE_SHA = "6d82c51e3e537e4d5626104bc0bf8c68c1b2d271"
+    const val FIRST_PREVIEW_ASSET_NAME = "MeloX-Watch-preview.apk"
+    const val PREVIEW_CERTIFICATE_SHA256 = "ebc8227eb1ed5f7a1cda29d28bbd44a6b03d11aa46b9af9e607ef200166597ef"
 }

@@ -47,11 +47,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Density
@@ -149,7 +152,7 @@ class WatchLyricsPagePlacementTest {
 
     @Test
     fun ltrRoundPageKeepsTextAndToolbarActionsReachableWithAsymmetricInsets() {
-        assertActualPlacement(LayoutDirection.Ltr)
+        assertActualPlacement(LayoutDirection.Ltr, verifyTerminalStates = true)
     }
 
     @Test
@@ -805,9 +808,10 @@ class WatchLyricsPagePlacementTest {
         }
     }
 
-    private fun assertActualPlacement(direction: LayoutDirection) {
+    private fun assertActualPlacement(direction: LayoutDirection, verifyTerminalStates: Boolean = false) {
         val document = runBlocking { LocalLyricsParser().parse("[00:01]$LYRIC\n[00:02]Next".toByteArray()) }
         val identity = LyricsPageIdentity(TrackKey("local", "placement-track"), "queue", "entry", 1L)
+        var content by mutableStateOf<LyricsPageContent>(LyricsPageContent.Ready(document))
         var captured: WindowSnapshot? = null
         var backCalls = 0
         var settingsCalls = 0
@@ -825,7 +829,7 @@ class WatchLyricsPagePlacementTest {
                     }
                     SideEffect { captured = snapshot }
                     MaterialTheme {
-                        WatchLyricsPage(identity, LyricsPageContent.Ready(document), 1_000L, 60_000L,
+                        WatchLyricsPage(identity, content, 1_000L, 60_000L,
                             ScreenShape.ROUND, visible = true,
                             options = LyricsDisplayOptions(alignment = LyricsAlignment.START), canSeek = true,
                             onPreviewPlayFromLine = { previews += it }, onBack = { backCalls++ },
@@ -892,6 +896,32 @@ class WatchLyricsPagePlacementTest {
             assertEquals(identity, previews.single().identity)
             assertEquals(document.documentId, previews.single().target.documentId)
             assertEquals(1_000L, previews.single().target.mediaPositionMs)
+        }
+        if (verifyTerminalStates) {
+            val empty = runBlocking { LocalLyricsParser().parse(ByteArray(0)) }
+            val states = listOf(
+                LyricsPageContent.Missing to R.string.lyrics_status_local_missing,
+                LyricsPageContent.Ready(empty) to R.string.lyrics_empty,
+                LyricsPageContent.Failed(LyricsPageFailure.READ_FAILED) to R.string.lyrics_read_failed,
+            )
+            for ((index, terminal) in states.withIndex()) {
+                compose.runOnIdle { content = terminal.first }
+                compose.waitForIdle()
+                // The inset fallback keeps its header at index zero; compose the status body before finding descendants.
+                compose.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+                compose.onNodeWithText(hostActivity.getString(terminal.second)).performScrollTo().assertIsDisplayed()
+                val retry = hostActivity.getString(R.string.lyrics_retry)
+                compose.onNodeWithText(retry).assertDoesNotExist()
+                compose.onNodeWithContentDescription(retry).assertDoesNotExist()
+                val action = compose.onNodeWithText(hostActivity.getString(R.string.lyrics_settings))
+                    .performScrollTo().assertIsDisplayed()
+                assertInside(viewport, bounds(action))
+                action.performTouchInput { click() }
+                compose.runOnIdle {
+                    assertEquals(index + 2, settingsCalls)
+                    assertEquals(1, previews.size)
+                }
+            }
         }
     }
 

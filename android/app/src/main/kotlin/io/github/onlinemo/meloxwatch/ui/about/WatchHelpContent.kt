@@ -11,6 +11,7 @@ import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.about.DiagnosticCode
 import io.github.onlinemo.meloxwatch.data.about.ProjectChannels
 import io.github.onlinemo.meloxwatch.data.about.ProjectUpdateIssue
+import io.github.onlinemo.meloxwatch.data.about.ProjectUpdateComparison
 import io.github.onlinemo.meloxwatch.data.about.ProjectUpdateState
 import io.github.onlinemo.meloxwatch.model.PrivacyNoticeChoice
 import io.github.onlinemo.meloxwatch.model.HelpPreferenceLimits
@@ -75,6 +76,7 @@ internal fun LazyListScope.watchHelpContent(
             text("help:core-local", R.string.help_local_title, R.string.help_local_body)
             text("help:core-permission", R.string.help_permissions_title, R.string.help_permissions_body)
             text("help:core-background", R.string.help_background_title, R.string.help_background_body)
+            text("help:core-volume", R.string.help_volume_title, R.string.help_volume_body)
             text("help:core-formats", R.string.help_formats_title, R.string.help_formats_body)
             watchAudioFormatsContent(state, model)
             text("help:core-files", R.string.help_files_title, R.string.help_files_body)
@@ -206,7 +208,12 @@ private fun LazyListScope.updates(state: AboutUiState, model: AboutViewModel, on
         }
         is ProjectUpdateState.Checked -> {
             item("help:update-result") {
-                WatchText(stringResource(if (status.hasUpdate) R.string.help_update_available else R.string.help_update_current,
+                val label = when (status.comparison) {
+                    ProjectUpdateComparison.DIFFERENT_PREVIEW -> R.string.help_update_preview_different
+                    ProjectUpdateComparison.UNKNOWN_PREVIEW -> R.string.help_update_preview_unknown
+                    else -> if (status.hasUpdate) R.string.help_update_available else R.string.help_update_current
+                }
+                WatchText(stringResource(label,
                     status.release.version.name), primary = true)
                 WatchText(timestamp(status.checkedAtEpochMs))
                 if (status.release.prerelease) WatchText(stringResource(R.string.help_update_prerelease))

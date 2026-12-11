@@ -23,6 +23,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26], manifest = Config.NONE)
@@ -50,21 +51,33 @@ class LocalArtworkRepositoryTest {
         assertEquals(1, provider.thumbnailReads)
     }
 
-    @Test fun missingSystemThumbnailFallsBackToBoundedLocalExtractionAndDiskRemainsUsable() = runBlocking {
+    @Test
+    @Config(sdk = [30])
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun missingSystemThumbnailFallsBackToBoundedLocalExtractionAndDiskRemainsUsable() = runBlocking {
         val audio = File(temporary.root, "audio.mp3").apply { writeBytes(embeddedPng(png(10, 5))) }
-        val provider = fixtureAudioProvider("fallback-covers", audio)
-        val repository = repository()
-        val descriptor = fixtureDescriptor("fallback-covers", audio)
-        repository.acquire(descriptor, ArtworkReadPath.SYSTEM_THUMBNAIL)!!.close()
-        assertEquals(1, provider.thumbnailReads)
-        assertEquals(3, provider.audioReads)
-        repository.trimUnused()
-        provider.denied = true
-        val cached = repository.acquire(descriptor, ArtworkReadPath.SYSTEM_THUMBNAIL)
-        assertNotNull(cached)
-        cached!!.close()
-        assertEquals(1, provider.thumbnailReads)
-        assertEquals(3, provider.audioReads)
+        val empty = File(temporary.root, "empty.png").apply { writeBytes(byteArrayOf()) }
+        val malformed = File(temporary.root, "malformed.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        listOf(null, empty, malformed).forEachIndexed { index, thumbnail ->
+            val authority = "fallback-covers-$index"
+            val provider = fixtureAudioProvider(authority, audio).apply { this.thumbnail = thumbnail }
+            val repository = repository()
+            val descriptor = fixtureDescriptor(authority, audio)
+            // Real decoding must reject corrupt typed bytes instead of synthesizing a legacy placeholder bitmap.
+            repository.acquire(descriptor, ArtworkReadPath.SYSTEM_THUMBNAIL)!!.use { image ->
+                assertEquals("fallback variant $index must display the embedded cover width", 10, image.bitmap.width)
+                assertEquals("fallback variant $index must display the embedded cover height", 5, image.bitmap.height)
+            }
+            assertEquals(1, provider.thumbnailReads)
+            assertEquals(3, provider.audioReads)
+            repository.trimUnused()
+            provider.denied = true
+            val cached = repository.acquire(descriptor, ArtworkReadPath.SYSTEM_THUMBNAIL)
+            assertNotNull(cached)
+            cached!!.close()
+            assertEquals(1, provider.thumbnailReads)
+            assertEquals(3, provider.audioReads)
+        }
     }
 
     @Test fun missingCoverIsBoundedlyCachedAndExplicitRefreshTriesAgain() = runBlocking {

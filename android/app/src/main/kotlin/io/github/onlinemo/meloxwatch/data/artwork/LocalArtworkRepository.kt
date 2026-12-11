@@ -106,11 +106,17 @@ class LocalArtworkRepository(
                 val verified = validate(descriptor)
                 decoded = provider {
                     io.read(abandoned = { it?.close() }) { signal ->
-                        val encoded = when (path) {
-                            ArtworkReadPath.SYSTEM_THUMBNAIL -> sourceReader.thumbnail(verified, targetPx, signal)
-                                ?: sourceReader.embedded(verified, signal)
-                            ArtworkReadPath.LOCAL_EXTRACT -> sourceReader.embedded(verified, signal)
-                        } ?: return@read null
+                        if (path == ArtworkReadPath.SYSTEM_THUMBNAIL) {
+                            try {
+                                sourceReader.thumbnail(verified, targetPx, signal)?.let { thumbnail ->
+                                    return@read decodeOwned(thumbnail.bytes, targetPx, signal, thumbnail.orientation)
+                                }
+                            } catch (error: ArtworkException) {
+                                // An empty/non-image typed stream is unavailable; permission, cancellation and budgets still fail.
+                                if (error.issue !in setOf(ArtworkIssue.NO_ARTWORK, ArtworkIssue.INVALID_IMAGE)) throw error
+                            }
+                        }
+                        val encoded = sourceReader.embedded(verified, signal) ?: return@read null
                         decodeOwned(encoded.bytes, targetPx, signal, encoded.orientation)
                     }
                 }

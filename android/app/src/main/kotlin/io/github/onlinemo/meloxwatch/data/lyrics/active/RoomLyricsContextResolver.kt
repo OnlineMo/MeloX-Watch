@@ -25,6 +25,7 @@ data class LocalLyricsContext(
     val audio: LocalReadDescriptor,
     val siblingScope: LyricsSiblingScope?,
     val cueReference: LocalCueReference? = null,
+    val directPlayback: Boolean = false,
 )
 
 data class LibraryLyricsContext(val local: LocalLyricsContext, val trackVersionId: String)
@@ -35,9 +36,20 @@ class RoomLyricsContextResolver(
     private val library: RoomLocalLibraryRepository,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
     private val cueReadValidator: (suspend (LocalReadDescriptor) -> LocalReadDescriptor)? = null,
+    private val directRead: suspend (QueueEntry) -> LocalReadDescriptor? = { null },
+    private val directCurrent: suspend (LocalReadDescriptor) -> Boolean = { false },
 ) {
-    suspend fun resolve(entry: QueueEntry): LocalLyricsContext =
-        resolve(entry.trackKey, entry.location, entry.cueReference)
+    suspend fun resolve(entry: QueueEntry): LocalLyricsContext {
+        val direct = directRead(entry)
+        if (direct != null) {
+            if (direct.trackKey != entry.trackKey || direct.location != entry.location || entry.cueReference != null) {
+                fail(LibraryIssue.SOURCE_CHANGED)
+            }
+            // A granted single document has no parent-directory authorization or indexed relationships.
+            return LocalLyricsContext(direct, null, directPlayback = true)
+        }
+        return resolve(entry.trackKey, entry.location, entry.cueReference)
+    }
 
     /** A Library selection proves its own row; it never borrows or creates a playback instance. */
     suspend fun resolveLibrary(track: LibraryTrack): LibraryLyricsContext {
@@ -104,6 +116,7 @@ class RoomLyricsContextResolver(
     /** Re-resolve the registered source fence; physical access/content still needs Android validation. */
     suspend fun isCurrent(context: LocalLyricsContext): Boolean {
         val expected = context.audio
+        if (context.cueReference == null && directCurrent(expected)) return true
         val observed = try {
             if (context.cueReference != null) {
                 val read = library.resolveCueRead(expected.trackKey, context.cueReference)

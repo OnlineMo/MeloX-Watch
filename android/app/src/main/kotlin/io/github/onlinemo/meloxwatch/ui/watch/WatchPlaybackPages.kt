@@ -525,11 +525,14 @@ internal fun WatchNowPlayingPage(
                 snapshotFlow { geometry == null || listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0 }
                     .distinctUntilChanged().collect { currentPriorityCallback(it) }
             }
-            // One focus scope includes the fixed volume controls and the scrolling page.
+            // This playback scope contains buttons/sliders and no editable text. Child focus
+            // keeps page rotary ownership; a rejected playback intent must not move the list.
             val pageWidth = maxWidth
             val pageHeight = maxHeight
-            Box(Modifier.fillMaxSize().watchRotaryInput(visible, "playback", onInputFocus) { event ->
-                if (!listHasPriority && onRotaryPlayback(event)) true else scrollRotary(event)
+            Box(Modifier.fillMaxSize().watchRotaryInput(visible, "playback", onInputFocus,
+                nonTextPlayback = true) { event ->
+                if (!isPresentedNow()) false
+                else if (listHasPriority) scrollRotary(event) else onRotaryPlayback(event)
             }) {
                 LazyColumn(Modifier.fillMaxSize().watchToastBackdropChanges().watchIdleBodyDraw(visible), state = listState,
                     contentPadding = PaddingValues(top = if (geometry == null) before else 0.dp,

@@ -73,6 +73,7 @@ class EmbeddedLyricsReadResult internal constructor(
     /** Within each capability, metadata source order wins; no guessed language preference. */
     val defaultCandidate: EmbeddedLyricsCandidate? = candidates.firstOrNull { it.document.kind == LyricsKind.SYNCHRONIZED }
         ?: candidates.firstOrNull { it.document.kind == LyricsKind.PLAIN_TEXT }
+        ?: candidates.firstOrNull { it.document.kind == LyricsKind.EMPTY }
 }
 
 internal class EmbeddedLyricsReadException(val issue: EmbeddedLyricsIssue) : Exception(issue.name)

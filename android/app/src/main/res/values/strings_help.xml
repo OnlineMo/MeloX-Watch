@@ -20,6 +20,8 @@
     <string name="help_permissions_body">Grant access only to the files or folders you select. Access to one audio file does not include nearby lyrics. Select the source again when access expires. Cancelled scans and temporarily unavailable sources preserve the library. Library explains available options when the device has no file picker.</string>
     <string name="help_background_title">Playback in the background</string>
     <string name="help_background_body">The media service continues playback when you leave a page or turn off the screen. Headphone disconnection or an unsafe output pauses playback. Changing backend saves the position and releases the previous player, then restores paused. Check system app and media permissions if the device restricts background playback.</string>
+    <string name="help_volume_title">Volume without a crown</string>
+    <string name="help_volume_body">Open the player menu, then Settings → Audio and effects → Media volume. Drag an available slider and release to confirm, or tap an available Lower media volume or Raise media volume button. Follow the messages on the page. These touch controls also work while paused and do not require rotary controls.</string>
     <string name="help_formats_title">Files and playback backends</string>
     <string name="help_formats_body">The rows below distinguish actual containers and encodings, implemented paths and saved observations. A filename, media-type label or installed decoder list does not establish support. Local playback performs no automatic online conversion and preserves the original audio.</string>
     <string name="help_files_title">Managing files</string>
@@ -44,6 +46,8 @@
     <string name="help_update_checking">Checking project release records…</string>
     <string name="help_update_available">Version %1$s is available</string>
     <string name="help_update_current">You are on version %1$s</string>
+    <string name="help_update_preview_different">A different preview build of %1$s is published</string>
+    <string name="help_update_preview_unknown">Preview %1$s is verified; the installed build could not be compared</string>
     <string name="help_update_prerelease">This is a prerelease.</string>
     <string name="help_update_release_page">Open project release page</string>
     <string name="help_update_check">Check for updates</string>

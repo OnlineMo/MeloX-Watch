@@ -26,6 +26,13 @@ internal class EmbeddedId3TextDecoder(
     fun language(cursor: EmbeddedLyricsCursor): String {
         if (cursor.remaining < 3) embeddedLyricsFailure(EmbeddedLyricsIssue.INVALID_LANGUAGE)
         val start = cursor.position
+        // Some ID3 writers leave only the language field blank. Preserve the lyric body and
+        // normalize this exact placeholder; mixed whitespace and malformed codes stay invalid.
+        if ((0..2).all { cursor.bytes[start + it] == ' '.code.toByte() }) {
+            check()
+            cursor.position += 3
+            return "und"
+        }
         repeat(3) {
             check()
             val character = cursor.byte()

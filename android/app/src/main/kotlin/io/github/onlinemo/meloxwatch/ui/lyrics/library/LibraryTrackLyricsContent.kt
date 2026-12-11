@@ -103,7 +103,6 @@ internal fun LazyListScope.libraryTrackLyricsContent(state: LibraryTrackLyricsSt
             WatchReferenceNote(stringResource(libraryLyricsIssueText(issue))) {
                 WatchReferenceNoteText(stringResource(R.string.watch_library_lyrics_retained))
             }
-            WatchActionRow(stringResource(R.string.watch_library_lyrics_retry), idle, onClick = model::retry)
         }
     }
     state.notice?.let { notice -> item(key = "library-lyrics:notice", contentType = WatchStaticListItem) {
@@ -184,6 +183,7 @@ private fun libraryLyricsIssueText(issue: LyricsLoadIssue): Int = when (issue) {
     LyricsLoadIssue.INPUT_TOO_LARGE, LyricsLoadIssue.READ_LIMIT, LyricsLoadIssue.MEMORY_LIMIT -> R.string.watch_library_lyrics_limit
     LyricsLoadIssue.PARSE_FAILED, LyricsLoadIssue.EMBEDDED_FAILED, LyricsLoadIssue.INVALID_INPUT,
     LyricsLoadIssue.INVALID_READ -> R.string.watch_library_lyrics_invalid
+    LyricsLoadIssue.NO_LYRICS -> R.string.watch_library_lyrics_none
     LyricsLoadIssue.CONTENT_UNKNOWN, LyricsLoadIssue.SOURCE_UNAVAILABLE, LyricsLoadIssue.FILE_MISSING,
-    LyricsLoadIssue.IO_FAILURE, LyricsLoadIssue.NO_LYRICS -> R.string.watch_library_lyrics_unreadable
+    LyricsLoadIssue.IO_FAILURE -> R.string.watch_library_lyrics_unreadable
 }

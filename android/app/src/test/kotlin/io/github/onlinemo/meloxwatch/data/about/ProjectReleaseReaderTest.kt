@@ -89,7 +89,7 @@ class ProjectReleaseReaderTest {
         rejected(ProjectUpdateIssue.INVALID_RELEASE) { published(bytes) }
         val cancelled = kotlinx.coroutines.CancellationException("Fixture cancellation")
         try {
-            ProjectReleaseReader.catalog(fixture("catalog.json")) { throw cancelled }
+            ProjectReleaseReader.catalog(fixture("catalog.json"), checkCancelled = { throw cancelled })
             throw AssertionError("Cancellation was swallowed")
         } catch (failure: kotlinx.coroutines.CancellationException) {
             assertTrue(failure === cancelled)

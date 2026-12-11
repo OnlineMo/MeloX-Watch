@@ -513,7 +513,10 @@ function LyricsPage({ active }: { active: boolean }) {
   const rawSettings = useStore((s) => s.settings);
   const lowPower = useStore((s) => s.lowPower);
   // 省电模式：去掉模糊与辉光，逐字动画限制为 30 帧
-  const st = useMemo(() => (lowPower ? { ...rawSettings, blur: 0, glow: false, wordAnim: "eco" as const } : rawSettings), [rawSettings, lowPower]);
+  const st = useMemo(() => {
+    const visual = rawSettings.dynamicBlurEnabled ? rawSettings : { ...rawSettings, blur: 0, distBlur: 0, glow: false };
+    return lowPower ? { ...visual, blur: 0, glow: false, wordAnim: "eco" as const } : visual;
+  }, [rawSettings, lowPower]);
   const lines = track.lyrics;
   const [hi, setHi] = useState(-1);
   const [vocal, setVocal] = useState(false);

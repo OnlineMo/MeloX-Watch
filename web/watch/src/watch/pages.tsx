@@ -23,7 +23,7 @@ import {
 import { getPosition, player, useCurrentTrack, useStore, type PlayCtx, type Settings } from "../store/store";
 import { store as localStoreRef, useLocal } from "../local/store";
 import { LOCAL_PREFIX, coverFor } from "../data/catalog";
-import { AudioFxGroup, InterfaceGroup, LibraryToolsGroup, LocalSettingsPage, PlaybackBehaviorGroup, renderLocalRoute } from "./localPages";
+import { AudioFxGroup, InterfaceGroup, LibraryToolsGroup, LocalSettingsPage, PlaybackAppearanceGroup, PlaybackBehaviorGroup, renderLocalRoute } from "./localPages";
 
 export const OUTPUTS = [
   { id: "watch", name: "手表扬声器", icon: "watch" },
@@ -847,11 +847,17 @@ function SetPlayback() {
 }
 
 function SetAppearance() {
+  const { shape } = useWatch();
+  const round = shape === "round";
   const s = useStore((st) => st.settings);
   const set = player.setSetting;
   return (
     <Page title="播放器外观">
+      <Sec>进度</Sec>
+      <ToggleRow title="显示进度条" on={s.showProgress} onChange={(v) => set("showProgress", v)} />
+      <Foot>{round ? "圆屏：播放进度沿屏幕边缘的表圈走一圈。" : "方屏：播放进度环绕封面描边一周。"}关闭后，仅在拖动进度时临时显示。</Foot>
       <Sec>背景</Sec>
+      <ToggleRow title="动态模糊" on={s.dynamicBlurEnabled} onChange={(v) => set("dynamicBlurEnabled", v)} />
       <SliderRow label="模糊半径" text={String(Math.round(s.bgBlur))} value={s.bgBlur} min={8} max={32} onChange={(v) => set("bgBlur", v)} />
       <SliderRow label="变暗程度" text={pct(s.bgDim)} value={s.bgDim} min={0.35} max={0.85} onChange={(v) => set("bgDim", v)} />
       <SliderRow label="饱和度" text={pct(s.bgSat)} value={s.bgSat} min={0.5} max={1.5} onChange={(v) => set("bgSat", v)} />
@@ -859,6 +865,11 @@ function SetAppearance() {
       <ToggleRow title="暂停时缩小封面" on={s.shrinkPaused} onChange={(v) => set("shrinkPaused", v)} />
       <ToggleRow title="显示歌手" on={s.showArtist} onChange={(v) => set("showArtist", v)} />
       <ToggleRow title="队列放在歌词右侧" on={s.queueAfterLyrics} onChange={(v) => set("queueAfterLyrics", v)} />
+      <ToggleRow title="显示音量按钮" on={s.volButton} onChange={(v) => set("volButton", v)} />
+      <Foot>
+        轻点音量按钮会{round ? "在表圈上显示音量弧" : "展开音量轨（可直接拖动）"}。若表冠正用于其他操作，会临时切换为调节音量，3 秒无操作后恢复。
+      </Foot>
+      <PlaybackAppearanceGroup />
       <Foot>外观更改会立即应用到正在播放界面；在线与本机曲目共用。</Foot>
       <LayoutNativeSettings />
     </Page>
@@ -913,18 +924,11 @@ function SetControls() {
   return (
     <Page title="播放器控件">
       <Sec>进度</Sec>
-      <ToggleRow title="显示进度条" on={s.showProgress} onChange={(v) => player.setSetting("showProgress", v)} />
-      <Foot>{round ? "圆屏：播放进度沿屏幕边缘的表圈走一圈。" : "方屏：播放进度环绕封面描边一周。"}关闭后，仅在拖动进度时临时显示。</Foot>
       <NativePickerRow id="progressGesture" />
       <Sec>{round ? "数码表冠与表圈" : "数码表冠"}</Sec>
       <RotaryNativeSettings />
       <PickerRow id="crownAction" disabled={!native.rotaryEnabled} />
       <Foot>在“正在播放”页转动{round ? "表冠或旋转表圈" : "表冠"}时执行的操作。</Foot>
-      <Sec>音量</Sec>
-      <ToggleRow title="显示音量按钮" on={s.volButton} onChange={(v) => player.setSetting("volButton", v)} />
-      <Foot>
-        轻点音量按钮会{round ? "在表圈上显示音量弧" : "展开音量轨（可直接拖动）"}。若表冠正用于其他操作，会临时切换为调节音量，3 秒无操作后恢复。
-      </Foot>
       <InterfaceGroup />
     </Page>
   );
