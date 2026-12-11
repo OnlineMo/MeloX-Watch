@@ -51,6 +51,7 @@ import io.github.onlinemo.meloxwatch.model.QueueEntry
 import io.github.onlinemo.meloxwatch.model.TrackKey
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -141,7 +142,17 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
         drainingPicker = pickerRequests.restoredDrain,
     ))
     val uiState = mutableState.asStateFlow()
-    private var queuedExternalInput: SourcesReturnedInput? = null
+    /** Latest external intent remains memory-only until a matching Sources host finishes its read. */
+    private class ExternalInput(val kind: LocalSourceKind, val uri: Uri, val flags: Int) {
+        override fun toString(): String = "ExternalSourceInput"
+    }
+    private class ExternalAttempt(val input: ExternalInput)
+    private var queuedExternalInput: ExternalInput? = null
+    private var externalAttempt: ExternalAttempt? = null
+    private var selectedNavigation: LibraryNavigationOwner? = null
+    private var selectedHost: SourcesHostPage? = null
+    private var visibleNavigation: LibraryNavigationOwner? = null
+    private var visibleHost: SourcesHostPage? = null
     private var selectionFence: () -> Boolean = { false }
     private var visible = false
     private var observer: Job? = null
@@ -154,7 +165,15 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
     @Volatile private var relinkIntent = Any()
 
     fun onVisible(navigation: LibraryNavigationOwner = fallbackNavigation) {
-        notePageSelected(true, navigation)
+        notePageSelected(true, navigation, SourcesHostPage.LIBRARY)
+        onVisible(navigation, SourcesHostPage.LIBRARY)
+    }
+
+    internal fun onVisible(navigation: LibraryNavigationOwner, host: SourcesHostPage) {
+        // A captured START callback may arrive after the actual route already selected another host.
+        if (selectedNavigation !== navigation || selectedHost != host || !navigation.isCurrent) return
+        visibleNavigation = navigation
+        visibleHost = host
         mutableState.update { it.copy(filterForeground = true) }
         refreshEntryCapabilities()
         if (visible) { consumeIncoming(); return }
@@ -179,8 +198,14 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
     }
 
     /** Logical route changes retire picker intent; a platform STOP only retires provider work. */
-    internal fun notePageSelected(selected: Boolean, navigation: LibraryNavigationOwner) {
-        if (pickerRequests.selectPage(navigation.takeIf { selected && it.isCurrent })) {
+    internal fun notePageSelected(
+        selected: Boolean,
+        navigation: LibraryNavigationOwner,
+        host: SourcesHostPage = SourcesHostPage.LIBRARY,
+    ) {
+        selectedNavigation = navigation.takeIf { selected && it.isCurrent }
+        selectedHost = host.takeIf { selectedNavigation != null }
+        if (pickerRequests.selectPage(selectedNavigation, host)) {
             queuedExternalInput = null
             selectionFence = { false }
             cancelRead()
@@ -193,7 +218,7 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
                 relinkReceipt = if (selected) it.relinkReceipt else null) }
         }
         // A synchronous leave/return can coalesce before LifecycleStartEffect sees either route.
-        if (selected && navigation.isCurrent && visible) mutableState.update { it.copy(filterForeground = true) }
+        if (visible) mutableState.update { it.copy(filterForeground = selectedNavigation != null && visibleHost == selectedHost) }
         publishPickerState()
     }
 
@@ -287,9 +312,19 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
             drainingPicker = pickerRequests.restoredDrain) }
     }
 
+    private fun hasVisibleAdmission(): Boolean = visible && selectedNavigation?.isCurrent == true &&
+        visibleNavigation === selectedNavigation && visibleHost == selectedHost
+
     private fun consumeIncoming() {
-        if (!visible) return
-        val input = queuedExternalInput?.also { queuedExternalInput = null } ?: pickerRequests.takeReturn() ?: return
+        if (!hasVisibleAdmission()) return
+        queuedExternalInput?.let { input ->
+            if (externalAttempt?.input === input) return
+            // Capture the route only after its actual host owns foreground admission.
+            val routeFence = pickerRequests.currentFence()
+            if (routeFence()) selectRead(input.kind, input.uri, input.flags, routeFence, input)
+            return
+        }
+        val input = pickerRequests.takeReturn() ?: return
         publishPickerState()
         if (!input.isCurrent()) return
         if (input.kind.isMedia) addPreparedMedia(input)
@@ -297,16 +332,24 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
             requireNotNull(input.uri), input.flags, input.isCurrent)
     }
 
-    fun onHidden() {
+    fun onHidden() = hideSources(preserveExternalInput = true)
+
+    internal fun onHidden(navigation: LibraryNavigationOwner, host: SourcesHostPage) {
+        if (visibleNavigation === navigation && visibleHost == host) onHidden()
+    }
+
+    private fun hideSources(preserveExternalInput: Boolean) {
         retireFilterReadiness()
         visible = false
+        visibleNavigation = null
+        visibleHost = null
         observer?.cancel(); observer = null
-        cancelRead()
+        cancelRead(preserveExternalInput)
         discardPreview()
     }
 
     fun onBackground() {
-        onHidden()
+        hideSources(preserveExternalInput = false)
         copyJob?.cancel()
     }
 
@@ -484,36 +527,62 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
             uri.authority.isNullOrBlank() || uri.toString().length > io.github.onlinemo.meloxwatch.data.local.LocalInputLimits.URI_CHARACTERS) {
             invalidSelection()
         } else {
-            queuedExternalInput = SourcesReturnedInput(if (kind == LocalSourceKind.TREE) SourcesPickerKind.TREE else SourcesPickerKind.FILE,
-                uri, flags, pickerRequests.currentFence())
+            queuedExternalInput = ExternalInput(kind, uri, flags)
             consumeIncoming()
         }
         publishPickerState()
     }
 
-    private fun selectRead(kind: LocalSourceKind, uri: Uri, flags: Int, isCurrent: () -> Boolean) {
-        cancelRead()
+    private fun selectRead(
+        kind: LocalSourceKind,
+        uri: Uri,
+        flags: Int,
+        routeFence: () -> Boolean,
+        externalInput: ExternalInput? = null,
+    ) {
+        cancelRead(preserveExternalInput = externalInput != null)
         val requestRevision = selectionRevision
+        val attempt = externalInput?.let { ExternalAttempt(it) }
+        externalAttempt = attempt
+        val isCurrent = { hasVisibleAdmission() && routeFence() &&
+            (attempt == null || externalAttempt === attempt && queuedExternalInput === attempt.input) }
         discardPreview()
         val original = mutableState.value.reauthorization
         mutableState.update { it.copy(selected = null) }
-        // Keep one latest picker/intent request while the cancelled physical reader releases its slot.
+        // One latest request waits for the cancelled physical reader to release its exact slot.
         selectionRequest = viewModelScope.launch {
-            while (action?.isCompleted == false) action?.join()
-            currentCoroutineContext().ensureActive()
-            if (requestRevision != selectionRevision || !isCurrent()) return@launch
-            val waitBudget = SelectionReadBudget(app.localProviderIo.trackReads(), isCurrent)
-            runAction(awaitReadRetirement = { waitBudget.retirement.awaitRetired() }, isCurrent = isCurrent) {
-                val spec = LocalSourceSpec(UUID.randomUUID().toString(), kind, uri.toString(), flags)
-                val observed = readSelectionProvider(waitBudget) {
-                    if (original == null) app.localSources.observe(spec)
-                    else app.localSources.verifyReauthorization(original.spec, spec)
-                }
-                val selection = readSelection(observed, original, waitBudget = waitBudget)
+            var finished = false
+            try {
+                while (action?.isCompleted == false) action?.join()
                 currentCoroutineContext().ensureActive()
-                if (requestRevision == selectionRevision && mutableState.value.reauthorization == original && isCurrent()) {
-                    selectionFence = isCurrent
-                    mutableState.update { it.copy(selected = selection) }
+                if (requestRevision != selectionRevision || !isCurrent()) return@launch
+                val waitBudget = SelectionReadBudget(app.localProviderIo.trackReads(), isCurrent)
+                var readAction: Job? = null
+                runAction(awaitReadRetirement = { waitBudget.retirement.awaitRetired() }, isCurrent = isCurrent,
+                    onStarted = { readAction = it }) {
+                    val spec = LocalSourceSpec(UUID.randomUUID().toString(), kind, uri.toString(), flags)
+                    val observed = readSelectionProvider(waitBudget) {
+                        if (original == null) app.localSources.observe(spec)
+                        else app.localSources.verifyReauthorization(original.spec, spec)
+                    }
+                    val selection = readSelection(observed, original, waitBudget = waitBudget)
+                    currentCoroutineContext().ensureActive()
+                    if (requestRevision == selectionRevision && mutableState.value.reauthorization == original && isCurrent()) {
+                        // Successful cached selections retain route validity across foreground returns.
+                        selectionFence = routeFence
+                        mutableState.update { it.copy(selected = selection) }
+                    }
+                }
+                val started = readAction ?: return@launch
+                started.join()
+                currentCoroutineContext().ensureActive()
+                // A normal completion includes reported provider failures; neither outcome retries itself.
+                finished = !started.isCancelled
+            } finally {
+                if (attempt != null && externalAttempt === attempt) {
+                    externalAttempt = null
+                    if (finished && queuedExternalInput === attempt.input) queuedExternalInput = null
+                    publishPickerState()
                 }
             }
         }
@@ -890,7 +959,12 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
     }
     fun invalidSelection() { mutableState.update { it.copy(sourceIssue = SourceReadIssue.INVALID_SOURCE) } }
 
-    fun cancelRead() {
+    fun cancelRead() = cancelRead(preserveExternalInput = false)
+
+    private fun cancelRead(preserveExternalInput: Boolean) {
+        if (!preserveExternalInput) queuedExternalInput = null
+        externalAttempt = null
+        publishPickerState()
         selectionRevision++
         selectionRequest?.cancel(); selectionRequest = null
         filterReviewRequest?.cancel(); filterReviewRequest = null
@@ -904,6 +978,7 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
         awaitReadRetirement: suspend () -> Unit = { app.localProviderIo.awaitIdle() },
         acknowledged: () -> Boolean = { false },
         isCurrent: () -> Boolean = { true },
+        onStarted: (Job) -> Unit = {},
         block: suspend () -> Unit,
     ) {
         if (action?.isCompleted == false) {
@@ -912,7 +987,7 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
         }
         mutableState.update { it.copy(working = true, stopping = false, waitingForFileOperation = false, sourceIssue = null,
             libraryIssue = null, importIssue = null, fileIssue = null, formatReadIssue = null, notice = null) }
-        action = viewModelScope.launch {
+        val started = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try { block() }
             catch (error: CancellationException) {
                 if (isCurrent() && !acknowledged()) mutableState.update { it.copy(notice = SourcesNotice.CANCELLED, stopping = true) }
@@ -926,6 +1001,9 @@ class SourcesViewModel(application: Application, private val savedState: SavedSt
                 mutableState.update { it.copy(working = false, stopping = false, waitingForFileOperation = false) }
             }
         }
+        action = started
+        onStarted(started)
+        started.start()
     }
 
     private fun publishFailure(error: Exception) {

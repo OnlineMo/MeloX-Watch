@@ -5,6 +5,8 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.runtime.SideEffect
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -32,12 +34,15 @@ internal fun ProbeNavigationTransition(
     page: ProbePage,
     presented: Boolean,
     returning: Pair<ProbePage, ProbePage>?,
+    completedReturn: Pair<ProbePage, ProbePage>? = null,
+    onSettled: (Boolean) -> Unit = {},
     content: @Composable (ProbePage, Boolean) -> Unit,
 ) {
     ProbePaneTransition(page, presented,
         contentKey = { if (it.isPlaybackPager()) ProbePage.PLAYBACK else it },
         isReturning = { from, destination -> returning == (from to destination) || destination.isPlaybackPager() && !from.isPlaybackPager() },
-        content = content)
+        skipTransition = { from, to -> completedReturn == (from to to) },
+        onSettled = onSettled, content = content)
 }
 
 /** 内层路由保存原状态快照；一个固定槽只给当前层工作和输入所有权。 */
@@ -47,18 +52,23 @@ internal fun <T> ProbePaneTransition(
     presented: Boolean,
     contentKey: (T) -> Any,
     isReturning: (T, T) -> Boolean,
+    skipTransition: (T, T) -> Boolean = { _, _ -> false },
+    onSettled: (Boolean) -> Unit = {},
     content: @Composable (T, Boolean) -> Unit,
 ) {
     val reduced = LocalReduceMotion.current
     val spatial = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
     val leaving = CubicBezierEasing(0.4f, 0.1f, 0.6f, 1f)
     val opacity = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
-    AnimatedContent(target, modifier = Modifier.fillMaxSize(),
+    val transition = updateTransition(target, label = "watch-navigation-state")
+    SideEffect { onSettled(!transition.isRunning && transition.currentState == transition.targetState) }
+    transition.AnimatedContent(modifier = Modifier.fillMaxSize(),
         contentKey = contentKey,
         transitionSpec = {
             val back = isReturning(initialState, targetState)
             // Hidden and reduced-motion frames keep the same page composition and scroll owner.
-            val transform = if (!presented || reduced) {
+            // 已完成的同一手势已把目标绘制到终点；普通按钮返回继续采用完整过渡。
+            val transform = if (!presented || reduced || skipTransition(initialState, targetState)) {
                 EnterTransition.None togetherWith ExitTransition.None
             } else if (back) {
                 (slideInHorizontally(tween(400, easing = spatial)) { -(it * 0.26f).toInt() } +

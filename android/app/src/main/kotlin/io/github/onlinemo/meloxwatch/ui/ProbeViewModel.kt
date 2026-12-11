@@ -656,6 +656,14 @@ class ProbeViewModel(
     internal fun libraryReturnsToSearch(): Boolean =
         navigationBookmarks.parentOf(ProbePage.LIBRARY) == ProbePage.SEARCH
 
+    internal fun staticBackParent(expected: ProbePage): ProbePage? {
+        if (_uiState.value.page != expected || expected !in setOf(ProbePage.SETTINGS_PLAYER,
+                ProbePage.SETTINGS_AUDIO, ProbePage.SETTINGS_PLAYBACK, ProbePage.SETTINGS_CONTROLS)) return null
+        return navigationBookmarks.parentOf(expected).takeIf {
+            it == ProbePage.SETTINGS || it == ProbePage.SETTINGS_PLAYER
+        }
+    }
+
     fun returnFromPage() {
         val page = _uiState.value.page
         if (page == ProbePage.HOME) closeMenu() else changePage(navigationBookmarks.parentOf(page), recordEntry = false)
