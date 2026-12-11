@@ -33,7 +33,7 @@ internal class PlaybackVolumeMode(
     private var intentRevision = 0L
 
     /** Motion retains only an unexpired display intent, never an input owner or mode token. */
-    data class MotionIntent internal constructor(val expiresAt: Long, val controls: PlaybackControlsPreferences,
+    class MotionIntent internal constructor(val expiresAt: Long, val controls: PlaybackControlsPreferences,
         internal val revision: Long)
     private val deadline = object : Runnable {
         override fun run() {

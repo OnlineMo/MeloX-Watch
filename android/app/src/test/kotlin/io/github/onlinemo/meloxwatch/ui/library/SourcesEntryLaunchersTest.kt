@@ -342,6 +342,32 @@ class SourcesEntryLaunchersTest {
         assertEquals(0L, runBlocking { app.library.overview().sourceCount })
         assertNull(app.scans.state.value)
 
+        val stoppedIntermediate = audio("same-host-stopped-intermediate")
+        val resumedLatest = audio("same-host-resumed-latest")
+        val retainedNavigation = library.navigation.value
+        val previousReads = latest.provider.queryReads
+        compose.runOnUiThread {
+            checkNotNull(controller).pause().stop()
+            model.selected(LocalSourceKind.DOCUMENT, stoppedIntermediate.uri, 0)
+            model.selected(LocalSourceKind.DOCUMENT, resumedLatest.uri, 0)
+        }
+        assertTrue(model.uiState.value.awaitingPickerForeground)
+        assertNull(model.uiState.value.selected)
+        assertEquals(0, stoppedIntermediate.provider.queryReads)
+        assertEquals(0, resumedLatest.provider.queryReads)
+        assertTrue(library.navigation.value === retainedNavigation)
+        compose.runOnUiThread { checkNotNull(controller).start().resume().visible() }
+        awaitPreview(resumedLatest)
+        finishPendingReveal()
+        assertTrue(library.navigation.value === retainedNavigation)
+        assertEquals(0, stoppedIntermediate.provider.queryReads)
+        assertEquals(previousReads, latest.provider.queryReads)
+        assertTrue(resumedLatest.provider.queryReads > 0)
+        assertFalse(model.uiState.value.awaitingPickerForeground)
+        assertTrue(playedPreviews.isEmpty())
+        assertEquals(0L, runBlocking { app.library.overview().sourceCount })
+        assertNull(app.scans.state.value)
+
         // The real parent renderer remains available after the preview; no error is discarded.
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
         compose.waitForIdle()

@@ -1357,6 +1357,7 @@ private fun ProbeApp(
     val idleDisplayState by watchWindowRuntime.displayState.collectAsStateWithLifecycle()
     val windowVisibility = if (idleDisplayState == WatchDisplayState.ACTIVE) hardwareWindowVisibility
         else hardwareWindowVisibility.copy(focused = false)
+    val edgeWindow by pageRuntime.windowEpoch.collectAsStateWithLifecycle()
     val appearance by appearanceViewModel.state.collectAsStateWithLifecycle()
     var appearanceSectionName by rememberSaveable { mutableStateOf(AppearanceSection.OVERVIEW.name) }
     var appearanceLanguagePickerToken by remember { mutableStateOf<Any?>(null) }
@@ -1517,19 +1518,31 @@ private fun ProbeApp(
     }
     val searchResultsVisible = state.page == ProbePage.SEARCH &&
         online.screen in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG)
-    LifecycleStartEffect(state.page, searchResultsVisible, backup.targetPickerPending, windowVisibility.visible, edgeUiEpoch) {
+    // Capture the visit rather than rereading a delegated State from a retired lifecycle callback.
+    val sharedReadWindow = edgeWindow
+    val sharedReadPage = state.page
+    val sharedReadNavigation = libraryNavigation
+    val sharedReadSourcesHost = sourcesHostPage(sharedReadPage)
+    fun sharedReadWindowCurrent(): Boolean = activityBinding.isCurrent &&
+        pageRuntime.windowEpoch.value === sharedReadWindow && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch)
+    fun sharedReadPageCurrent(): Boolean = sharedReadWindowCurrent() &&
+        viewModel.uiState.value.page == sharedReadPage && !activity.edgeBackInProgress &&
+        watchWindowRuntime.visibility.value.visible && watchWindowRuntime.displayState.value == WatchDisplayState.ACTIVE
+    fun sharedReadLibraryPageCurrent(): Boolean = sharedReadPageCurrent() && sharedReadNavigation.isCurrent &&
+        libraryViewModel.navigation.value === sharedReadNavigation
+    LifecycleStartEffect(state.page, searchResultsVisible, backup.targetPickerPending, windowVisibility.visible, edgeUiEpoch, sharedReadWindow) {
         val libraryVisible = edgeUiVisible && (state.page == ProbePage.LIBRARY || searchResultsVisible || state.page == ProbePage.BACKUP && backup.targetPickerPending) &&
             windowVisibility.visible
-        if (activityBinding.isCurrent && libraryVisible) libraryViewModel.onVisible()
+        if (sharedReadPageCurrent() && libraryVisible) libraryViewModel.onVisible()
         onStopOrDispose {
-            if (activityBinding.isCurrent && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch) && libraryVisible) libraryViewModel.onHidden()
+            if (sharedReadWindowCurrent() && libraryVisible) libraryViewModel.onHidden()
         }
     }
-    LifecycleStartEffect(playlistsViewModel, state.page, windowVisibility.visible, edgeUiEpoch) {
+    LifecycleStartEffect(playlistsViewModel, state.page, windowVisibility.visible, edgeUiEpoch, sharedReadWindow) {
         val visible = edgeUiVisible && state.page == ProbePage.PLAYLISTS && windowVisibility.visible
-        if (activityBinding.isCurrent && visible) playlistsViewModel.onVisible()
+        if (sharedReadPageCurrent() && visible) playlistsViewModel.onVisible()
         onStopOrDispose {
-            if (activityBinding.isCurrent && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch) && visible) playlistsViewModel.onHidden()
+            if (sharedReadWindowCurrent() && visible) playlistsViewModel.onHidden()
         }
     }
     LaunchedEffect(state.page, library.screen, library.detail) {
@@ -1549,25 +1562,26 @@ private fun ProbeApp(
     }
     SideEffect { synchronizeSourcesRoute() }
     val listenNowVisible = state.page == ProbePage.LISTEN_NOW && online.screen == OnlineScreen.HOME
-    LifecycleStartEffect(state.page, library.screen, library.level, listenNowVisible, libraryNavigation, windowVisibility.visible, edgeUiEpoch) {
+    LifecycleStartEffect(state.page, library.screen, library.level, listenNowVisible, libraryNavigation, windowVisibility.visible, edgeUiEpoch, sharedReadWindow) {
         val sourcesVisible = edgeUiVisible && windowVisibility.visible && (state.page == ProbePage.LIBRARY && library.screen == LibraryScreen.SOURCES ||
             state.page == ProbePage.SETTINGS_LIBRARY)
         val localSummaryVisible = state.page == ProbePage.LIBRARY && library.level == LibraryLevel.LOCAL_HOME
         val listeningVisible = edgeUiVisible && windowVisibility.visible && (localSummaryVisible || state.page == ProbePage.LIBRARY &&
             library.screen in setOf(LibraryScreen.HISTORY, LibraryScreen.STATISTICS) ||
             state.page == ProbePage.LISTEN_NOW && online.screen == OnlineScreen.HOME)
-        if (activityBinding.isCurrent && sourcesVisible) {
+        if (sharedReadLibraryPageCurrent() && sourcesVisible) {
             synchronizeSourcesRoute()
-            sourcesViewModel.onVisible(libraryNavigation, sourcesHostPage(state.page))
+            if (sharedReadLibraryPageCurrent())
+                sourcesViewModel.onVisible(sharedReadNavigation, sharedReadSourcesHost)
         }
-        if (activityBinding.isCurrent && listeningVisible) {
+        if (sharedReadLibraryPageCurrent() && listeningVisible) {
             if (localSummaryVisible) listeningViewModel.onSummaryVisible()
             else listeningViewModel.onVisible(if (state.page == ProbePage.LISTEN_NOW) LibraryScreen.HISTORY else library.screen)
         }
         onStopOrDispose {
-            if (activityBinding.isCurrent && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch) && sourcesVisible)
-                sourcesViewModel.onHidden(libraryNavigation, sourcesHostPage(state.page))
-            if (activityBinding.isCurrent && activity.isEdgeBackUiEpochCurrent(edgeUiEpoch) && listeningVisible) listeningViewModel.onHidden()
+            if (sharedReadWindowCurrent() && sourcesVisible)
+                sourcesViewModel.onHidden(sharedReadNavigation, sharedReadSourcesHost)
+            if (sharedReadWindowCurrent() && listeningVisible) listeningViewModel.onHidden()
         }
     }
     val savedPages = rememberSaveableStateHolder()
@@ -1814,7 +1828,6 @@ private fun ProbeApp(
     val edgeRound = screenShape == ScreenShape.ROUND || LocalConfiguration.current.isScreenRound
     var edgeGeometry by remember(activityBinding) { mutableStateOf<WatchEdgeBackGeometry?>(null) }
     val edgeSource by pageRuntime.sourceEpoch.collectAsStateWithLifecycle()
-    val edgeWindow by pageRuntime.windowEpoch.collectAsStateWithLifecycle()
     val visualSource = ProbePageRuntime.SourceStamp.of(state).copy(route = ProbePage.PLAYBACK)
     val visualConnectionGeneration = viewModel.playbackConnectionGeneration
     val visualBackendGeneration = state.backend?.generation
