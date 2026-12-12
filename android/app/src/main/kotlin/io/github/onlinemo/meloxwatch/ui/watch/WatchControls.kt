@@ -181,11 +181,11 @@ fun WatchValueActionRow(
 
 /** Read-only reference rows share the same surface and typography without a fabricated action. */
 @Composable
-fun WatchInformationRow(label: String, value: String, detail: String? = null) {
+fun WatchInformationRow(label: String, value: String, detail: String? = null, enabled: Boolean = true) {
     val colors = LocalWatchThemeColors.current
     val fonts = LocalWatchThemeFonts.current
     val density = LocalDensity.current
-    val valueStyle = TextStyle(color = colors.secondary, fontFamily = fonts.originalFamily,
+    val valueStyle = TextStyle(color = if (enabled) colors.secondary else colors.disabled, fontFamily = fonts.originalFamily,
         fontWeight = fonts.originalWeight, fontSynthesis = FontSynthesis.None, fontSize = 14.sp, lineHeight = 17.sp)
     val measured = rememberTextMeasurer().measure(value, style = valueStyle, maxLines = 1)
     val valueWidth = with(density) { measured.size.width.toDp() }
@@ -198,7 +198,7 @@ fun WatchInformationRow(label: String, value: String, detail: String? = null) {
         val body = Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = watchSpacing(8.dp))
         val title: @Composable (Modifier) -> Unit = { modifier ->
             Column(modifier, verticalArrangement = Arrangement.spacedBy(watchSpacing(1.dp))) {
-                BasicText(label, style = TextStyle(color = colors.text, fontFamily = fonts.originalFamily,
+                BasicText(label, style = TextStyle(color = if (enabled) colors.text else colors.disabled, fontFamily = fonts.originalFamily,
                     fontWeight = fonts.originalWeight, fontSynthesis = FontSynthesis.None, fontSize = 16.sp, lineHeight = 20.sp))
                 if (detail != null) BasicText(detail, style = valueStyle)
             }
@@ -254,9 +254,10 @@ fun WatchNavigationRow(
     val itemInteraction = LocalWatchItemInteraction.current
     val actionFeedback = LocalWatchActionFeedback.current
     val fonts = LocalWatchThemeFonts.current
+    val drawingOnly = LocalWatchBackSceneDrawing.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val focused by interaction.collectIsFocusedAsState()
+    val pressed = if (drawingOnly) false else interaction.collectIsPressedAsState().value
+    val focused = if (drawingOnly) false else interaction.collectIsFocusedAsState().value
     val cornerRadius = watchSpacing(19.dp)
     val shape = RoundedCornerShape(cornerRadius)
     val selection = if (selected == null) Modifier else Modifier.semantics { this.selected = selected }
@@ -266,9 +267,9 @@ fun WatchNavigationRow(
             .then(if (focused || selected == true) Modifier.border(2.dp,
                 if (focused) colors.focus else colors.accent, shape) else Modifier)
             .then(selection)
-            .clickable(interactionSource = interaction, indication = null,
+            .then(if (drawingOnly) Modifier else Modifier.clickable(interactionSource = interaction, indication = null,
                 enabled = enabled && itemInteraction?.enabled != false, role = Role.Button,
-                onClick = { if (enabled && itemInteraction?.allowsInput() != false) { actionFeedback(WatchActionFeedbackKind.CLICK); onClick() } }),
+                onClick = { if (enabled && itemInteraction?.allowsInput() != false) { actionFeedback(WatchActionFeedbackKind.CLICK); onClick() } })),
         contentAlignment = Alignment.CenterStart,
     ) {
         val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
@@ -352,14 +353,15 @@ fun WatchContentRow(
     val colors = LocalWatchThemeColors.current
     val itemInteraction = LocalWatchItemInteraction.current
     val actionFeedback = LocalWatchActionFeedback.current
+    val drawingOnly = LocalWatchBackSceneDrawing.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val focused by interaction.collectIsFocusedAsState()
+    val pressed = if (drawingOnly) false else interaction.collectIsPressedAsState().value
+    val focused = if (drawingOnly) false else interaction.collectIsFocusedAsState().value
     val cornerRadius = watchSpacing(if (plain) 14.dp else 19.dp)
     val shape = RoundedCornerShape(cornerRadius)
     val selection = if (selected == null) Modifier else Modifier.semantics { this.selected = selected }
     val click = { if (enabled && itemInteraction?.allowsInput() != false) { actionFeedback(WatchActionFeedbackKind.CLICK); onClick() } }
-    val action = if (onLongClick == null) Modifier.clickable(
+    val action = if (drawingOnly) Modifier else if (onLongClick == null) Modifier.clickable(
         interactionSource = interaction, indication = null, enabled = enabled && itemInteraction?.enabled != false,
         role = controlRole, onClickLabel = onClickLabel, onClick = click)
     else Modifier.combinedClickable(interactionSource = interaction, indication = null,
@@ -447,7 +449,7 @@ enum class WatchGlyph {
     MENU, BACK, PLAY, PAUSE, PREVIOUS, NEXT, QUEUE, MUSIC, LIBRARY, ALBUM, ARTIST, FOLDER,
     LYRICS, SETTINGS, VOLUME, TIMER, TRANSFER, BACKUP, SEARCH, HELP, INFO, CHEVRON,
     HEART, HEART_FILLED, SHUFFLE, REPEAT, REPEAT_ONE, SEQUENCE, MOON, OUTPUT, RADIO, SORT,
-    CHECK, CLOSE, PLUS, DOWNLOAD, EYE,
+    CHECK, CLOSE, PLUS, MINUS, LOCATE, DOWNLOAD, EYE,
 }
 
 @Composable
@@ -466,9 +468,10 @@ fun WatchCircleButton(
     val colors = LocalWatchThemeColors.current
     val itemInteraction = LocalWatchItemInteraction.current
     val actionFeedback = LocalWatchActionFeedback.current
+    val drawingOnly = LocalWatchBackSceneDrawing.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val focused by interaction.collectIsFocusedAsState()
+    val pressed = if (drawingOnly) false else interaction.collectIsPressedAsState().value
+    val focused = if (drawingOnly) false else interaction.collectIsFocusedAsState().value
     val diameter = visualSize ?: watchSpacing(if (emphasized) 46.dp else
         if (glyph == WatchGlyph.PREVIOUS || glyph == WatchGlyph.NEXT || !LocalConfiguration.current.isScreenRound) 34.dp else 32.dp)
     val rim = remember(colors.text) { Brush.linearGradient(
@@ -478,9 +481,9 @@ fun WatchCircleButton(
     Box(
         modifier.size(maxOf(48.dp, size, diameter)).clip(CircleShape)
             .semantics { contentDescription = label }
-            .clickable(interactionSource = interaction, indication = null,
+            .then(if (drawingOnly) Modifier else Modifier.clickable(interactionSource = interaction, indication = null,
                 enabled = enabled && itemInteraction?.enabled != false, role = Role.Button,
-                onClick = { if (enabled && itemInteraction?.allowsInput() != false) { actionFeedback(WatchActionFeedbackKind.CLICK); onClick() } }),
+                onClick = { if (enabled && itemInteraction?.allowsInput() != false) { actionFeedback(WatchActionFeedbackKind.CLICK); onClick() } })),
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.absoluteOffset(visualOffset.x, visualOffset.y).size(diameter).clip(CircleShape)
@@ -543,6 +546,9 @@ internal fun WatchSymbol(glyph: WatchGlyph, color: Color, modifier: Modifier) {
     }
     Canvas(modifier) { drawWatchGlyph(glyph, color) }
 }
+
+/** Only the Visit target uses this branch; live disabled controls retain their normal behavior. */
+internal val LocalWatchBackSceneDrawing = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 internal fun watchThemeIconRole(glyph: WatchGlyph): ThemeIconRole? = when (glyph) {
     WatchGlyph.PLAY -> ThemeIconRole.PLAY
@@ -686,6 +692,18 @@ private fun DrawScope.drawWatchGlyph(glyph: WatchGlyph, color: Color) {
         WatchGlyph.SEARCH -> {
             drawCircle(color, width * 0.27f, Offset(width * 0.4f, height * 0.4f), style = Stroke(stroke))
             line(0.61f, 0.61f, 0.88f, 0.88f)
+        }
+        WatchGlyph.MINUS -> line(0.22f, 0.5f, 0.78f, 0.5f)
+        WatchGlyph.LOCATE -> {
+            val center = Offset(width / 2f, height / 2f)
+            drawCircle(color, size.minDimension * 0.27f, center, style = Stroke(stroke))
+            drawCircle(color, size.minDimension * 0.07f, center)
+            for (direction in listOf(-1f, 1f)) {
+                drawLine(color, center + Offset(direction * width * 0.33f, 0f),
+                    center + Offset(direction * width * 0.46f, 0f), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(color, center + Offset(0f, direction * height * 0.33f),
+                    center + Offset(0f, direction * height * 0.46f), strokeWidth = stroke, cap = StrokeCap.Round)
+            }
         }
         WatchGlyph.INFO, WatchGlyph.HELP -> {
             drawCircle(color, width * 0.38f, style = Stroke(stroke))

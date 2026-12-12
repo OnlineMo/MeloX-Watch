@@ -62,3 +62,22 @@ PR #155 的 `48490471302/1` 绑定来源 `329031a0be36236de022e8647ece5b2069feef
 7 项相关 Python 策略回归通过，包括原图、lint-first、Candidate、采集、默认监控
 及两种时限边界。模拟监控在 1201 秒可完成，在原 1500 秒截止处停止并核对所属
 进程退休回执；没有运行本地 Android 构建或测试。
+
+## 普通 Debug 同图的 lint 失败前驱
+
+普通六根任务和同一 Gradle 进程保持，依赖图在原闭包上分为 lint、完整 Test 和 APK 组装。
+添加边之前取得两端 lint/Test/assemble 的实际闭包 L/T/A；T−L 等待两端 lint roots，
+A−(L∪T) 等待两端完整 Test roots，共享输入继续只由原依赖决定。
+lint 闭包包含任何 Test 或应用 APK package/assemble 时直接拒绝，不通过排序或第二个进程绕开。
+原 lint 闭包不能到达 T−L，原 Test 闭包不能到达 A−(L∪T)，因此这些分层依赖不引入反向环。
+
+lint 失败时两端 Test-only 与 APK 组装均不启动；lint 成功后仍要求两端完整、无过滤、
+非缓存的 JUnit4 Test 与本 run 原 TestResult。两端测试间保持独立，原 --continue 收集独立失败，
+任一 Test 失败阻止 APK 组装；原六根存在/启用、阶段回执、输出哈希及签名隔离不变。
+1500 秒同图期限、300 秒静默、240 秒单测试、2 秒清理和30 秒心跳保持；
+Candidate、显式 lint-first、采集及其它模式不接入该分层。
+
+既有 Python stage 回归扩展早期 lint 失败无 Test 证明/无 APK 的边界及 Candidate flag 排除，
+本批相关 50 项 Python 政策检查已通过，它们只模拟 Gradle 边界，不能验证真实 Groovy 调度。
+未新增镜像闭包测试，未运行本地 Android 测试或构建；
+真实 AGP 图、失败阻断与节省时间须由后继精确云端运行单独证明。

@@ -51,6 +51,7 @@ fun WatchProgressBar(
     onCancel: (String) -> Unit,
     onSetProgress: (Double) -> Boolean,
     modifier: Modifier = Modifier,
+    commitPending: Boolean = false,
 ) {
     val colors = LocalWatchThemeColors.current
     val displayed = value?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
@@ -86,13 +87,13 @@ fun WatchProgressBar(
                 val end = Offset(size.width - inset, start.y)
                 drawLine(colors.focus, start, end, strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
                 displayed?.takeIf { it > 0.0 }?.let { fraction ->
-                    drawLine(if (interactive) colors.text else colors.disabled, start,
+                    drawLine(if (interactive || commitPending) colors.text else colors.disabled, start,
                         Offset(start.x + (end.x - start.x) * fraction.toFloat(), start.y),
                         strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
                 }
             }
         }
-        if (!interactive) WatchText(reason, Modifier.fillMaxWidth(), enabled = false)
+        if (!interactive && !commitPending) WatchText(reason, Modifier.fillMaxWidth(), enabled = false)
     }
 }
 

@@ -1,0 +1,479 @@
+{
+  "schema_version": 1,
+  "source_file": "../requirements/local-player-F001-F128.md",
+  "source_sha256": "2f1e8217436375a7c27cbddd59e7dbe838365ec4a67c48c56f26b544fde9f167",
+  "required_features": 128,
+  "required_cases": 256,
+  "normal_cases": 128,
+  "error_cases": 128,
+  "unregistered_status": "not_registered",
+  "passed_cases": 5,
+  "passed_normal_cases": 1,
+  "passed_error_cases": 4,
+  "complete_features": 0,
+  "cases": [
+    {
+      "id": "AC-013-E",
+      "feature": "F-013",
+      "status": "passed",
+      "recorded_on": "2026-12-11",
+      "case_conditions": "同名不同艺人专辑不轻易误合并；部分标签缺失不崩溃。",
+      "verification_kind": "native_Room_data_error_case",
+      "environment": {
+        "Robolectric_API": 26,
+        "database": "real Room with bundled native SQLite",
+        "metadata": "deterministic registered scan input"
+      },
+      "source_sha": "3d91fb1fceb1cfdcc5839d5078fbef635a57779c",
+      "tree_sha": "c889a326c7824e372dad9a6459e11c7f5099921b",
+      "run_id": 48765029079,
+      "attempt": 1,
+      "report_artifact_id": 16513619395,
+      "reports_sha256": "3752d814c024c4b50518ca09f2369cd994cd4e8f536d779421ea8e6e4575ae01",
+      "XML_member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.data.transfer.RoomCompanionDisplayTest.xml",
+      "XML_sha256": "6ccfe3a024e70d9892999019bf60c25d6646249ed3ecaa59ea9355caf0ec4e1f",
+      "full_pair_proof_sha256": "85a44beee9826367eb52c8914a9b13119cba432a0e5b43ad154272438078e803",
+      "report_proof_sha256": "1449d6c692e3340e7a2e63bd7cb252fe451c2ab4f3cc7aada79e68bda25f2e51",
+      "conditions": [
+        {
+          "condition": "Same album title with different available album credits is not merged.",
+          "result": "passed",
+          "methods": [
+            "longSameNamedAlbumsHaveStableSeparateWireIdsAndCompleteParentPages"
+          ]
+        },
+        {
+          "condition": "Missing metadata fields keep an accessible unknown group and do not crash the indexed path.",
+          "result": "passed",
+          "methods": [
+            "displayWriteOnlyCanRenameUnknownFallbacksButCannotAssignOrRemoveTheirMembership",
+            "separateHundredTrackAlbumPatchesCanGrowAndEmptyTheWholeGroupWhileRawAlbumsSurvive"
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.transfer.RoomCompanionDisplayTest",
+          "name": "longSameNamedAlbumsHaveStableSeparateWireIdsAndCompleteParentPages",
+          "result": "SUCCESS",
+          "seconds": "1.096"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.transfer.RoomCompanionDisplayTest",
+          "name": "displayWriteOnlyCanRenameUnknownFallbacksButCannotAssignOrRemoveTheirMembership",
+          "result": "SUCCESS",
+          "seconds": "0.341"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.transfer.RoomCompanionDisplayTest",
+          "name": "separateHundredTrackAlbumPatchesCanGrowAndEmptyTheWholeGroupWhileRawAlbumsSurvive",
+          "result": "SUCCESS",
+          "seconds": "1.625"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.transfer.RoomCompanionDisplayTest",
+          "name": "aliasRenameChangesClassificationSearchAndTrackDisplayWithoutChangingScannedMetadataOrSameNamedAlbum",
+          "result": "SUCCESS",
+          "seconds": "0.57"
+        }
+      ],
+      "source_inputs": [
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/transfer/RoomCompanionDisplayTest.kt",
+          "source_sha256_lf": "0f2d98f4482bc0b52fe2663e6dbd77c57e84b9769b74c8c7713d4f23d276ffe8"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/transfer/CompanionRoomFixture.kt",
+          "source_sha256_lf": "a3e61f533b0b84a9e8242d9ab8230639f1bccc737a09350dab705992af4ba942"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/transfer/RoomCompanionTransferBackend.kt",
+          "source_sha256_lf": "aecfd1d4605c6a16810b4b31e133a56a96b1296659aca9f3aabc4a8a0ea09f0c"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/library/LibrarySql.kt",
+          "source_sha256_lf": "ddc33113c7fa55b92fcc7f1e0a99357f223cb89f6fe574b7758d8ac497b305e7"
+        }
+      ],
+      "review_basis": "Original case predicates, original successful XML and actual assertions reviewed independently; watch and companion catalogue queries share LibrarySql.groups.",
+      "ungranted_credit": {
+        "AC-013-N": true,
+        "complete_F-013": true,
+        "GUI_audio_parser_device_performance": true,
+        "candidate_or_release": true
+      }
+    },
+    {
+      "id": "AC-083-E",
+      "feature": "F-083",
+      "status": "passed",
+      "recorded_on": "2026-12-11",
+      "case_conditions": "无振动器、快速连续输入和后台状态不崩溃或持续震动。",
+      "verification_kind": "original_software_error_case",
+      "environment": {
+        "Robolectric_API": [
+          26,
+          32
+        ],
+        "boundary": "Android Vibrator and VibratorManager with actual Shadow stop timers",
+        "physical_vibrator_observed": false
+      },
+      "source_sha": "a70ffbe0d7afff22bc736e7467d084f20c8274d2",
+      "build_sha": "ac6a789a807a1a24da627315d5aa7ea3b7f585ce",
+      "tree_sha": "cf3a992b875784fd63d3fc15c173f802fe529500",
+      "run_id": 48812636696,
+      "attempt": 1,
+      "report_artifact_id": 16536524892,
+      "reports_sha256": "5b717b4ebee8d3d82b086e539ab8608b9fb3849e5b0ccfa87a84ffdbb38854f6",
+      "report_proof_sha256": "fba0ce29f7106fc89445192f5cbea01f4fa49279357f0ecb065bc7fc0b4ae3b9",
+      "XML": [
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.playback.input.AndroidRotaryHapticsNativeTest.xml",
+          "sha256": "f932d28be0eb343e8183053473b451a5a57e5f199bf92aae31d6c8b2535da528"
+        }
+      ],
+      "conditions": [
+        {
+          "condition": "An absent vibrator returns without a pulse or replay after capability restoration.",
+          "result": "passed",
+          "methods": [
+            "legacyVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse",
+            "managerVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse"
+          ]
+        },
+        {
+          "condition": "One-millisecond rapid acknowledgements do not sustain the 8ms pulse; the 150ms boundary and retired receipts remain bounded.",
+          "result": "passed",
+          "methods": [
+            "legacyVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse",
+            "managerVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse"
+          ]
+        },
+        {
+          "condition": "Background, changed focus/preferences, list priority and disabled feedback do not request or replay a pulse.",
+          "result": "passed",
+          "methods": [
+            "legacyVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse",
+            "managerVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse"
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.playback.input.AndroidRotaryHapticsNativeTest",
+          "name": "legacyVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse",
+          "seconds": "0.037",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.playback.input.AndroidRotaryHapticsNativeTest",
+          "name": "managerVibratorRejectsAbsentRapidBackgroundAndRetiredFeedbackWithoutSustainingAPulse",
+          "seconds": "1.412",
+          "result": "SUCCESS"
+        }
+      ],
+      "source_inputs": [
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/playback/input/AndroidRotaryHapticsNativeTest.kt",
+          "source_sha256_lf": "b486628e8af51b852082bf512a47dca686b12ea1610299a74de5738842306f52"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/playback/input/AndroidRotaryHaptics.kt",
+          "source_sha256_lf": "52080a206f16a7b8a518c04f43604f31dd8b1ed00418067ab20d03e57fee8b7d"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/playback/input/RotaryHapticGate.kt",
+          "source_sha256_lf": "7ba53635503a7f810c12c5899ee6050f01f68bb0ef9b5bb021b882ab5325b24a"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/ProbeViewModel.kt",
+          "source_sha256_lf": "0f9eaa78c7166940cce72a1ec0718fdbaee8447238316a194ca1c42233afab30"
+        }
+      ],
+      "review_basis": "Original predicates, original successful XML, production entry and actual assertions independently reviewed.",
+      "ungranted_credit": {
+        "normal_case": true,
+        "complete_feature": true,
+        "physical_device_GUI_performance": true,
+        "APK_signature_candidate_release": true
+      }
+    },
+    {
+      "id": "AC-105-E",
+      "feature": "F-105",
+      "status": "passed",
+      "recorded_on": "2026-12-11",
+      "case_conditions": "嵌套/未闭合括号、多语言及整个标题是括号时不显示空白或误改数据。",
+      "verification_kind": "original_software_error_case",
+      "environment": {
+        "boundary": "Actual compactPlaybackTitle production function",
+        "samples": 16,
+        "normal_controls": 6
+      },
+      "source_sha": "a70ffbe0d7afff22bc736e7467d084f20c8274d2",
+      "build_sha": "ac6a789a807a1a24da627315d5aa7ea3b7f585ce",
+      "tree_sha": "cf3a992b875784fd63d3fc15c173f802fe529500",
+      "run_id": 48812636696,
+      "attempt": 1,
+      "report_artifact_id": 16536524892,
+      "reports_sha256": "5b717b4ebee8d3d82b086e539ab8608b9fb3849e5b0ccfa87a84ffdbb38854f6",
+      "report_proof_sha256": "fba0ce29f7106fc89445192f5cbea01f4fa49279357f0ecb065bc7fc0b4ae3b9",
+      "XML": [
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.ui.watch.WatchAppearanceTitleTest.xml",
+          "sha256": "72af548ee4140fe4b56134c893f8abe5a17863eaec81bbb05c8465fbddda3ae1"
+        }
+      ],
+      "conditions": [
+        {
+          "condition": "Nested, unclosed, mismatched and multilingual bracket inputs keep a nonblank presentation.",
+          "result": "passed",
+          "methods": [
+            "malformedAndMultilingualBracketTitlesStayNonemptyWithoutRewritingOriginalMetadata"
+          ]
+        },
+        {
+          "condition": "Entirely bracketed titles and outside whitespace keep the original nonblank title.",
+          "result": "passed",
+          "methods": [
+            "malformedAndMultilingualBracketTitlesStayNonemptyWithoutRewritingOriginalMetadata"
+          ]
+        },
+        {
+          "condition": "Original title and complete parsed metadata remain unchanged with presentation enabled or disabled.",
+          "result": "passed",
+          "methods": [
+            "malformedAndMultilingualBracketTitlesStayNonemptyWithoutRewritingOriginalMetadata"
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.ui.watch.WatchAppearanceTitleTest",
+          "name": "malformedAndMultilingualBracketTitlesStayNonemptyWithoutRewritingOriginalMetadata",
+          "seconds": "0.004",
+          "result": "SUCCESS"
+        }
+      ],
+      "source_inputs": [
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/ui/watch/WatchAppearanceTitleTest.kt",
+          "source_sha256_lf": "229ead56afe375481f50bb32415650d2159e2bba56afbc0f31a095d156967679"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/watch/WatchAppearanceLayout.kt",
+          "source_sha256_lf": "4246abfd5bd0bdd4e850845d44e34e53082b8a9f590c6aebeff9d3a836bdd5d4"
+        }
+      ],
+      "review_basis": "Original predicates, original successful XML, production entry and actual assertions independently reviewed.",
+      "ungranted_credit": {
+        "normal_case": true,
+        "complete_feature": true,
+        "physical_device_GUI_performance": true,
+        "APK_signature_candidate_release": true
+      }
+    },
+    {
+      "id": "AC-116-E",
+      "feature": "F-116",
+      "status": "passed",
+      "recorded_on": "2026-12-12",
+      "case_conditions": "无wght轴、越界轴值和字体切换不崩溃或假报生效。",
+      "verification_kind": "native_font_and_editor_software_error_case",
+      "environment": {
+        "Robolectric_API": [
+          26,
+          30
+        ],
+        "boundary": "Real unchanged TTF/OTF files and Android native glyph pixels on API30; actual managed-file editor state with an injected font decoder on API26.",
+        "physical_watch_test": false
+      },
+      "source_sha": "c4e3a280c38bdc8e1e36881d2343332390ce75ae",
+      "build_sha": "05c440ea8c695cebff8e2b74ca1497aacb276ead",
+      "tree_sha": "362994a772c00f6dc552e5be1d5d65d3abc9c6d2",
+      "run_id": 48853932822,
+      "attempt": 1,
+      "report_artifact_id": 16560274832,
+      "reports_sha256": "f7d50002f0d83eb730ce1120192883d9aa2d260de9e188b86d490ad15ede4d23",
+      "report_proof_sha256": "82fde449d3c4d836fa4ff7076f47e52fc27595212e0cda156f2b7a3df3bd6afb",
+      "XML": [
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.data.fonts.AndroidLyricsFontNativeTest.xml",
+          "sha256": "d17a16784a4512d377a5c6191ecebb88b5c8e2dc08ae14db823f5d13ea89b086"
+        },
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.ui.fonts.LyricsFontEditorTest.xml",
+          "sha256": "13162cc26030efeabe96c3040c2cdb1448e857eb9d08045ec304cb42cef97427"
+        }
+      ],
+      "conditions": [
+        {
+          "condition": "A real static OTF without a wght axis reports NO_AXIS and no configured weight; a weight request renders the same visible native glyph pixels as the regular font.",
+          "result": "passed",
+          "methods": [
+            "realStaticOtfDecodesRegularWithoutSynthesizingThePreviousVariableWeight"
+          ]
+        },
+        {
+          "condition": "Out-of-range requests -500 and 5000 clamp to the actual 100 and 700 endpoints and render the corresponding native glyph pixels; an absent request uses the actual 400 default.",
+          "result": "passed",
+          "methods": [
+            "outOfRangeRequestsClampToRealEndpointGlyphsAndDefaultUsesRealDefault"
+          ]
+        },
+        {
+          "condition": "Switching from a variable font to a static OTF disables weight adjustment and never reports the old request as configured; invalid adjustment is explicit and the confirmed static selection clears the weight request.",
+          "result": "passed",
+          "methods": [
+            "switchingToAStaticFontDisablesWeightAndNeverReportsTheOldRequestAsConfigured"
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.fonts.AndroidLyricsFontNativeTest",
+          "name": "realStaticOtfDecodesRegularWithoutSynthesizingThePreviousVariableWeight",
+          "seconds": "0.027",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.fonts.AndroidLyricsFontNativeTest",
+          "name": "outOfRangeRequestsClampToRealEndpointGlyphsAndDefaultUsesRealDefault",
+          "seconds": "0.035",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.ui.fonts.LyricsFontEditorTest",
+          "name": "switchingToAStaticFontDisablesWeightAndNeverReportsTheOldRequestAsConfigured",
+          "seconds": "0.033",
+          "result": "SUCCESS"
+        }
+      ],
+      "source_inputs": [
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/fonts/AndroidLyricsFontDecoder.kt",
+          "source_sha256_lf": "a4f5c3d48b3153a1891346805559699cb1113b584db26fa97af13ecee551bddf"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/fonts/SfntFontInfo.kt",
+          "source_sha256_lf": "57fcbe3de1c7b96e2bf435e47240816a386a506ca9564e894ec5cc7a3461077f"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/fonts/LyricsFontEditor.kt",
+          "source_sha256_lf": "c0c8658271430edadf4c8ea56354004ce361bb0e99de88e67a673031532ee80e"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/fonts/LyricsFontEditorState.kt",
+          "source_sha256_lf": "41fff200dd828a6f959b431f3974db9a6de64d62f1314c99f52c832da9e1b7a8"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/fonts/AndroidLyricsFontNativeTest.kt",
+          "source_sha256_lf": "56a63968cd3228dc318de76ab2bdb14a394668f2ca90c67bce99b1c0111e2164"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/ui/fonts/LyricsFontEditorTest.kt",
+          "source_sha256_lf": "4489b085266affad83d664c9a6d5047278dc9be636e882929f39aa3d92445f2e"
+        }
+      ],
+      "review_basis": "Complete original predicates, original successful XML, unchanged production and test inputs, native glyph assertions and editor assertions independently reviewed. The font switch state uses an injected decoder; native static and endpoint rendering are verified separately.",
+      "ungranted_credit": {
+        "AC-116-N": true,
+        "complete_F-116": true,
+        "physical_device_GUI_performance": true,
+        "candidate_or_release": true
+      }
+    },
+    {
+      "id": "AC-119-N",
+      "feature": "F-119",
+      "status": "passed",
+      "recorded_on": "2026-12-12",
+      "case_conditions": "可离线查看核心说明，依赖许可与实际交付一致。",
+      "verification_kind": "local_Android_VM_documentation_and_packaged_license_normal_case",
+      "environment": {
+        "device": "authorized Android test VM",
+        "physical_watch_test": false,
+        "disconnected_network_measurement": false,
+        "network_settings_changed": false
+      },
+      "source_sha": "f9a65029a29afde10824d3d39264419116f39d0f",
+      "run_id": 48799136824,
+      "attempt": 1,
+      "signed_artifact_id": 16530378429,
+      "report_artifact_id": 16529834579,
+      "APK_sha256": "2a592ae419d28fd138c14d96187c67fde1e2e0f855c2a454c8881eee01233c2d",
+      "device_report_safe_sha256": "3645968e2acc6085164566de6080ee332b5567d004de156fa1ca6a9c8689c496",
+      "full_pair_proof_sha256": "c30abf54e5b7b0fc54336b6e7efbc64a4aa4b3313a2d3de9d127028bb928b926",
+      "report_proof_sha256": "b269ffe96c2276f44a61a8ce0cce40fe13b089316b299680da843709de0c72c4",
+      "conditions": [
+        {
+          "condition": "Core and privacy explanations are actually readable from packaged resources without requiring a network request.",
+          "result": "passed",
+          "actual_read_resource_names": [
+            "help_background_body",
+            "help_formats_body",
+            "help_local_body",
+            "help_permissions_body",
+            "help_volume_body",
+            "help_privacy_backup_body",
+            "help_privacy_local_body",
+            "help_privacy_online_body",
+            "help_privacy_transfer_body"
+          ],
+          "source_entry": "watchHelpContent; AboutViewModel.show and loadPage"
+        },
+        {
+          "condition": "Delivered dependency notices match the installed cloud APK and are actually readable through its local catalog.",
+          "result": "passed",
+          "packaged_license_count": 87,
+          "all_notice_hashes_match": true,
+          "catalog_sha256": "2167fead8fd60b8887369182b52eef8a553c5ffc6cb3447037b82b8f4f884bbc",
+          "complete_notice_id": "androidx.datastore.datastore-preferences-external-protobuf.1.1.7",
+          "complete_notice_bytes": 2195,
+          "complete_notice_sha256": "117bb6a25b7c97d7bc327b14636eebb0ad174eb953d856918320d68ca07a95a8",
+          "source_entry": "AppLicenseRepository.entries and notice; WatchHelpContent LICENSE_TEXT"
+        }
+      ],
+      "source_inputs": [
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/about/WatchHelpContent.kt",
+          "source_sha256_lf": "e1827260e8254469f2819eee29e4416b23b370672562e7cd4481372c72b115b2"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/about/AboutViewModel.kt",
+          "source_sha256_lf": "0a399cd2cc96210ff246745e3e37e777f25d760019c8a4d37aa6296896899741"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/about/AppLicenseRepository.kt",
+          "source_sha256_lf": "1fed19304325fe21812459d50ebeb4cda6f1a26e81fb6e4c45538ae884cd7ca9"
+        },
+        {
+          "path": "android/app/src/main/res/values/strings_help.xml",
+          "source_sha256_lf": "1d2d8a1cb26242ae72fedd3098d87f30a82626cbeac20db6f553cc8c2ea4d7cb"
+        },
+        {
+          "path": "android/app/src/main/res/values-zh-rCN/strings_help.xml",
+          "source_sha256_lf": "d9be0f75e8531b5f18ac2436fee97fb00cfa42d0c31ec166fd7a34c7320fc919"
+        }
+      ],
+      "review_basis": "Actual device reading, installed APK bytes, packaged notice hashes and the complete local resource/AssetManager path reviewed independently.",
+      "ungranted_credit": {
+        "AC-119-E": true,
+        "complete_F-119": true,
+        "all_formats_or_font_help_lines_actually_read": true,
+        "physical_device_performance_disconnected_network_test": true,
+        "candidate_or_release": true
+      }
+    }
+  ]
+}

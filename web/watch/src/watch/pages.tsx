@@ -867,7 +867,7 @@ function SetAppearance() {
       <ToggleRow title="队列放在歌词右侧" on={s.queueAfterLyrics} onChange={(v) => set("queueAfterLyrics", v)} />
       <ToggleRow title="显示音量按钮" on={s.volButton} onChange={(v) => set("volButton", v)} />
       <Foot>
-        轻点音量按钮会{round ? "在表圈上显示音量弧" : "展开音量轨（可直接拖动）"}。若表冠正用于其他操作，会临时切换为调节音量，3 秒无操作后恢复。
+        轻点音量按钮会在同页展开可直接拖动的音量轨。若表冠正用于其他操作，会临时切换为调节音量，3 秒无操作后恢复。
       </Foot>
       <PlaybackAppearanceGroup />
       <Foot>外观更改会立即应用到正在播放界面；在线与本机曲目共用。</Foot>

@@ -100,5 +100,5 @@ def expected_identity(mode, version, role='watch'):
         'debug': '.dev', 'release': '', 'diagnostic': '.diagnostic'}[mode]
     return {'package': package, 'version_name': version['versionName'],
             'version_code': str(version['versionCode']), 'debuggable': mode == 'debug',
-            # The phone editor currently has no shell-profileable diagnostic manifest.
-            'profileable': mode == 'diagnostic' and role == 'watch'}
+            # Both diagnostic source sets declare shell profiling; Debug and Release must remain false.
+            'profileable': mode == 'diagnostic'}

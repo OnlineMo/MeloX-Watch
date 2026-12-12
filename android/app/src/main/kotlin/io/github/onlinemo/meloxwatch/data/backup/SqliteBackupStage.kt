@@ -44,7 +44,8 @@ internal class SqliteBackupStage private constructor(
     private var verifiedLease = false
     fun checkActive() = checkCancelled()
     fun clearActualIds() { requireVerifiedLease(); connection.execute("DELETE FROM actual_ids") }
-    fun clearBindings() { checkCancelled(); connection.execute("DELETE FROM restore_bindings") }
+    // Prepare all preview bindings in the existing private lease, avoiding one commit per queue instance.
+    fun clearBindings() { requireVerifiedLease(); connection.execute("DELETE FROM restore_bindings") }
 
     /** Derived tables live only in the existing rows.db lease and never extend sealed schema v1. */
     fun beginMetadataBefore() {

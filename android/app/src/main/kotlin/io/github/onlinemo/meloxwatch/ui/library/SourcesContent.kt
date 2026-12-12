@@ -45,6 +45,7 @@ internal fun LazyListScope.sourcesContent(
     onPermissionSettings: () -> Unit,
     onHelp: () -> Unit,
     onTransfer: () -> Unit,
+    playbackStatus: (LazyListScope.() -> Unit)? = null,
 ) {
     val selected = state.selected
     val playPreview = state.playPreviewSelection
@@ -57,6 +58,7 @@ internal fun LazyListScope.sourcesContent(
                 disclosure = false) { model.playSelected(onPlayPreview) }
         }
     }
+    playbackStatus?.invoke(this)
     item(key = "sources:status") {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.working) {

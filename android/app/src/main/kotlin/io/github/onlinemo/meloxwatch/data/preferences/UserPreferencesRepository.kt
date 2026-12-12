@@ -28,6 +28,7 @@ enum class PreferencesField {
     HELP,
     BLUETOOTH_LYRICS,
     METADATA_LOOKUP,
+    HAS_CROWN,
 }
 
 enum class PreferencesRecoveryReason {

@@ -31,7 +31,7 @@ def session_seconds(mode, *, collection, lint_first):
     if collection:
         return COLLECTION_SECONDS
     if mode == 'debug' and not lint_first:
-        # The shared graph also runs lint and cold DEX transforms after its tests finish.
+        # The shared graph gates full Test work on lint, then gates cold APK assembly on both Test roots.
         return SINGLE_DEBUG_GRAPH_SECONDS
     return NORMAL_SECONDS if mode == 'debug' else CANDIDATE_SECONDS
 

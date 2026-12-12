@@ -77,8 +77,8 @@ export const WatchCtx = createContext<WatchCtxValue>({
 });
 export const useWatch = () => useContext(WatchCtx);
 
-/** 手势归属：纵向拖拽滚动、横向翻页、侧滑返回三者互斥。 */
-export const gesture = { owner: null as null | "scroll" | "pager" | "back" };
+/** 音量拖动、纵向滚动、横向翻页与侧滑返回分别占用同一手势归属。 */
+export const gesture = { owner: null as null | "scroll" | "pager" | "back" | "volume" };
 
 export function useNow(interval = 1000) {
   const [now, setNow] = useState(() => Date.now());

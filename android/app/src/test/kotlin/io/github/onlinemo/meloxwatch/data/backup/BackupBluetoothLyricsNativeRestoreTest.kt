@@ -18,6 +18,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -154,6 +155,39 @@ class BackupBluetoothLyricsNativeRestoreTest {
             assertEquals(newer.preferences.copy(revision = restored.revision, bluetoothLyricsEnabled = false),
                 fixture.preferences.readForBackup())
         }
+    }
+
+    @Test(timeout = 60_000L)
+    fun portableRestoreAndOldJournalRollbackPreserveTheCurrentNativeCrownDeclaration() = runBlocking {
+        val seeded = seed(false)
+        val current = withNative {
+            val result = fixture.preferences.save(seeded.revision, seeded.asDraft().copy(hasCrown = false)) as PreferencesWriteResult.Saved
+            result.preferences
+        }
+        val portable = BackupPreferencesCodec.player(current.copy(screenShape = io.github.onlinemo.meloxwatch.model.ScreenShape.ROUND,
+            playbackSpeedTenths = 14, hasCrown = true))
+        assertFalse(portable.values.containsKey("hasCrown"))
+        assertFalse(portable.values.containsKey("has_crown"))
+        assertNull(BackupPreferencesCodec.player(portable).hasCrown)
+        assertTrue(portable.sameContent(canonicalConfigPreference(portable)))
+        val rolledBack = withNative { fonts ->
+            val oldJournalBefore = fixture.configurations.read("player", fonts)
+            assertNull(BackupPreferencesCodec.player(oldJournalBefore.record).hasCrown)
+            val restored = fixture.configurations.compareAndSet(oldJournalBefore, portable, fonts)
+            assertEquals(current.copy(revision = current.revision + 1L,
+                screenShape = io.github.onlinemo.meloxwatch.model.ScreenShape.ROUND, playbackSpeedTenths = 14),
+                fixture.preferences.readForBackup())
+            val rollback = fixture.configurations.compareAndSet(restored, oldJournalBefore.record, fonts)
+            val expected = current.copy(revision = current.revision + 2L)
+            assertEquals(expected, fixture.preferences.readForBackup())
+            val bytes = playerFile.readBytes()
+            val replay = fixture.configurations.compareAndSet(rollback, oldJournalBefore.record, fonts)
+            assertEquals(rollback.revision, replay.revision)
+            assertArrayEquals(bytes, playerFile.readBytes())
+            expected
+        }
+        reopen()
+        assertEquals(rolledBack, readPlayer())
     }
 
     private suspend fun seed(enabled: Boolean): UserPreferences = withNative {

@@ -35,9 +35,11 @@ internal class ProbeEdgeBackAdmission(
     private val dispatchBack: (Any) -> Unit,
     private val releaseInput: (Any) -> Unit = {},
     private val dispatchRoot: ((Any) -> Boolean)? = null,
+    private val handoffBackScene: (ProbeStaticBackScene, ProbeEdgeBackScope) -> Boolean = { _, _ -> false },
 ) : AutoCloseable {
     private class Visit(val scope: ProbeEdgeBackScope, val selection: ProbePageRuntime.SelectionBinding,
-        val geometry: WatchEdgeBackGeometry?, val surface: ProbeEdgeBackSurfaceLease?) {
+        val geometry: WatchEdgeBackGeometry?, val surface: ProbeEdgeBackSurfaceLease?,
+        var backScene: ProbeStaticBackScene?) {
         var dispatching = false
         var departing = false
         var settling = false
@@ -51,11 +53,12 @@ internal class ProbeEdgeBackAdmission(
     val isInProgress: Boolean get() = current.value != null
     val awaitingDeparture: Boolean get() = current.value?.departing == true
     val uiEpoch: Any get() = epoch.value
+    val backScene: ProbeStaticBackScene? get() = current.value?.backScene
     val available: Boolean get() = !closed && readScope() != null
     /** A replaced source/window cannot draw a cached displacement before its recheck runs. */
     val offsetPx: Float get() {
         val visit = current.value ?: return 0f
-        return if (isCurrent(visit)) displacement.floatValue else 0f
+        return if (isCurrent(visit) && visit.backScene?.ready != false) displacement.floatValue else 0f
     }
 
     fun currentDrawingScope(): ProbeEdgeBackScope? = if (closed) null else readScope()
@@ -65,14 +68,20 @@ internal class ProbeEdgeBackAdmission(
         if (!visit.dispatching && !visit.departing && visit.surface === surface) cancel(visit)
     }
 
+    fun onBackSceneLost(scene: ProbeStaticBackScene) {
+        val visit = current.value ?: return
+        if (!visit.dispatching && !visit.departing && visit.backScene === scene) cancel(visit)
+    }
+
     fun begin(selection: ProbePageRuntime.SelectionBinding, geometry: WatchEdgeBackGeometry? = null,
-        surface: ProbeEdgeBackSurfaceLease? = null): Any? {
+        surface: ProbeEdgeBackSurfaceLease? = null, backScene: ProbeStaticBackScene? = null): Any? {
         if (closed || current.value != null || blocked()) return null
         if (geometry != null && (!geometry.isValid || !geometry.widthPx.toFloat().isFinite())) return null
         val scope = readScope() ?: return null
         if (!selection.selectedNow(scope.route)) return null
         if (surface != null && !surface.matches(scope, selection, geometry)) return null
-        val visit = Visit(scope, selection, geometry, surface)
+        if (backScene != null && !backScene.matches(scope, selection, geometry)) return null
+        val visit = Visit(scope, selection, geometry, surface, backScene)
         displacement.floatValue = 0f
         current.value = visit
         epoch.value = Any()
@@ -96,7 +105,7 @@ internal class ProbeEdgeBackAdmission(
         val visit = current.value ?: return false
         val actual = readScope() ?: return false
         return !closed && token === visit && visit.selection.isCurrent && visit.scope.matches(actual) &&
-            visit.surface?.valid != false && visit.releaseEligible?.invoke() != false
+            visit.surface?.valid != false && visit.backScene?.valid != false && visit.releaseEligible?.invoke() != false
     }
 
     fun drag(token: Any, distancePx: Double): Boolean {
@@ -116,6 +125,11 @@ internal class ProbeEdgeBackAdmission(
         val visit = current.value ?: return false
         val width = visit.geometry?.widthPx?.toFloat() ?: return false
         if (visit !== token || visit.settling || visit.dispatching || visit.departing || !isCurrent(token) || !scope.isActive || !eligible()) return false
+        if (visit.backScene?.ready == false) {
+            // A quick release cannot expose an unrecorded target or dispatch a blind page return.
+            cancel(visit)
+            return true
+        }
         val from = displacement.floatValue
         val target = if (navigate) width else 0f
         visit.settling = true
@@ -171,7 +185,9 @@ internal class ProbeEdgeBackAdmission(
         visit.settlement?.cancel()
         visit.settlement = null
         epoch.value = Any()
-        try { visit.surface?.close() } finally {
+        try {
+            try { visit.backScene?.close() } finally { visit.surface?.close() }
+        } finally {
             try { visit.selection.refresh() }
             finally {
                 try { releaseInput(token) } finally { if (!closed) restoreUi() }
@@ -185,10 +201,17 @@ internal class ProbeEdgeBackAdmission(
         try {
             if (isCurrent(token)) {
                 // Producer callbacks during dispatch must not restore UI before the dispatcher returns.
+                if (visit.backScene?.ready == false) return
                 visit.dispatching = true
                 if (visit.scope.destination == ProbeEdgeBackDestination.LEAVE_ROOT) {
                     visit.departing = dispatchRoot?.invoke(visit) == true
-                } else dispatchBack(visit)
+                } else {
+                    dispatchBack(visit)
+                    val scene = visit.backScene
+                    val actual = readScope()
+                    // 原 dispatcher 已成功选择父页；交接只保留同一静态图，不重发导航或恢复旧页面。
+                    if (scene != null && actual != null && handoffBackScene(scene, actual)) visit.backScene = null
+                }
             }
         } finally {
             visit.dispatching = false
@@ -218,7 +241,9 @@ internal class ProbeEdgeBackAdmission(
         visit?.settlement = null
         if (visit != null) {
             epoch.value = Any()
-            try { visit.surface?.close() } finally {
+            try {
+                try { visit.backScene?.close() } finally { visit.surface?.close() }
+            } finally {
                 try { visit.selection.refresh() } finally { releaseInput(visit) }
             }
         }

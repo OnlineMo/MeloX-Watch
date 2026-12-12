@@ -297,19 +297,21 @@ function traceD(shape: Shape, sw: number, art: number, top: number) {
   return `M ${cx} ${y0} H ${x1 - r} A ${r} ${r} 0 0 1 ${x1} ${y0 + r} V ${y1 - r} A ${r} ${r} 0 0 1 ${x1 - r} ${y1} H ${x0 + r} A ${r} ${r} 0 0 1 ${x0} ${y1 - r} V ${y0 + r} A ${r} ${r} 0 0 1 ${x0 + r} ${y0} Z`;
 }
 
-function ProgressTrace({ show, scrubbing, volMode }: { show: boolean; scrubbing: boolean; volMode: boolean }) {
+function ProgressTrace({ show, scrubbing, volMode, preview }: { show: boolean; scrubbing: boolean; volMode: boolean; preview: number | null }) {
   const { shape, sw, sh, art, artTop } = useWatch();
   const track = useCurrentTrack();
+  const hasCrown = useStore((s) => s.settings.hasCrown);
   const volume = useStore((s) => s.volume);
+  const shownVolume = preview ?? volume;
   const prog = useRef<SVGPathElement>(null);
   const knob = useRef<SVGCircleElement>(null);
-  const round = shape === "round";
   const d = traceD(shape, sw, art, artTop);
-  // 圆屏的音量也画在表圈上，所以音量模式下同样需要显示
-  const visible = show || scrubbing || (round && volMode);
+  const volumeShown = shape === "round" && hasCrown === true && volMode;
+  // 无表冠保留歌曲进度；有表冠采用既有音量模式反馈。
+  const visible = show || scrubbing || volumeShown;
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || volumeShown) return;
     let raf = 0;
     let len = 0;
     let last = -1;
@@ -328,20 +330,20 @@ function ProgressTrace({ show, scrubbing, volMode }: { show: boolean; scrubbing:
     };
     loop();
     return () => cancelAnimationFrame(raf);
-  }, [visible, track, d]);
+  }, [visible, track, d, volumeShown]);
 
   return (
-    <svg className="mx-trace" data-show={visible} data-scrub={scrubbing} data-vol={round && volMode} viewBox={`0 0 ${sw} ${sh}`} aria-hidden="true">
+    <svg className="mx-trace" data-show={visible} data-scrub={scrubbing} data-vol={volumeShown} viewBox={`0 0 ${sw} ${sh}`} aria-hidden="true">
       <path className="trk" d={d} />
       <path ref={prog} className="prg" d={d} pathLength={1} strokeDasharray="1" strokeDashoffset="1" />
       <circle ref={knob} className="knob" r="3.2" cx="-20" cy="-20" />
-      {round && <path className="vol" d={d} pathLength={1} strokeDasharray="1" strokeDashoffset={1 - volume} />}
+      {shape === "round" && <path className="vol" d={d} pathLength={1} strokeDasharray="1" strokeDashoffset={1 - shownVolume} />}
     </svg>
   );
 }
 
 /** 拖动进度 / 调节音量时，临时占用歌手那一行显示数值。 */
-function StatusLine({ vol }: { vol: boolean }) {
+function StatusLine({ vol, preview }: { vol: boolean; preview: number | null }) {
   const track = useCurrentTrack();
   const volume = useStore((s) => s.volume);
   const ref = useRef<HTMLDivElement>(null);
@@ -362,86 +364,173 @@ function StatusLine({ vol }: { vol: boolean }) {
   }, [vol, track]);
   return vol ? (
     <div key="v" className="mx-pl-artist mx-pl-status" role="status">
-      音量 {Math.round(volume * 100)}%
+      音量 {Math.round((preview ?? volume) * 100)}%
     </div>
   ) : (
     <div key="s" ref={ref} className="mx-pl-artist mx-pl-status" role="status" />
   );
 }
 
-/**
- * 音量控件（形状专属）：
- * - 圆屏：右上弧位的玻璃按钮，音量显示在表圈上
- * - 方屏：封面右侧、靠近表冠的竖向音量轨，轻点展开，可直接拖动
- */
-function VolumeControl({ volMode }: { volMode: boolean }) {
-  const { shape, showVol, hideVol } = useWatch();
+/** Both shapes use one visible touch rail; playback geometry stays in NowPlayingPage. */
+function VolumeControl({ volMode, active, preview, onPreview, inline = false, onFallback }: {
+  volMode: boolean; active: boolean; preview: number | null; onPreview: (value: number | null) => void;
+  inline?: boolean; onFallback?: (value: boolean) => void;
+}) {
+  const { shape, sw, sh, art, artTop, showVol, hideVol } = useWatch();
   const volume = useStore((s) => s.volume);
   const hasBtn = useStore((s) => s.settings.volButton);
+  const rail = useRef<HTMLDivElement>(null);
   const lvl = useRef<HTMLDivElement>(null);
-  const drag = useRef(false);
-  const toggle = () => {
-    haptic("click");
-    if (volMode) hideVol();
-    else showVol();
+  const [limit, setLimit] = useState({ body: 118, measured: false });
+  const railRound = shape === "round" && !inline;
+  const fallbackRef = useRef(onFallback);
+  fallbackRef.current = onFallback;
+  const canSlide = limit.measured && limit.body >= (railRound ? 95 : 100);
+  useLayoutEffect(() => {
+    if (inline) { setLimit({ body: 118, measured: true }); return; }
+    const bar = rail.current;
+    const next = bar?.parentElement?.querySelector<HTMLElement>(".mx-pl-next");
+    if (!bar || !next) { setLimit({ body: 0, measured: true }); fallbackRef.current?.(true); return; }
+    const measure = () => {
+      // Convert the visible disc back to the same 48px native target before reserving its gap.
+      const touchTop = next.offsetTop - (shape === "round" ? 11 : 6);
+      const body = Math.max(0, Math.min(118, touchTop - bar.offsetTop - 4));
+      setLimit((old) => old.measured && old.body === body ? old : { body, measured: true });
+      fallbackRef.current?.(body < (railRound ? 95 : 100));
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(bar.parentElement!); observer?.observe(next);
+    window.addEventListener("resize", measure);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
+  }, [shape, sw, sh, art, artTop, inline, railRound]);
+  const drag = useRef<{ pointer: number; initial: number; value: number; rect: DOMRect } | null>(null);
+  const cancelledDown = useRef<{ pointer: number; time: number } | null>(null);
+  const shown = preview ?? volume;
+  const cancel = () => {
+    const current = drag.current;
+    drag.current = null;
+    if (current && lvl.current?.hasPointerCapture(current.pointer)) lvl.current.releasePointerCapture(current.pointer);
+    if (current && gesture.owner === "volume") gesture.owner = null;
+    if (current) onPreview(null);
   };
-
-  if (shape === "round") {
-    return hasBtn ? (
-      <div className="mx-hr">
-        <Glass icon="speaker" size={16} on={volMode} label={volMode ? "收起音量" : "音量"} onClick={toggle} />
-      </div>
-    ) : null;
-  }
-
-  const fromY = (y: number) => {
-    const r = lvl.current?.getBoundingClientRect();
-    if (!r || r.height <= 0) return;
-    player.setVolume(1 - (y - r.top) / r.height);
-    showVol();
+  const cancelRef = useRef(cancel);
+  cancelRef.current = cancel;
+  useEffect(() => { if (!active || !volMode || !canSlide) cancelRef.current(); }, [active, volMode, canSlide]);
+  useEffect(() => { if (drag.current && volume !== drag.current.initial) cancelRef.current(); }, [volume]);
+  useEffect(() => {
+    // A second pointer can land outside the rail; retire only this control's existing draft.
+    const additionalPointer = (event: PointerEvent) => {
+      cancelledDown.current = null;
+      if (drag.current && drag.current.pointer !== event.pointerId) {
+        cancelledDown.current = { pointer: event.pointerId, time: event.timeStamp };
+        cancelRef.current();
+      }
+    };
+    const hidden = () => { if (document.visibilityState !== "visible") cancelRef.current(); };
+    const blurred = () => cancelRef.current();
+    window.addEventListener("pointerdown", additionalPointer, true);
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("blur", blurred);
+    return () => {
+      window.removeEventListener("pointerdown", additionalPointer, true);
+      document.removeEventListener("visibilitychange", hidden);
+      window.removeEventListener("blur", blurred);
+      cancelRef.current();
+    };
+  }, []);
+  const fromPoint = (x: number, y: number, rect: DOMRect) => {
+    if (![x, y, rect.left, rect.top, rect.width, rect.height].every(Number.isFinite) ||
+      rect.width <= 0 || rect.height <= 8 || x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return null;
+    // Six logical pixels cover the thumb's 5.5px outer radius at both endpoints.
+    const scale = rect.width / 48;
+    const inset = 6 * scale;
+    const length = rect.height - inset * 2;
+    return length > 0 ? clamp01(1 - (y - rect.top - inset) / length) : null;
+  };
+  const toggle = () => {
+    if (!active) return;
+    cancel();
+    haptic("click");
+    if (volMode) hideVol(); else showVol();
   };
   return (
-    <div className="mx-glass mx-volrail" data-state={volMode ? "open" : hasBtn ? "btn" : "hidden"}>
-      <div
-        ref={lvl}
-        className="lvl"
-        role="slider"
-        tabIndex={volMode ? 0 : -1}
-        aria-label="音量"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(volume * 100)}
+    <>
+    <div ref={rail} className="mx-glass mx-volrail" data-round={railRound} data-inline={inline} data-state={volMode ? "open" : hasBtn ? "btn" : "hidden"}
+      style={{ height: volMode && canSlide ? limit.body : railRound ? 32 : 34 }}>
+      <div ref={lvl} className="lvl" role="slider" tabIndex={active && volMode && canSlide ? 0 : -1}
+        aria-label="音量" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(shown * 100)}
+        aria-disabled={!active || !volMode || !canSlide} aria-hidden={!volMode || !canSlide}
+        style={!canSlide ? { opacity: 0, pointerEvents: "none" } : undefined}
         onPointerDown={(e) => {
-          if (!volMode) return;
-          e.stopPropagation();
-          drag.current = true;
-          e.currentTarget.setPointerCapture(e.pointerId);
-          fromY(e.clientY);
+          if (cancelledDown.current?.pointer === e.pointerId && cancelledDown.current.time === e.timeStamp) return;
+          if (drag.current && drag.current.pointer !== e.pointerId) { cancel(); return; }
+          if (!active || !volMode || !canSlide || !e.isPrimary || (e.pointerType === "mouse" && e.button !== 0) || drag.current || gesture.owner) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const value = fromPoint(e.clientX, e.clientY, rect);
+          if (value === null) return;
+          e.stopPropagation(); e.preventDefault();
+          drag.current = { pointer: e.pointerId, initial: volume, value, rect };
+          gesture.owner = "volume";
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch { cancel(); return; }
+          onPreview(value); showVol();
         }}
-        onPointerMove={(e) => drag.current && fromY(e.clientY)}
-        onPointerUp={() => (drag.current = false)}
-        onPointerCancel={() => (drag.current = false)}
-      >
-        <i style={{ height: `${volume * 100}%` }} />
+        onPointerMove={(e) => {
+          const current = drag.current;
+          if (!current || current.pointer !== e.pointerId) return;
+          e.stopPropagation(); e.preventDefault();
+          const actual = e.currentTarget.getBoundingClientRect();
+          const value = fromPoint(e.clientX, e.clientY, current.rect);
+          if (!active || !volMode || !canSlide || value === null ||
+            [actual.left - current.rect.left, actual.top - current.rect.top,
+              actual.width - current.rect.width, actual.height - current.rect.height].some((delta) => Math.abs(delta) > 0.5)) return cancel();
+          current.value = value;
+          onPreview(value); showVol();
+        }}
+        onPointerUp={(e) => {
+          const current = drag.current;
+          if (!current || current.pointer !== e.pointerId) return;
+          e.stopPropagation(); e.preventDefault();
+          const actual = e.currentTarget.getBoundingClientRect();
+          const changed = [actual.left - current.rect.left, actual.top - current.rect.top,
+            actual.width - current.rect.width, actual.height - current.rect.height].some((delta) => Math.abs(delta) > 0.5);
+          const value = active && volMode && canSlide && !changed ? fromPoint(e.clientX, e.clientY, current.rect) : null;
+          cancel();
+          if (value !== null) { player.setVolume(value); showVol(); }
+        }}
+        onPointerCancel={() => cancel()} onLostPointerCapture={() => { if (drag.current) cancel(); }}
+        onKeyDown={(e) => {
+          if (!active || !volMode || !canSlide || drag.current) return;
+          const value = e.key === "Home" ? 0 : e.key === "End" ? 1 :
+            e.key === "ArrowUp" || e.key === "ArrowRight" ? clamp01(volume + 0.05) :
+              e.key === "ArrowDown" || e.key === "ArrowLeft" ? clamp01(volume - 0.05) : null;
+          if (value === null) return;
+          e.stopPropagation(); e.preventDefault(); player.setVolume(value); showVol();
+        }}>
+        <span className="track"><i style={{ height: `${shown * 100}%` }} /></span>
       </div>
-      <button type="button" className="ic" aria-label={volMode ? "收起音量条" : "音量"} aria-expanded={volMode} title="音量" onClick={toggle}>
-        <Icon name="speaker" size={16} />
-      </button>
+      <button type="button" className="ic" disabled={!active} aria-label={volMode ? "收起音量条" : "音量"}
+        aria-expanded={volMode} title="音量" onClick={toggle}><Icon name="speaker" size={16} /></button>
     </div>
+    </>
   );
 }
 
 function NowPlayingPage({ active }: { active: boolean }) {
-  const { turn, volMode, scrubbing, showVol } = useWatch();
+  const { turn, volMode, scrubbing, showVol, sh } = useWatch();
   const track = useCurrentTrack();
   const playing = useStore((s) => s.playing);
   const volume = useStore((s) => s.volume);
+  const [volumePreview, setVolumePreview] = useState<number | null>(null);
+  const [volumeScrollFallback, setVolumeScrollFallback] = useState(false);
   const shrink = useStore((s) => s.settings.shrinkPaused);
   const showArtist = useStore((s) => s.settings.showArtist);
   const showProgress = useStore((s) => s.settings.showProgress);
   const wrap = useRef<HTMLDivElement>(null);
   const turnRef = useRef(turn);
   turnRef.current = turn;
+  const scrollFallbackRef = useRef(false);
+  scrollFallbackRef.current = active && volMode && volumeScrollFallback;
 
   // 在屏幕上滚动滚轮等同于转动表冠
   useEffect(() => {
@@ -449,6 +538,7 @@ function NowPlayingPage({ active }: { active: boolean }) {
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      if (scrollFallbackRef.current) { e.preventDefault(); el.scrollTop += e.deltaY; return; }
       e.preventDefault();
       turnRef.current(e.deltaY * 0.7, -e.deltaY * 0.0009);
     };
@@ -468,13 +558,14 @@ function NowPlayingPage({ active }: { active: boolean }) {
   const scrub = active && scrubbing;
   const status = vol || scrub;
   return (
-    <div ref={wrap} style={{ position: "absolute", inset: 0 }}>
-      <ProgressTrace show={showProgress} scrubbing={scrub} volMode={vol} />
+    <ScrollView scrollRef={wrap} edge={false} className="mx-pl-scroll" style={{ position: "absolute", inset: 0, padding: 0 }}>
+      <div style={{ position: "relative", height: sh }}>
+      <ProgressTrace show={showProgress} scrubbing={scrub} volMode={vol} preview={volumePreview} />
       <img key={track.albumId} className="mx-pl-art" data-shrink={shrink && !playing} src={coverFor(track)} alt={`${track.albumTitle} 封面`} draggable={false} />
-      <div className="mx-pl-title" data-solo={!showArtist && !status}>
+      <div className="mx-pl-title" data-solo={!showArtist}>
         {track.title}
       </div>
-      {status ? <StatusLine vol={vol} /> : showArtist && <div className="mx-pl-artist">{track.artist}</div>}
+      {showArtist && (status ? <StatusLine vol={vol} preview={volumePreview} /> : <div className="mx-pl-artist">{track.artist}</div>)}
       <Glass className="mx-pl-btn mx-pl-prev" icon="backward" size={15} label="上一首" onClick={player.prev} />
       <button type="button" className="mx-glass mx-pl-btn mx-pl-play" aria-label={playing ? "暂停" : "播放"} title={playing ? "暂停" : "播放"} onClick={player.toggle}>
         <svg width="19.5" height="19.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" data-play={!playing}>
@@ -489,8 +580,12 @@ function NowPlayingPage({ active }: { active: boolean }) {
         </svg>
       </button>
       <Glass className="mx-pl-btn mx-pl-next" icon="forward" size={15} label="下一首" onClick={() => player.next()} />
-      <VolumeControl volMode={vol} />
-    </div>
+      <VolumeControl volMode={vol} active={active} preview={volumePreview} onPreview={setVolumePreview} onFallback={setVolumeScrollFallback} />
+      </div>
+      {volumeScrollFallback && <div className="mx-volscroll-fallback">
+        <VolumeControl volMode={vol} active={active} preview={volumePreview} onPreview={setVolumePreview} inline />
+      </div>}
+    </ScrollView>
   );
 }
 

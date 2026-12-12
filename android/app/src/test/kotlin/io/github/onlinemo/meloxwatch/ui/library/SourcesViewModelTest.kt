@@ -551,6 +551,8 @@ class SourcesViewModelTest {
             assertFalse(shared.job.isCompleted)
             assertFalse(shared.closed.get())
 
+            // 前台恢复会继续未完成的输入；先替换它，不能等外部读解除后才提交新选择。
+            viewModel.onVisible()
             select(intermediate)
             awaitState { it.waitingForFileOperation }
             select(latest)

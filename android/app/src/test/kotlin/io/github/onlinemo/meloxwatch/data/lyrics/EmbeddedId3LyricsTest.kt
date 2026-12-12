@@ -11,27 +11,46 @@ import org.junit.Test
 class EmbeddedId3LyricsTest {
     private val binary = EmbeddedLyricsBinaryFixture
 
-    @Test fun checkedInV23Latin1UsltHasRealUnicodeAndLiteralBracketText() = runBlocking {
+    @Test fun checkedInV23Latin1UsltPreservesUnicodeAndRecognizesLineTiming() = runBlocking {
         val result = readEmbedded(binary.resource("id3-v23-uslt-latin1.bin"))
         val candidate = result.defaultCandidate!!
         assertTrue(result.metadataComplete)
         assertTrue(result.diagnostics.isEmpty())
-        assertEquals(LyricsKind.PLAIN_TEXT, candidate.document.kind)
-        assertEquals(listOf("Café", "[00:01]x"), candidate.document.sourceLines.map { it.text })
-        assertEquals(0, candidate.document.timeline.size)
+        assertEquals(LyricsKind.SYNCHRONIZED, candidate.document.kind)
+        assertEquals(listOf("Café", "x"), candidate.document.sourceLines.map { it.text })
+        assertEquals(1, candidate.document.timeline.size)
+        assertEquals(1_000L, candidate.document.timeline.line(0).startsAtMs)
+        assertEquals(2, candidate.document.timeline.line(0).id.sourceLineNumber)
+        assertFalse(candidate.document.hasWordTimings)
         assertEquals(EmbeddedLyricsWireEncoding.ISO_8859_1, candidate.source.wireEncoding)
         assertEquals(LyricsEncoding.UTF8, candidate.document.encoding)
         assertEquals("eng", candidate.source.language)
     }
 
-    @Test fun usltDoesNotInterpretOffsetMetadataOrAngleWordTags() = runBlocking {
+    @Test fun usltRecognizesRealLrcOffsetAndWordsWhileUntimedTextStaysLiteral() = runBlocking {
         val text = "[offset:1200]\n[00:01]<00:01>literal<00:02>"
         val result = readEmbedded(binary.id3(binary.frame("USLT", binary.uslt(text))))
         val document = result.defaultCandidate!!.document
-        assertEquals(text.split('\n'), document.sourceLines.map { it.text })
-        assertEquals(0L, document.sourceOffsetMs)
-        assertFalse(document.hasWordTimings)
-        assertEquals(LyricsKind.PLAIN_TEXT, document.kind)
+        assertEquals(listOf("literal"), document.sourceLines.map { it.text })
+        assertEquals(1_200L, document.sourceOffsetMs)
+        assertEquals(LyricsKind.SYNCHRONIZED, document.kind)
+        assertEquals(1_000L, document.timeline.line(0).startsAtMs)
+        val word = document.sourceLines.single().wordTimings.single()
+        assertEquals(1_000L, word.startsAtMs)
+        assertEquals(2_000L, word.endsAtMs)
+        assertEquals(0, word.startChar)
+        assertEquals(7, word.endChar)
+        for (literal in listOf(
+            "[offset:1200]\n<00:01>literal<00:02>",
+            "[offset:1200]", "quoted [00:01]literal", "[notes][00:01]literal",
+            "[00:99]literal", "[00:01", "<00:01>literal",
+        )) {
+            val plain = readEmbedded(binary.id3(binary.frame("USLT", binary.uslt(literal)))).defaultCandidate!!.document
+            assertEquals(literal.split('\n'), plain.sourceLines.map { it.text })
+            assertEquals(0L, plain.sourceOffsetMs)
+            assertFalse(plain.hasWordTimings)
+            assertEquals(LyricsKind.PLAIN_TEXT, plain.kind)
+        }
     }
 
     @Test fun utf16LittleEndianWithAnEmptyNullDescriptorDecodesRealChinese() = runBlocking {
@@ -53,9 +72,13 @@ class EmbeddedId3LyricsTest {
             assertTrue(blankLanguage.diagnostics.isEmpty())
             assertEquals("und", selected.source.language)
             assertEquals("", selected.source.descriptor)
-            assertEquals(LyricsKind.PLAIN_TEXT, selected.document.kind)
-            assertEquals(text.split('\n'), selected.document.sourceLines.map { it.text })
-            assertEquals(0, selected.document.timeline.size)
+            assertEquals(LyricsKind.SYNCHRONIZED, selected.document.kind)
+            assertEquals(listOf("synthetic", "文字"), selected.document.sourceLines.map { it.text })
+            assertEquals(listOf(1_000L, 2_000L), (0 until selected.document.timeline.size).map {
+                selected.document.timeline.line(it).startsAtMs
+            })
+            assertFalse(selected.document.hasWordTimings)
+            assertEquals(EmbeddedLyricsWireEncoding.UTF16_BOM, selected.source.wireEncoding)
         }
     }
 
@@ -72,6 +95,26 @@ class EmbeddedId3LyricsTest {
             val result = readEmbedded(binary.id3(binary.frame("USLT", payload, version = 4), version = 4))
             assertEquals("夜空🌙", result.defaultCandidate!!.document.sourceLines.single().text)
             assertTrue(result.diagnostics.isEmpty())
+        }
+        val lrcBodies = listOf(
+            "[00:01]single" to listOf(1_000L),
+            "[00:02][00:01][00:02]repeat" to listOf(1_000L, 2_000L, 2_000L),
+            "[offset:250]\n[00:02]second\nuntimed\n[00:01]first" to listOf(1_000L, 2_000L),
+            "[00:99][00:01]valid" to listOf(1_000L),
+        )
+        for (encoding in listOf(0, 1, 2, 3)) {
+            val version = if (encoding >= 2) 4 else 3
+            for ((body, times) in lrcBodies) {
+                val payload = binary.uslt(body, encoding = encoding)
+                val selected = readEmbedded(binary.id3(binary.frame("USLT", payload, version), version = version)).defaultCandidate!!
+                val document = selected.document
+                assertEquals(LyricsKind.SYNCHRONIZED, document.kind)
+                assertEquals(times, (0 until document.timeline.size).map { document.timeline.line(it).startsAtMs })
+                assertFalse(document.hasWordTimings)
+                assertEquals(if (body.startsWith("[offset:")) 250L else 0L, document.sourceOffsetMs)
+                assertEquals(if (body.startsWith("[00:99]")) 1 else 0, document.diagnostics.invalidLineTimestampCount)
+                assertEquals("embedded-lyrics-v1-${selected.source.contentSha256}", document.documentId)
+            }
         }
     }
 
@@ -152,12 +195,19 @@ class EmbeddedId3LyricsTest {
     }
 
     @Test fun synchronizedSourceWinsBeforePlainTextRegardlessOfMetadataOrder() = runBlocking {
-        val result = readEmbedded(binary.id3(
-            binary.frame("USLT", binary.uslt("plain"), 4),
-            binary.frame("SYLT", binary.sylt(listOf("timed" to 1_000L)), 4), version = 4,
-        ))
-        assertEquals(2, result.defaultCandidate!!.source.ordinal)
-        assertEquals(LyricsKind.SYNCHRONIZED, result.defaultCandidate!!.document.kind)
+        for (body in listOf("plain", "[00:01]interpreted")) {
+            for (reversed in listOf(false, true)) {
+                val frames = listOf(
+                    binary.frame("USLT", binary.uslt(body), 4),
+                    binary.frame("SYLT", binary.sylt(listOf("timed" to 1_000L)), 4),
+                ).let { if (reversed) it.reversed() else it }
+                val result = readEmbedded(binary.id3(*frames.toTypedArray(), version = 4))
+                assertEquals(if (reversed) 1 else 2, result.defaultCandidate!!.source.ordinal)
+                assertEquals(EmbeddedLyricsField.ID3_SYLT, result.defaultCandidate!!.source.field)
+                assertEquals(LyricsKind.SYNCHRONIZED, result.defaultCandidate!!.document.kind)
+                assertEquals("timed", result.defaultCandidate!!.document.timeline.line(0).text)
+            }
+        }
     }
 
     @Test fun contentVersionChangesWithPayloadWhileCandidateOrdinalIsSeparate() = runBlocking {

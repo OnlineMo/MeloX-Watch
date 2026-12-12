@@ -122,7 +122,9 @@ internal class BackupNativeConfigBridge(
         if (before.revision == Long.MAX_VALUE) throw BackupException(BackupIssue.CONFLICT)
         val attempt = try {
             when (canonical.key) {
-                "player" -> preferences.save(before.revision, BackupPreferencesCodec.player(canonical).asDraft())
+                // 恢复与回滚的 portable/旧 journal 不含本机声明；保留同次权威读取，不能由解析出的 null 清除。
+                "player" -> preferences.save(before.revision, BackupPreferencesCodec.player(canonical).asDraft()
+                    .copy(hasCrown = checkNotNull(playerBefore).hasCrown))
                 "appearance" -> appearance.compareAndSet(before.revision, BackupPreferencesCodec.appearance(canonical))
                 "lyrics-display" -> lyricsDisplay.save(before.revision, BackupPreferencesCodec.display(canonical).copy(revision = before.revision))
                 "lyrics-fonts" -> fonts.compareAndSet(before.revision, BackupPreferencesCodec.fonts(canonical).copy(revision = before.revision))

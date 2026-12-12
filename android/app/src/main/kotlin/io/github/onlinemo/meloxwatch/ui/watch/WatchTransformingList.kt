@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -84,7 +85,12 @@ internal class WatchListState(
     private val scope: CoroutineScope,
 ) {
     private class LayoutBinding(val owner: Any, val transforms: Boolean, val geometry: Any?,
-        val viewport: Any, val isPresentedNow: () -> Boolean)
+        val viewport: Any, val isPresentedNow: () -> Boolean, val precedingLayoutInfo: Any)
+    private class AnchorMeasurement(val binding: LayoutBinding, val generation: Any,
+        val layoutInfo: Any, val width: Int, val height: Int)
+    private var anchorGeneration by mutableStateOf<Any>(Any())
+    private var anchorMeasurement by mutableStateOf<AnchorMeasurement?>(null)
+    internal val anchorPlacementEpoch: Any get() = anchorGeneration
     internal var transforms by mutableStateOf(false)
         private set
     internal var layoutBindingEpoch by mutableStateOf<Any>(Any())
@@ -101,6 +107,60 @@ internal class WatchListState(
     val scrollable: ScrollableState get() = if (transforms) transformed else plain
     val visibleKeys: List<Any> get() = if (transforms) transformed.layoutInfo.visibleItems.map { it.key }
         else plain.layoutInfo.visibleItemsInfo.map { it.key }
+
+    private fun anchorLayoutInfo(transform: Boolean): Any =
+        if (transform) transformed.layoutInfo else plain.layoutInfo
+
+    /** Snapshot reads precede every early return, including the first unbound composition. */
+    internal fun visibleAnchor(): WatchListAnchor? {
+        val generation = anchorGeneration
+        val measured = anchorMeasurement
+        val binding = layoutBinding ?: return null
+        if (measured == null || measured.binding !== binding || measured.generation !== generation ||
+            binding.owner !== owner || binding.transforms != transforms || binding.viewport !== viewportKey ||
+            binding.geometry !== geometryKey || !binding.isPresentedNow() ||
+            anchorLayoutInfo(transforms) === binding.precedingLayoutInfo) return null
+        return if (transforms) {
+            if (transformed.layoutInfo.visibleItems.none { it.measuredHeight > 0 && it.transformedHeight > 0 }) null
+            else WatchListAnchor(true, transformed.anchorItemIndex, transformed.anchorItemScrollOffset,
+                measured.width, measured.height)
+        } else {
+            if (plain.layoutInfo.visibleItemsInfo.none { it.size > 0 }) null
+            else WatchListAnchor(false, plain.firstVisibleItemIndex, plain.firstVisibleItemScrollOffset,
+                measured.width, measured.height)
+        }
+    }
+
+    /** A configured binding is not measurement proof; only its matching measure and placement can publish. */
+    internal fun noteAnchorPlacement(capturedGeneration: Any?, owner: Any, viewport: Any,
+        transform: Boolean, geometry: Any?, layoutInfo: Any?, width: Int, height: Int) {
+        val binding = layoutBinding ?: return
+        if (capturedGeneration !== anchorGeneration || binding.owner !== owner || this.owner !== owner ||
+            binding.viewport !== viewport || viewportKey !== viewport || binding.transforms != transform ||
+            transforms != transform || binding.geometry !== geometry || geometryKey !== geometry ||
+            !binding.isPresentedNow() || width <= 0 || height <= 0 || layoutInfo == null ||
+            layoutInfo !== anchorLayoutInfo(transform) || layoutInfo === binding.precedingLayoutInfo) return
+        val measured = if (transform) transformed.layoutInfo.visibleItems.any {
+            it.measuredHeight > 0 && it.transformedHeight > 0
+        } else plain.layoutInfo.visibleItemsInfo.any { it.size > 0 }
+        if (!measured) return
+        val current = anchorMeasurement
+        if (current != null && current.binding === binding && current.generation === capturedGeneration &&
+            current.layoutInfo === layoutInfo && current.width == width && current.height == height) return
+        anchorMeasurement = AnchorMeasurement(binding, anchorGeneration, layoutInfo, width, height)
+    }
+
+    internal fun measuredAnchorLayoutInfo(transform: Boolean): Any = anchorLayoutInfo(transform)
+
+    /** Hidden target drawing checks the real engine's restored coordinate, without granting a live binding. */
+    internal fun matchesDrawingAnchor(anchor: WatchListAnchor): Boolean {
+        if (transforms != anchor.transformed || viewportHeight != anchor.viewportHeight) return false
+        return if (transforms) transformed.layoutInfo.visibleItems.any {
+            it.measuredHeight > 0 && it.transformedHeight > 0
+        } && transformed.anchorItemIndex == anchor.index && transformed.anchorItemScrollOffset == anchor.scrollOffset
+        else plain.layoutInfo.visibleItemsInfo.any { it.size > 0 } &&
+            plain.firstVisibleItemIndex == anchor.index && plain.firstVisibleItemScrollOffset == anchor.scrollOffset
+    }
 
     internal fun itemVisible(key: Any, drawBounds: Rect?): Boolean {
         if (!isPresentedNow() || drawBounds == null || drawBounds.isEmpty) return false
@@ -155,8 +215,12 @@ internal class WatchListState(
         geometryKey = geometry
         viewportKey = viewport
         if (commitMode) {
-            val binding = layoutBinding ?: LayoutBinding(owner, transform, geometry, viewport, isPresentedNow)
-                .also { layoutBinding = it }
+            val binding = layoutBinding ?: LayoutBinding(owner, transform, geometry, viewport,
+                isPresentedNow, anchorLayoutInfo(transform)).also {
+                    layoutBinding = it
+                    anchorMeasurement = null
+                    anchorGeneration = Any()
+                }
             readyLayout.complete(binding)
         }
         if (!retainExplicitRequest) handoffIndex?.let(::requestScrollToItem)
@@ -178,6 +242,8 @@ internal class WatchListState(
         readyLayout.cancel()
         readyLayout = CompletableDeferred()
         layoutBinding = null
+        anchorMeasurement = null
+        anchorGeneration = Any()
         viewportKey = null
         owner = null
         isPresentedNow = { false }
@@ -241,6 +307,19 @@ internal fun rememberWatchListState(scrollScope: CoroutineScope? = null): WatchL
     val lastActualMode = rememberSaveable { mutableStateOf<Boolean?>(null) }
     val scope = scrollScope ?: rememberCoroutineScope()
     return remember(plain, transformed, lastActualMode, scope) { WatchListState(plain, transformed, lastActualMode, scope) }
+}
+
+/** This separate UI state initializes from one verified primitive; no live saveable key is entered or changed. */
+@Composable
+internal fun rememberWatchBackSceneListState(anchor: WatchListAnchor): WatchListState {
+    val plain = rememberLazyListState(initialFirstVisibleItemIndex = if (anchor.transformed) 0 else anchor.index,
+        initialFirstVisibleItemScrollOffset = if (anchor.transformed) 0 else anchor.scrollOffset)
+    val transformed = rememberTransformingLazyColumnState(initialAnchorItemIndex = if (anchor.transformed) anchor.index else 0,
+        initialAnchorItemScrollOffset = if (anchor.transformed) anchor.scrollOffset else
+            LocalWindowInfo.current.containerSize.height.coerceAtLeast(1))
+    val mode = remember { mutableStateOf<Boolean?>(anchor.transformed) }
+    val scope = rememberCoroutineScope()
+    return remember(plain, transformed, mode, scope) { WatchListState(plain, transformed, mode, scope) }
 }
 
 private data class WatchListGeometry(
@@ -312,6 +391,39 @@ private data class WatchListGeometry(
     }
 }
 
+/** Actual engine coordinates only; unknown bindings never manufacture an index or offset. */
+internal data class WatchListAnchor(val transformed: Boolean, val index: Int, val scrollOffset: Int,
+    val viewportWidth: Int, val viewportHeight: Int)
+
+private class WatchAnchorPlacement {
+    var generation: Any? = null
+    var layoutInfo: Any? = null
+    var width = 0
+    var height = 0
+}
+
+/** Measurement captures its generation before placement; an old node cannot stamp a replacement binding. */
+@Composable
+private fun Modifier.watchAnchorPlacement(state: WatchListState, owner: Any, viewport: Any,
+    transform: Boolean, geometry: Any?): Modifier {
+    val frame = remember(state, owner, viewport, transform, geometry) { WatchAnchorPlacement() }
+    return layout { measurable, constraints ->
+        val generation = state.anchorPlacementEpoch
+        val placeable = measurable.measure(constraints)
+        frame.generation = generation
+        // The projection flow observes scroll changes; this outer measurement does not.
+        frame.layoutInfo = Snapshot.withoutReadObservation { state.measuredAnchorLayoutInfo(transform) }
+        frame.width = placeable.width
+        frame.height = placeable.height
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }.onGloballyPositioned { coordinates ->
+        if (coordinates.isAttached && coordinates.size.width == frame.width && coordinates.size.height == frame.height) {
+            state.noteAnchorPlacement(frame.generation, owner, viewport, transform, geometry,
+                frame.layoutInfo, frame.width, frame.height)
+        }
+    }
+}
+
 private data class WatchRowMeasurement(val original: Int, val height: Int, val alpha: Float)
 
 private class WatchRowDrawFrame(previous: WatchRowDrawFrame?) {
@@ -340,6 +452,7 @@ internal fun WatchTransformingList(
     contentPadding: PaddingValues,
     verticalArrangement: Arrangement.Vertical,
     horizontalAlignment: Alignment.Horizontal = Alignment.CenterHorizontally,
+    captureAnchor: Boolean = false,
     content: LazyListScope.() -> Unit,
 ) {
     val circle = LocalWatchRowEdgeContext.current?.circleInWindow
@@ -394,8 +507,12 @@ internal fun WatchTransformingList(
         // A first-frame fallback cannot replace the saved engine before its origin is available.
         val commitMode = visible && actualOrigin != null && (!needsGeometry || geometry != null)
         SideEffect { state.configure(transform, constraints.maxHeight, geometry, viewport, commitMode, owner, isPresentedNow) }
-        val rotary = rememberWatchRotaryScroll(if (transform) state.transformed else state.plain, visible)
-        val input = Modifier.watchRotaryInput(visible, ownerKey to transform, onInputFocus, onScroll = rotary)
+        val rotaryInput = if (LocalWatchBackSceneDrawing.current) Modifier else {
+            val rotary = rememberWatchRotaryScroll(if (transform) state.transformed else state.plain, visible)
+            Modifier.watchRotaryInput(visible, ownerKey to transform, onInputFocus, onScroll = rotary)
+        }
+        val input = if (captureAnchor && visible) rotaryInput.watchAnchorPlacement(state, owner, viewport, transform, geometry)
+            else rotaryInput
         // The item root is the sole transform. Descendant surfaces never clear or scale the parent.
         CompositionLocalProvider(LocalWatchRowEdgeContext provides null,
             LocalWatchListItemVisible provides state::itemVisible) {

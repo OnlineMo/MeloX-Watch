@@ -1,5 +1,9 @@
 package io.github.onlinemo.meloxwatch.ui.watch
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -25,6 +29,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -48,6 +53,21 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
+import androidx.wear.compose.foundation.LocalReduceMotion
+
+internal data class WatchVolumeRailGeometry(val disc: Dp, val visualLeft: Dp, val visualTop: Dp,
+    val bodyHeight: Dp, val sliderTop: Dp, val sliderHeight: Dp) {
+    val hasSlider: Boolean get() = sliderHeight >= 48.dp
+}
+
+internal fun watchVolumeRailGeometry(maximumHeight: Dp, round: Boolean): WatchVolumeRailGeometry {
+    val disc = if (round) 32.dp else 34.dp
+    val left = if (round) 11.5.dp else 7.dp
+    val top = if (round) 14.5.dp else 7.dp
+    val body = minOf(118.dp, (maximumHeight - top).coerceAtLeast(disc))
+    val sliderTop = maxOf(48.dp, top + disc + 4.dp)
+    return WatchVolumeRailGeometry(disc, left, top, body, sliderTop, top + body - 11.dp - sliderTop)
+}
 
 /** An accent remains legible on the reference glass at both resting and pressed opacity. */
 internal fun watchVolumeAccent(accent: Color, text: Color, background: Color): Color {
@@ -58,8 +78,8 @@ internal fun watchVolumeAccent(accent: Color, text: Color, background: Color): C
 }
 
 /**
- * The 34dp glass capsule follows the final reference. Its button and slider own separate
- * 48dp-wide targets; the available height protects the lower transport controls. The host
+ * The glass capsule preserves each shape's original volume-button disc and origin. Its button
+ * and visible thumb/slider own separate 48dp-wide targets; height protects transport controls. The host
  * supplies the existing route-bound draft and exact callbacks, including disposal cancellation.
  */
 @Composable
@@ -81,15 +101,30 @@ internal fun WatchPlaybackVolumeRail(
     onCancel: (String) -> Unit,
     onSetProgress: (Double) -> Boolean,
     modifier: Modifier = Modifier,
+    round: Boolean = false,
+    animate: Boolean = true,
+    commitPending: Boolean = false,
+    drawEnabled: Boolean = enabled,
+    toggleEnabled: Boolean = true,
 ) {
-    if (!open && !showButton) return
     val colors = LocalWatchThemeColors.current
     val displayed = value?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
-    val bodyHeight = minOf(118.dp, (maximumHeight - 7.dp).coerceAtLeast(34.dp))
-    val sliderHeight = bodyHeight - 52.dp
-    // A short square keeps the toggle and its independent controls page, rather than shrinking a target.
-    val expanded = open && sliderHeight >= 48.dp
-    val actualHeight = if (expanded) bodyHeight else 34.dp
+    val frame = remember(maximumHeight, round) { watchVolumeRailGeometry(maximumHeight, round) }
+    val (disc, visualLeft, visualTop, bodyHeight, sliderTop) = frame
+    // A short viewport keeps the toggle; the scrolling player retains a full touch rail.
+    val expanded = open && frame.hasSlider
+    val reduced = !animate || LocalReduceMotion.current
+    val targetHeight = if (expanded) bodyHeight else disc
+    val targetSliderOpacity = if (expanded) 1f else 0f
+    val targetOpacity = if (open || showButton) 1f else 0f
+    val opacityEasing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
+    val actualHeight = if (reduced) targetHeight else animateDpAsState(targetHeight,
+        tween(380, easing = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)), label = "playback-volume-height").value
+    val sliderOpacity = if (reduced) targetSliderOpacity else animateFloatAsState(targetSliderOpacity,
+        tween(200, easing = opacityEasing), label = "playback-volume-slider").value
+    val opacity = if (reduced) targetOpacity else animateFloatAsState(targetOpacity,
+        tween(250, easing = opacityEasing), label = "playback-volume-visibility").value
+    if (!open && !showButton && opacity == 0f) return
     val interactive = expanded && enabled && displayed != null
     val tint = if (open) watchVolumeAccent(colors.accent, colors.text, colors.background) else colors.text
     val buttonInteraction = remember { MutableInteractionSource() }
@@ -98,22 +133,29 @@ internal fun WatchPlaybackVolumeRail(
     val sliderInteraction = remember { MutableInteractionSource() }
     val sliderFocused by sliderInteraction.collectIsFocusedAsState()
     val callbacks by rememberUpdatedState(VolumeRailCallbacks(onBegin, onDrag, onRelease, onCancel, onSetProgress))
-    val shape = RoundedCornerShape(17.dp)
+    val shape = RoundedCornerShape(disc / 2f)
     val rim = remember(colors.text) { Brush.linearGradient(
         0f to colors.text.copy(alpha = 0.55f), 0.32f to colors.text.copy(alpha = 0.06f),
         0.66f to colors.text.copy(alpha = 0.05f), 1f to colors.text.copy(alpha = 0.34f)) }
-    Box(modifier.width(48.dp).height(if (expanded) actualHeight + 7.dp else 48.dp)) {
-        Box(Modifier.absoluteOffset(7.dp, 7.dp).width(34.dp).height(actualHeight).clip(shape)
+    // Only the capsule changes height. Closing withdraws input immediately while its drawing fades.
+    Box(modifier.width(48.dp).height(maxOf(48.dp, actualHeight + visualTop))
+        .graphicsLayer { alpha = opacity }) {
+        Box(Modifier.absoluteOffset(visualLeft, visualTop).width(disc).height(actualHeight).clip(shape)
             .background(colors.text.copy(alpha = if (pressed) 0.26f else 0.11f))
             .border(BorderStroke(0.75.dp, rim), shape))
         Box(Modifier.size(48.dp).clip(CircleShape)
             .then(if (buttonFocused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier)
             .semantics { contentDescription = toggleLabel }
             .clickable(interactionSource = buttonInteraction, indication = null, role = Role.Button,
+                enabled = toggleEnabled && (open || showButton),
                 onClick = onToggle), contentAlignment = Alignment.Center) {
-            WatchVolumeRailGlyph(tint)
+            Box(Modifier.absoluteOffset(if (round) 3.5.dp else 0.dp, if (round) 6.5.dp else 0.dp).size(16.dp)) {
+                if (round) WatchSymbol(WatchGlyph.VOLUME, tint, Modifier.size(16.dp)) else WatchVolumeRailGlyph(tint)
+            }
         }
-        if (expanded) Canvas(Modifier.absoluteOffset(y = 48.dp).width(48.dp).height(sliderHeight)
+        if (expanded || sliderOpacity > 0f) Canvas(Modifier.absoluteOffset(y = sliderTop).width(48.dp)
+            .height((visualTop + actualHeight - 11.dp - sliderTop).coerceAtLeast(0.dp))
+            .graphicsLayer { alpha = sliderOpacity }
             .then(if (sliderFocused) Modifier.border(1.5.dp, colors.text, RoundedCornerShape(8.dp)) else Modifier)
             .semantics {
                 contentDescription = description
@@ -125,7 +167,7 @@ internal fun WatchPlaybackVolumeRail(
                 } else disabled()
             }
             .focusable(enabled = interactive, interactionSource = sliderInteraction)
-            .pointerInput(interactive, gestureKey) {
+            .pointerInput(interactive, gestureKey, round) {
                 if (!interactive) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -138,7 +180,9 @@ internal fun WatchPlaybackVolumeRail(
                     val exact = callbacks
                     var gesture: String? = null
                     var released = false
-                    fun fraction(y: Float) = (1.0 - y.toDouble() / capturedSize.height.toDouble()).coerceIn(0.0, 1.0)
+                    val endInset = 6.dp.toPx()
+                    fun fraction(y: Float) = (1.0 - (y - endInset).toDouble() /
+                        (capturedSize.height - endInset * 2f).toDouble()).coerceIn(0.0, 1.0)
                     try {
                         // This dedicated slider captures one pointer. Down only previews; no write occurs until up.
                         val exactGesture = exact.begin() ?: return@awaitEachGesture
@@ -164,16 +208,19 @@ internal fun WatchPlaybackVolumeRail(
                     }
                 }
             }) {
-            // The top 3dp remain visual only, keeping this target below the separate button target.
-            val top = -3.dp.toPx()
-            val bottom = size.height
-            val center = size.width / 2f
+            // The thumb stays fully inside its slider target; the toggle keeps its own 48dp region.
+            val top = 6.dp.toPx()
+            val bottom = size.height - top
+            val center = size.width / 2f + if (round) 3.5.dp.toPx() else 0f
             val stroke = 6.dp.toPx()
             drawLine(colors.text.copy(alpha = 0.22f), Offset(center, top), Offset(center, bottom),
                 strokeWidth = stroke, cap = StrokeCap.Round)
-            displayed?.takeIf { it > 0.0 }?.let { current ->
-                drawLine(if (interactive) colors.text else colors.disabled, Offset(center, bottom),
-                    Offset(center, bottom - (bottom - top) * current.toFloat()), strokeWidth = stroke, cap = StrokeCap.Round)
+            displayed?.let { current ->
+                val end = Offset(center, bottom - (bottom - top) * current.toFloat())
+                val fill = if (drawEnabled || commitPending) colors.text else colors.disabled
+                if (current > 0.0) drawLine(fill, Offset(center, bottom), end, strokeWidth = stroke, cap = StrokeCap.Round)
+                drawCircle(colors.background, 5.5.dp.toPx(), end)
+                drawCircle(fill, 4.dp.toPx(), end)
             }
         }
     }

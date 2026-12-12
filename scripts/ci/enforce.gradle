@@ -363,9 +363,25 @@ gradle.projectsEvaluated {
                     }
                     found
                 }
+                def lintRoots = [':app:lintWatchAndroidDebug', ':companion:lintPhoneAndroidDebug']
+                    .collect { gradle.rootProject.tasks.getByPath(it) }
+                def assemblyRoots = [':app:assembleWatchAndroidDebug', ':companion:assemblePhoneAndroidDebug']
+                    .collect { gradle.rootProject.tasks.getByPath(it) }
+                // Freeze the original closures before adding gates; shared lint inputs cannot depend back on Test-only work.
+                def lintInputs = dependencyClosure(lintRoots)
                 def testInputs = dependencyClosure(tests)
-                // Gate every output-only dependency, not just roots: no lint/packaging overlaps the test forks.
-                dependencyClosure(outputs).findAll { !testInputs.contains(it) }.each { it.dependsOn(tests) }
+                def assemblyInputs = dependencyClosure(assemblyRoots)
+                if (lintInputs.any {
+                    it instanceof org.gradle.api.tasks.testing.Test ||
+                    it.path ==~ /:(app|companion):(assemble|package)(WatchAndroid|PhoneAndroid)(Debug|Release|Diagnostic)(AndroidTest)?/
+                }) {
+                    throw new GradleException('The single Debug lint closure cannot run Test or APK packaging tasks')
+                }
+                // Both lint roots must succeed before either side starts Test-only work.
+                testInputs.findAll { !lintInputs.contains(it) }.each { it.dependsOn(lintRoots) }
+                // Only assembly-exclusive work waits for both complete Test roots; lint never gains a reverse edge.
+                assemblyInputs.findAll { !lintInputs.contains(it) && !testInputs.contains(it) }
+                    .each { it.dependsOn(tests) }
                 gradle.taskGraph.whenReady { graph ->
                     if (outputs.any { !graph.hasTask(it) }) throw new GradleException('The single Debug graph is missing required outputs')
                 }

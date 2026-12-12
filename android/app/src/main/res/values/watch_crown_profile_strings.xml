@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_crown_profile_title">Crown</string>
+    <string name="watch_crown_profile_setting">This watch has a crown</string>
+    <string name="watch_crown_profile_question">Does this watch have a crown?</string>
+    <string name="watch_crown_profile_present">Has a crown</string>
+    <string name="watch_crown_profile_absent">No crown</string>
+    <string name="watch_crown_profile_scope">Saved only on this watch. Change it later in Controls.</string>
+    <string name="watch_crown_profile_saving">Saving your choice…</string>
+    <string name="watch_crown_profile_save_failure">Your choice was not saved. Choose again to retry.</string>
+    <string name="watch_crown_profile_conflict">Settings changed. Reload, then choose again.</string>
+    <string name="watch_crown_profile_history_limit">Settings history is full. This choice cannot be saved.</string>
+</resources>

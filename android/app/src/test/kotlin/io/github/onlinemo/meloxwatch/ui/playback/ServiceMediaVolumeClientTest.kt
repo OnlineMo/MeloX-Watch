@@ -61,6 +61,8 @@ class ServiceMediaVolumeClientTest {
         assertEquals(listOf(MediaVolumeCommands.read), fixture.commands)
         assertTrue(fixture.port.writes.isEmpty())
         assertFalse(fixture.client.busy)
+        assertFalse(fixture.client.state.value.readPending)
+        assertEquals(fixture.context, fixture.client.drawingContext())
     }
 
     @Test
@@ -88,6 +90,7 @@ class ServiceMediaVolumeClientTest {
         fixture.holdReplies = true
         val id = checkNotNull(fixture.client.begin())
         assertTrue(fixture.client.drag(id, 0.4))
+        val displayedTarget = checkNotNull(mediaVolumeSliderFraction(fixture.client.state.value))
         assertTrue(fixture.client.release(id))
         val request = fixture.requests.last()
         assertEquals(MediaVolumeCommands.set, request.command)
@@ -95,6 +98,8 @@ class ServiceMediaVolumeClientTest {
         assertTrue(fixture.client.busy)
         assertEquals(MediaVolumeClientPhase.COMMITTING, fixture.client.state.value.phase)
         assertEquals(4, fixture.client.state.value.current)
+        assertEquals(6, fixture.client.state.value.preview)
+        assertEquals(displayedTarget, requireNotNull(mediaVolumeSliderFraction(fixture.client.state.value)), 0.0)
         assertEquals(listOf(6), fixture.port.writes)
         assertFalse(fixture.client.release(id))
         assertNull(fixture.client.begin())
@@ -102,6 +107,8 @@ class ServiceMediaVolumeClientTest {
         fixture.acknowledge(request)
         fixture.idle()
         assertEquals(6, fixture.client.state.value.current)
+        assertNull(fixture.client.state.value.preview)
+        assertEquals(displayedTarget, requireNotNull(mediaVolumeSliderFraction(fixture.client.state.value)), 0.0)
         assertFalse(fixture.client.busy)
         assertEquals(1, fixture.commands.count { it == MediaVolumeCommands.set })
         assertTrue(fixture.result(request).accepted && fixture.result(request).changed)
@@ -365,6 +372,8 @@ class ServiceMediaVolumeClientTest {
     fun theOnlyPendingReadBlocksOtherReadsAndWritesUntilItsReply() = Fixture().use { fixture ->
         fixture.holdReplies = true
         fixture.client.onVisible()
+        assertTrue(fixture.client.state.value.readPending)
+        assertEquals(fixture.context, fixture.client.drawingContext())
         repeat(6) {
             fixture.client.sample()
             fixture.client.refresh()
@@ -376,7 +385,29 @@ class ServiceMediaVolumeClientTest {
         fixture.acknowledge(fixture.requests.single())
         fixture.idle()
         assertFalse(fixture.client.busy)
+        assertFalse(fixture.client.state.value.readPending)
         assertTrue(fixture.port.writes.isEmpty())
+        fixture.client.onHidden()
+        assertNull(fixture.client.drawingContext())
+        fixture.client.onVisible()
+        assertTrue(fixture.client.state.value.readPending)
+        val returned = fixture.requests.last()
+        fixture.advance(ServiceMediaVolumeClient.REPLY_DEADLINE_MS)
+        assertFalse(fixture.client.state.value.readPending)
+        assertTrue(fixture.client.state.value.readFailed)
+        assertEquals(MediaVolumeClientPhase.CANCELLING, fixture.client.state.value.phase)
+        assertFalse(returned.future.isCancelled)
+        fixture.acknowledge(returned)
+        fixture.idle()
+        assertFalse(fixture.client.state.value.readPending)
+        assertEquals(2, fixture.readCount)
+        fixture.context = fixture.context.copy(ownerId = null, eligible = false)
+        fixture.client.contextChanged()
+        assertEquals(fixture.context, fixture.client.drawingContext())
+        assertNull(fixture.client.begin())
+        assertFalse(fixture.client.change(1))
+        assertFalse(fixture.client.state.value.readFailed)
+        assertEquals(2, fixture.readCount)
     }
 
     @Test
@@ -386,6 +417,7 @@ class ServiceMediaVolumeClientTest {
         val request = fixture.requests.single()
         fixture.source.deviceId = 8
         fixture.publishActualRoute()
+        assertTrue(fixture.client.state.value.readPending)
         fixture.execute(request)
         fixture.idle()
         assertEquals(fixture.context.route, fixture.client.state.value.snapshot?.route)
@@ -596,6 +628,9 @@ class ServiceMediaVolumeClientTest {
         assertEquals(ServiceMediaVolumeIssue.UNAVAILABLE, fixture.client.state.value.issue)
         assertEquals(1, fixture.requests.size)
         assertTrue(fixture.port.writes.isEmpty())
+        fixture.client.refresh()
+        assertTrue(fixture.client.state.value.readFailed)
+        assertFalse(fixture.client.state.value.readPending)
     }
 
     @Test
@@ -761,6 +796,7 @@ class ServiceMediaVolumeClientTest {
                 { fixture.client.release("obsolete") }, { fixture.client.cancel("obsolete") },
                 { fixture.client.change(1) }, { fixture.client.setProgress(0.5) },
                 { fixture.client.invalidate() }, { fixture.client.close() },
+                { fixture.client.drawingContext() },
             )
             for (operation in operations) withContext(Dispatchers.Default) {
                 try { operation() }

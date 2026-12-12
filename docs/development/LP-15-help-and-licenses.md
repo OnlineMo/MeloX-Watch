@@ -13,3 +13,9 @@ OkHttp保留Apache原文与源码归属、MPL2的PSL原通知及源形式可得�
 构建导出检查实际APK内许可资产与冻结源码；双端签名前后再次比对同一证据。六项APK目录政策定义及相关双端签名夹具共十项Python检查已通过。Android帮助、更新、诊断和两端许可测试定义尚未在新快照执行；源码审查通过不替代云端、设备或原AC验收。
 
 实现入口为[帮助状态](../../android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/model/HelpPreferences.kt)、[手表帮助页](../../android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/about/WatchHelpContent.kt)、[诊断存储](../../android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/about/SafeDiagnostics.kt)、[更新读取](../../android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/about/ProjectUpdateSource.kt)与[APK许可检查](../../scripts/ci/apk_licenses.py)。完整F-072/073/118～121及两端实测仍为未验收，候选与发布门槛保持未通过。
+
+## 本地说明正常案例闭环（2026-12-12）
+
+稳定206手表原件的核心/隐私正文已实际阅读，完整2195字节许可正文经本应用目录读取，87项通知及索引摘要与已安装原APK一致。资源、页面读取及AssetManager完整源码复核确认这些页面无需网络请求，未修改网络或其它虚拟机设置，也未宣称断网实测。原案例AC-119-N的两项条件已登记，原始案例现为**4/256（1.6%）**，正常1、异常3，完整功能仍0/128。设备脱敏报告SHA256为`3645968e2acc6085164566de6080ee332b5567d004de156fa1ca6a9c8689c496`；原截图及设备资料只留本地。AC-119-E、真实手表、其它说明全部行及正式候选继续未验。
+
+当前稳定207双端原件和签名链已核验，完整3795项报告、六根任务及1660/14输入通过；来源`5ed901ab4f1213c40d916b315dbe81e0baaabb70`，运行`48817424409/1`。原件核验不替代设备及原始案例。播放器滑动松手后的前景闪动继续定点定位；本批案例记录与修复合并推进。

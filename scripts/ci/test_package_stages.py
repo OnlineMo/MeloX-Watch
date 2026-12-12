@@ -647,6 +647,7 @@ class PackageStageTests(unittest.TestCase):
                             'GITHUB_TOKEN' not in call.kwargs['env'] for call in (tests, optimized)))
         self.assertFalse(any(item.startswith(('-Dorg.gradle.jvmargs', '-Dkotlin.daemon'))
                              for call in (tests, optimized) for item in call.args[0]))
+        self.assertTrue(all('CI_PACKAGE_SINGLE_DEBUG_GRAPH' not in call.kwargs['env'] for call in (tests, optimized)))
         self.assertEqual(self.heap_probe.call_count, 2)
         saved = json.loads((self.root / package_build.SESSION_FILE).read_bytes())
         self.assertEqual(saved['completed'], ['test-debug', 'lint-build', 'seal'])
@@ -701,6 +702,25 @@ class PackageStageTests(unittest.TestCase):
         self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
         self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
         self.commit('fixture admitted package inputs')
+        early = RuntimeError('fixture lint failure before full Test work')
+        self.legacy.run_gradle.side_effect = early
+        with patch.dict(os.environ, self.environment(), clear=True):
+            state, digest = package_build.start('debug', self.root, self.legacy)
+            with self.assertRaises(RuntimeError) as caught:
+                package_build.run_stage('test-debug', digest, self.root, self.legacy)
+            self.assertIs(caught.exception, early)
+        saved = json.loads((self.root / package_build.SESSION_FILE).read_bytes())
+        self.assertEqual((saved['status'], saved['failed_stage'], saved['completed']), ('failed', 'test-debug', []))
+        self.assertIsNone(saved['debug_test_evidence'])
+        self.assertIsNone(saved['debug_output_hashes'])
+        self.assertFalse((self.root / package_test_evidence.REPORT / package_test_evidence.ARCHIVE_FILE).exists())
+        for module, flavor in [('app', 'watchAndroid'), ('companion', 'phoneAndroid')]:
+            self.assertFalse((self.root / 'android' / module / 'build/outputs/apk' / flavor / 'debug').exists())
+        self.assertEqual(self.legacy.run_gradle.call_count, 1)
+        self.assertFalse((self.root / 'artifacts').exists())
+        # Each mock boundary represents a fresh runner; the second case preserves completed Test originals.
+        (self.root / package_build.SESSION_FILE).unlink()
+        self.legacy.run_gradle.reset_mock()
         original = TimeoutError('fixture original graph deadline')
         def process(command, **kwargs):
             self.debug_fixture(kwargs['env'])

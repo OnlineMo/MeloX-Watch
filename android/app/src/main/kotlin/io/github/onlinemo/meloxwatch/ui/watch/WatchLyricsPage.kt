@@ -1,12 +1,8 @@
 package io.github.onlinemo.meloxwatch.ui.watch
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,7 +25,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,7 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -54,7 +48,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -287,7 +280,8 @@ fun WatchLyricsPage(
                     state = pageState.listState,
                     userScrollEnabled = visible,
                     contentPadding = PaddingValues(top = before.dp, bottom = after.dp),
-                    verticalArrangement = Arrangement.spacedBy(blockGap),
+                    // Reference rows include their gap inside the independent 48dp target.
+                    verticalArrangement = Arrangement.spacedBy(if (onMenu != null) 0.dp else blockGap),
                     horizontalAlignment = AbsoluteAlignment.Left,
                 ) {
                     item(key = "lyrics:context") {
@@ -382,7 +376,7 @@ fun WatchLyricsPage(
                 if (secondary != null && onBack != null) {
                     WatchCircleButton(backLabel, WatchGlyph.BACK, enabled = visible, modifier = primaryModifier, onClick = onBack)
                 } else if (browsing) {
-                    LyricsReturnButton(returnLabel, visible, primaryModifier, pageState::returnToCurrent)
+                    LyricsReturnButton(returnLabel, visible, round, primaryModifier, pageState::returnToCurrent)
                 } else if (onBack != null) {
                     WatchCircleButton(backLabel, WatchGlyph.BACK, enabled = visible, modifier = primaryModifier, onClick = onBack)
                 } else if (onSettings != null) {
@@ -391,7 +385,7 @@ fun WatchLyricsPage(
             }
             if (secondary != null && onMenu == null) {
                 val secondaryModifier = Modifier.absoluteOffset(secondary.leftDp.dp, secondary.topDp.dp)
-                if (browsing) LyricsReturnButton(returnLabel, visible, secondaryModifier, pageState::returnToCurrent)
+                if (browsing) LyricsReturnButton(returnLabel, visible, round, secondaryModifier, pageState::returnToCurrent)
                 else if (onSettings != null) WatchCircleButton(settingsLabel, WatchGlyph.MENU, enabled = visible,
                     modifier = secondaryModifier, onClick = onSettings)
             }
@@ -405,7 +399,7 @@ fun WatchLyricsPage(
                     onRight = onSettings ?: (pageState::returnToCurrent).takeIf { browsing })
                 if (browsing && onSettings != null) {
                     // The 48dp target stays inside the complete round/square header viewport and leaves the menu available.
-                    LyricsReturnButton(returnLabel, visible,
+                    LyricsReturnButton(returnLabel, visible, round,
                         Modifier.absoluteOffset(x = ((maxWidth.value - 48f) / 2f).dp, y = (maxHeight.value - 56f).dp)) {
                         val latest = currentContent as? LyricsPageContent.Ready
                         if (currentVisible && currentIdentity == identity && latest?.document?.documentId == documentId) {
@@ -590,39 +584,9 @@ internal fun WatchLyricsDocumentNotes(content: LyricsPageContent.Ready, options:
 }
 
 @Composable
-private fun LyricsReturnButton(label: String, visible: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val colors = LocalWatchThemeColors.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed = if (visible) {
-        val value by interaction.collectIsPressedAsState()
-        value
-    } else false
-    val focused = if (visible) {
-        val value by interaction.collectIsFocusedAsState()
-        value
-    } else false
-    Box(
-        modifier.size(48.dp).clip(CircleShape)
-            .background(if (pressed) colors.pressed else colors.raised)
-            .border(if (focused) 2.dp else 1.dp, if (focused) colors.focus else colors.outline, CircleShape)
-            .semantics { contentDescription = label }
-            .clickable(interactionSource = interaction, indication = null, enabled = visible, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(watchSpacing(24.dp))) {
-            val color = if (visible) colors.text else colors.disabled
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val stroke = 2.dp.toPx()
-            drawCircle(color, radius = size.minDimension * 0.27f, center = center, style = Stroke(stroke))
-            drawCircle(color, radius = size.minDimension * 0.07f, center = center)
-            for (direction in listOf(-1f, 1f)) {
-                drawLine(color, center + Offset(direction * size.width * 0.33f, 0f),
-                    center + Offset(direction * size.width * 0.46f, 0f), strokeWidth = stroke)
-                drawLine(color, center + Offset(0f, direction * size.height * 0.33f),
-                    center + Offset(0f, direction * size.height * 0.46f), strokeWidth = stroke)
-            }
-        }
-    }
+private fun LyricsReturnButton(label: String, visible: Boolean, round: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    WatchCircleButton(label, WatchGlyph.LOCATE, modifier = modifier, enabled = visible,
+        visualSize = if (round) 32.dp else 34.dp, onClick = onClick)
 }
 
 private fun lyricsMediaTime(positionMs: Long): String {

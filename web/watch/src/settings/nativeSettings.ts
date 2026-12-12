@@ -14,12 +14,16 @@ export function announce(text: string) {
   window.dispatchEvent(new CustomEvent("mx-local-toast", { detail: { id: Date.now(), text } }));
 }
 export function setNativeSetting<K extends keyof NativeSettings>(key: K, value: NativeSettings[K]) {
+  if (key === "hasCrown") {
+    if (!player.setCrownPresence(value as boolean | null)) announce("无法保存表冠设置，请重试。");
+    return;
+  }
   player.setSetting(key, value);
   if (key === "processingPath") player.setLocal("backend", value as "chain" | "direct");
 }
 export function resetNativeSettings() {
   for (const key of Object.keys(DEFAULT_NATIVE_SETTINGS) as (keyof NativeSettings)[])
-    player.setSetting(key, DEFAULT_NATIVE_SETTINGS[key]);
+    setNativeSetting(key, DEFAULT_NATIVE_SETTINGS[key]);
   player.setLocal("backend", "chain");
   player.setLocal("speed", 1);
 }

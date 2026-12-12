@@ -16,6 +16,7 @@ export interface NativeSettings {
   mediaButtons: boolean;
   audioFocus: boolean;
   rotaryEnabled: boolean;
+  hasCrown: boolean | null;
   timerSummary: boolean;
   rotaryHaptics: boolean;
   screenShape: string;
@@ -37,7 +38,7 @@ export interface NativeSettings {
 }
 
 export const DEFAULT_NATIVE_SETTINGS: NativeSettings = {
-  mediaButtons: true, audioFocus: true, rotaryEnabled: true, timerSummary: false, rotaryHaptics: false,
+  mediaButtons: true, audioFocus: true, rotaryEnabled: true, hasCrown: null, timerSummary: false, rotaryHaptics: false,
   screenShape: "auto", libraryLayout: "list", songTapPolicy: "ask", rotaryDirection: "normal",
   progressGesture: "drag", language: "system", nativeBackend: "media3", processingPath: "chain",
   artworkReadPath: "system", coverRefreshScope: "current", horizontalMargin: 0, verticalMargin: 0, scalePercent: 100,

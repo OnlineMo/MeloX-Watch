@@ -58,7 +58,16 @@ class QueueArtworkPresentationTest {
         val oldLease = artwork { oldReleases++ }
         val newLease = artwork { newReleases++ }
         assertTrue(cell.publish(oldLease))
+        cell.setStarted(false)
+        assertNull(cell.lease)
+        assertEquals(1, oldReleases)
+        var lateReleases = 0
+        val lateLease = artwork { lateReleases++ }
+        assertFalse(cell.publish(lateLease))
+        assertNull(cell.lease)
+        assertEquals(1, lateReleases)
         cell.release(oldLease)
+        cell.setStarted(true)
         assertTrue(cell.publish(newLease))
         cell.release(oldLease)
         assertSame(newLease, cell.lease)
@@ -78,6 +87,9 @@ class QueueArtworkPresentationTest {
         val secondLease = ArtworkLease(bitmap, "synthetic-shared-cover") { releases++ }
         first.publish(firstLease)
         second.publish(secondLease)
+        first.setStarted(false)
+        assertSame(secondLease, second.lease)
+        assertEquals(1, releases)
         first.retire()
         assertSame(secondLease, second.lease)
         assertEquals(1, releases)

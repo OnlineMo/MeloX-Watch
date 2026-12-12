@@ -81,18 +81,30 @@ class LocalLyricsLoaderTest {
     }
 
     @Test fun embeddedSynchronizationWinsOverEarlierPlainTextWithoutInventingTiming() = runBlocking {
+        for (body in listOf("plain", "[00:01]interpreted")) {
+            for (reversed in listOf(false, true)) {
+                val fixture = LocalLyricsLoadFixture()
+                val frames = listOf(
+                    Binary.frame("USLT", Binary.uslt(body, encoding = 3), version = 4),
+                    Binary.frame("SYLT", Binary.sylt(listOf("timed" to 1_500L)), version = 4),
+                ).let { if (reversed) it.reversed() else it }
+                fixture.setAudio(Binary.id3(*frames.toTypedArray(), version = 4))
+                val result = loaded(fixture.loader().load(fixture.request()))
+                assertEquals(LyricsSourceOrigin.EMBEDDED_SYNCHRONIZED, result.source.origin)
+                assertEquals(LyricsKind.SYNCHRONIZED, result.document.kind)
+                assertEquals(1_500L, result.document.timeline.line(0).startsAtMs)
+                assertEquals("timed", result.document.timeline.line(0).text)
+                assertEquals(2, result.embeddedCandidates.size)
+                assertEquals(listOf(fixture.audio.location.uri), fixture.openedUris.toList())
+                assertEquals(1, fixture.closedStreams.get())
+            }
+        }
         val fixture = LocalLyricsLoadFixture()
-        fixture.setAudio(Binary.id3(
-            Binary.frame("USLT", Binary.uslt("plain", encoding = 3), version = 4),
-            Binary.frame("SYLT", Binary.sylt(listOf("timed" to 1_500L)), version = 4), version = 4,
-        ))
-        val result = loaded(fixture.loader().load(fixture.request()))
-        assertEquals(LyricsSourceOrigin.EMBEDDED_SYNCHRONIZED, result.source.origin)
-        assertEquals(LyricsKind.SYNCHRONIZED, result.document.kind)
-        assertEquals(1_500L, result.document.timeline.line(0).startsAtMs)
-        assertEquals(2, result.embeddedCandidates.size)
-        assertEquals(listOf(fixture.audio.location.uri), fixture.openedUris.toList())
-        assertEquals(1, fixture.closedStreams.get())
+        fixture.setAudio(Binary.id3(Binary.frame("USLT", Binary.uslt("[00:01]line"))))
+        val interpreted = loaded(fixture.loader().load(fixture.request()))
+        assertEquals(LyricsSourceOrigin.EMBEDDED_SYNCHRONIZED, interpreted.source.origin)
+        assertEquals(1_000L, interpreted.document.timeline.line(0).startsAtMs)
+        assertFalse(interpreted.document.hasWordTimings)
     }
 
     @Test fun explicitEmbeddedCandidateCanChooseThePlainSourceByExactIdentity() = runBlocking {

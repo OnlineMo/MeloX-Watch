@@ -6,6 +6,7 @@ import { Foot, Header, ScrollView, WatchCtx, Waveform, clockText, gesture, smoot
 import { coverFor } from "../data/catalog";
 import { getPosition, getState, player, useCurrentTrack, useStore } from "../store/store";
 import { Player } from "./Player";
+import { CrownQuestion } from "./CrownQuestion";
 import { renderRoute } from "./pages";
 import { useLocal } from "../local/store";
 
@@ -397,6 +398,7 @@ export function Watch({ shape, scale, dp }: { shape: Shape; scale: number; dp: D
   const theater = useStore((s) => s.settings.theater);
   const lowPower = useStore((s) => s.lowPower);
   const dynamicBlurEnabled = useStore((s) => s.settings.dynamicBlurEnabled);
+  const hasCrown = useStore((s) => s.settings.hasCrown);
   const notice = useStore((s) => s.notice);
 
   const live = useRef({ navState, npPage, face, cc, torch, locked, sleep, volMode });
@@ -459,6 +461,7 @@ export function Watch({ shape, scale, dp }: { shape: Shape; scale: number; dp: D
   const idle = useRef(0);
   const arm = useCallback(() => {
     window.clearTimeout(idle.current);
+    if (getState().settings.hasCrown === null) return;
     idle.current = window.setTimeout(() => setSleep(true), getState().lowPower ? IDLE_LP_MS : IDLE_MS);
   }, []);
   const wake = useCallback(() => {
@@ -469,7 +472,7 @@ export function Watch({ shape, scale, dp }: { shape: Shape; scale: number; dp: D
   useEffect(() => {
     arm();
     return () => window.clearTimeout(idle.current);
-  }, [arm, lowPower]);
+  }, [arm, lowPower, hasCrown]);
 
   const activeScroll = () => {
     const root = screen.current;
@@ -490,6 +493,7 @@ export function Watch({ shape, scale, dp }: { shape: Shape; scale: number; dp: D
   const detent = useRef(0);
   const trackAcc = useRef(0);
   const onTurn: Turn = (scrollPx, vol) => {
+    if (getState().settings.hasCrown === null) return;
     const L = live.current;
     if (L.sleep) return wake();
     arm();
@@ -549,6 +553,7 @@ export function Watch({ shape, scale, dp }: { shape: Shape; scale: number; dp: D
   );
 
   const onCrownPress = () => {
+    if (getState().settings.hasCrown === null) return;
     if (sleep) return wake();
     arm();
     haptic("click");
@@ -559,6 +564,7 @@ export function Watch({ shape, scale, dp }: { shape: Shape; scale: number; dp: D
   };
 
   const onSidePress = () => {
+    if (getState().settings.hasCrown === null) return;
     if (sleep) wake();
     arm();
     haptic("click");
@@ -569,6 +575,7 @@ export function Watch({ shape, scale, dp }: { shape: Shape; scale: number; dp: D
 
   // ── 互点两下：执行当前界面的主要操作 ──
   const doubleTap = () => {
+    if (getState().settings.hasCrown === null) return;
     const L = live.current;
     wake();
     setDtap((n) => n + 1);
@@ -668,12 +675,12 @@ export function Watch({ shape, scale, dp }: { shape: Shape; scale: number; dp: D
         <div className="mx-band" data-pos="top" style={{ left: (box.cw - bandW) / 2, width: bandW, height: bandH }} />
         <div className="mx-band" data-pos="bottom" style={{ left: (box.cw - bandW) / 2, width: bandW, height: bandH }} />
 
-        <Crown
+        {hasCrown === true && <Crown
           scale={scale}
           onTurn={turn}
           onPress={onCrownPress}
           style={round ? { left: box.cw - 3, top: BAND + box.ch / 2 - 21 } : { left: box.cw - 2, top: BAND + 60 }}
-        />
+        />}
         {round ? (
           <div style={{ position: "absolute", left: 0, top: BAND, width: box.cw, height: box.ch, transform: "rotate(38deg)", pointerEvents: "none" }}>
             <button
@@ -709,6 +716,7 @@ export function Watch({ shape, scale, dp }: { shape: Shape; scale: number; dp: D
               style={{ left: g.bezel, top: g.bezel, width: g.sw, height: g.sh, "--art": `${art}px`, "--art-top": `${artTop}px`, "--sw": `${g.sw}px`, "--side-b": `${sideB}px` } as CSSProperties}
             >
               <WatchCtx.Provider value={ctx}>
+                {hasCrown === null ? <CrownQuestion /> : <>
                 <div className="mx-layers">
                   <div
                     ref={appRef}
@@ -849,6 +857,7 @@ export function Watch({ shape, scale, dp }: { shape: Shape; scale: number; dp: D
                     onClick={wake}
                   />
                 )}
+                </>}
               </WatchCtx.Provider>
             </div>
           </div>

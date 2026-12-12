@@ -1,6 +1,7 @@
 package io.github.onlinemo.meloxwatch.data.themes
 
 import android.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import io.github.onlinemo.meloxwatch.data.fonts.AndroidLyricsFontDecoder
 import io.github.onlinemo.meloxwatch.data.fonts.FontWeightSupport
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontLimits
@@ -11,6 +12,10 @@ import io.github.onlinemo.meloxwatch.data.local.LocalProviderIo
 import io.github.onlinemo.meloxwatch.data.themes.ThemeTestFixtures as Fixture
 import io.github.onlinemo.meloxwatch.ui.themes.PlaybackBackgroundRenderer
 import io.github.onlinemo.meloxwatch.ui.themes.PlaybackBackgroundRequest
+import io.github.onlinemo.meloxwatch.ui.themes.WatchThemeIconPresentation
+import io.github.onlinemo.meloxwatch.ui.lyrics.LyricsFonts
+import io.github.onlinemo.meloxwatch.ui.ProbePage
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackVisualMemory
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -52,7 +57,10 @@ class AppliedThemeResourcesTest {
         val installed = install(Fixture.packageOf(assets = listOf(picture) + icons,
             icons = ThemeIconRole.entries.associate { it.name.lowercase(java.util.Locale.ROOT) to it.name.lowercase(java.util.Locale.ROOT) }))
         val resources = AppliedThemeResources(installed.directory, installed.io, installed.owner)
-        val backgrounds = List(3) { resources.loadImage(installed.snapshot, picture.id, 32) }
+        val backgrounds = List(3) { resources.loadImage(installed.snapshot, picture.id, 32) }.toMutableList()
+        var visible = true
+        val memory = WatchPlaybackVisualMemory { visible }
+        val scope = installed.snapshot to 32
         try {
             val atlas = checkNotNull(resources.loadIcons(installed.snapshot, 32))
             try {
@@ -67,14 +75,61 @@ class AppliedThemeResourcesTest {
                         assertEquals(4, installed.owner.usage().leases)
                     } finally { image.close() }
                 }
+                memory.iconScope(scope, pending = false)
+                memory.noteIcon(ThemeIconRole.PLAY) { atlas.retain(ThemeIconRole.PLAY) }
+                memory.beginMotion()
+                memory.settle(ProbePage.PLAYBACK)
+                val held = checkNotNull(memory.iconForMotion(ThemeIconRole.PLAY))
+                assertEquals(Color.RED, held.bitmap.getPixel(held.region.left + 16, held.region.top + 16))
+                val fresh = WatchThemeIconPresentation(resources, installed.io, installed.snapshot, 32) { visible }
+                try {
+                    fresh.bind { visible }
+                    assertFalse(fresh.displaySettled)
+                    memory.iconScope(scope, pending = !fresh.displaySettled)
+                    assertSame(held, memory.iconForMotion(ThemeIconRole.PLAY))
+                    // The shared-atlas check fills four slots; the successor needs one free display lease.
+                    backgrounds.removeAt(backgrounds.lastIndex).close()
+                    assertEquals(backgrounds.size + 1, installed.owner.usage().leases)
+                    fresh.load()
+                    assertTrue(fresh.displaySettled)
+                    assertTrue(fresh.displayReady)
+                    assertTrue(fresh.contains(ThemeIconRole.PLAY))
+                    memory.iconScope(scope, pending = !fresh.displaySettled, ready = fresh.displayReady)
+                    assertNull(memory.iconForMotion(ThemeIconRole.PLAY))
+                    memory.noteIcon(ThemeIconRole.PLAY) { fresh.retain(ThemeIconRole.PLAY) }
+                    memory.iconScope(installed.snapshot to 48, pending = true)
+                    assertNull(memory.iconForMotion(ThemeIconRole.PLAY))
+                    memory.iconScope(scope, pending = false)
+                    memory.noteIcon(ThemeIconRole.PLAY) { fresh.retain(ThemeIconRole.PLAY) }
+                    memory.beginMotion()
+                    visible = false
+                    assertNull(memory.iconForMotion(ThemeIconRole.PLAY))
+                } finally { fresh.releaseMemory(); fresh.cancelRetiredWork(); visible = true }
+                memory.iconScope(scope, pending = false)
+                memory.noteIcon(ThemeIconRole.PLAY) { atlas.retain(ThemeIconRole.PLAY) }
+                memory.beginMotion()
+                memory.settle(ProbePage.PLAYBACK)
+                assertNotNull(memory.iconForMotion(ThemeIconRole.PLAY))
             } finally { atlas.close() }
             val damaged = resourceFile(installed, icons[3].path)
             val bytes = damaged.readBytes()
             bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
             damaged.writeBytes(bytes)
             Fixture.expectSuspending(ThemeIssue.INTEGRITY_FAILED) { resources.loadIcons(installed.snapshot, 32) }
-            assertEquals(3, installed.owner.usage().leases)
-        } finally { backgrounds.forEach { it.close() }; installed.owner.trimUnused() }
+            assertEquals(backgrounds.size + 1, installed.owner.usage().leases)
+            val failed = WatchThemeIconPresentation(resources, installed.io, installed.snapshot, 32) { visible }
+            try {
+                failed.bind { visible }
+                assertFalse(failed.displaySettled)
+                failed.load()
+                assertTrue(failed.displaySettled)
+                assertFalse(failed.displayReady)
+                assertFalse(failed.contains(ThemeIconRole.PLAY))
+                memory.iconScope(scope, pending = !failed.displaySettled)
+                assertNull(memory.iconForMotion(ThemeIconRole.PLAY))
+            } finally { failed.releaseMemory(); failed.cancelRetiredWork() }
+            assertEquals(backgrounds.size, installed.owner.usage().leases)
+        } finally { memory.close(); backgrounds.forEach { it.close() }; installed.owner.trimUnused() }
         assertEquals(0, installed.owner.usage().leases)
         assertEquals(0L, installed.owner.usage().occupiedBytes)
     }
@@ -124,6 +179,33 @@ class AppliedThemeResourcesTest {
         assertNotNull(second)
         assertTrue(nativeFontPixels(checkNotNull(first).typeface).any { Color.alpha(it) != 0 })
         assertTrue(nativeFontPixels(checkNotNull(second).typeface).any { Color.alpha(it) != 0 })
+        var visible = true
+        val memory = WatchPlaybackVisualMemory { visible }
+        val scope = installed.snapshot to "same visible text"
+        val fonts = LyricsFonts(FontFamily(checkNotNull(first).typeface), FontFamily(checkNotNull(second).typeface))
+        try {
+            memory.fontScope(scope, pending = false)
+            memory.noteFonts(scope, fonts)
+            memory.beginMotion()
+            memory.settle(ProbePage.PLAYBACK)
+            memory.fontScope(scope, pending = true)
+            assertSame(fonts, memory.fontsForMotion())
+            assertTrue(nativeFontPixels(checkNotNull(first).typeface).any { Color.alpha(it) != 0 })
+            memory.fontScope(scope, pending = false)
+            val fallback = LyricsFonts()
+            memory.noteFonts(scope, fallback)
+            assertNull(memory.fontsForMotion())
+            memory.fontScope(scope, pending = true)
+            assertSame(fallback, memory.fontsForMotion())
+            memory.fontScope(installed.snapshot to "changed visible text", pending = true)
+            memory.noteFonts(scope, fonts)
+            assertNull(memory.fontsForMotion())
+            memory.fontScope(scope, pending = false)
+            memory.noteFonts(scope, fonts)
+            memory.beginMotion()
+            visible = false
+            assertNull(memory.fontsForMotion())
+        } finally { memory.close() }
         assertEquals(0L, installed.owner.usage().occupiedBytes)
         assertNull(installed.repository.preview.value)
     }

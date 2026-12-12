@@ -433,7 +433,7 @@ class MeloXApplication : Application() {
         roomPlaylists.catalogMembership(page, key)
     val playlistFolders by lazy { RoomFolderPlaylistController(database, playlists, library) }
     private val folderPlaylistMaintainer by lazy { RoomFolderPlaylistMaintainer(database, playlists, library) }
-    private class FolderMaintenanceVisibility(val foreground: Boolean)
+    private class FolderMaintenanceVisibility(val foreground: Boolean, val uiOwner: Any? = null)
     private val folderMaintenanceForeground = MutableStateFlow(FolderMaintenanceVisibility(false))
     private val mutableFolderMaintenanceIssue = MutableStateFlow<PlaylistIssue?>(null)
     val folderPlaylistMaintenanceIssue = mutableFolderMaintenanceIssue.asStateFlow()
@@ -670,47 +670,68 @@ class MeloXApplication : Application() {
         } else null
     }
 
-    fun onUiForeground() {
+    fun onUiForeground(uiOwner: Any) {
         if (scansOwner.isInitialized()) scans.onForeground()
-        folderMaintenanceForeground.value = FolderMaintenanceVisibility(true)
-        folderMaintenanceOwner.value
+        // Every START retires a prior sweep, including one kept by an already constructed owner.
+        folderMaintenanceForeground.value = FolderMaintenanceVisibility(false, uiOwner)
     }
 
-    fun onUiBackground() {
+    internal fun setUiContentVisible(uiOwner: Any, visible: Boolean) {
+        val current = folderMaintenanceForeground.value
+        if (current.uiOwner !== uiOwner || current.foreground == visible) return
+        folderMaintenanceForeground.value = FolderMaintenanceVisibility(visible, uiOwner)
+        if (visible) folderMaintenanceOwner.value
+    }
+
+    fun onUiBackground(uiOwner: Any) {
+        if (folderMaintenanceForeground.value.uiOwner !== uiOwner) return
         if (transferReceiverOwner.isInitialized()) transferReceiver.close()
         folderMaintenanceForeground.value = FolderMaintenanceVisibility(false)
         if (scansOwner.isInitialized()) scans.onBackground()
     }
 
     private suspend fun observeFolderPlaylistMaintenance() {
-        suspend fun attempt(block: suspend () -> Unit) {
+        fun current(visibility: FolderMaintenanceVisibility): Boolean = visibility.foreground &&
+            visibility.uiOwner != null && folderMaintenanceForeground.value === visibility
+        suspend fun attempt(visibility: FolderMaintenanceVisibility? = null, block: suspend () -> Unit) {
             try { block() }
             catch (error: CancellationException) { throw error }
-            catch (error: PlaylistException) { mutableFolderMaintenanceIssue.value = error.issue }
+            catch (error: PlaylistException) {
+                if (visibility == null || current(visibility)) mutableFolderMaintenanceIssue.value = error.issue
+            }
             catch (error: LibraryException) {
-                mutableFolderMaintenanceIssue.value = when (error.issue) {
+                if (visibility == null || current(visibility)) mutableFolderMaintenanceIssue.value = when (error.issue) {
                     LibraryIssue.BUSY -> PlaylistIssue.BUSY
                     LibraryIssue.STORAGE_FULL -> PlaylistIssue.STORAGE_FULL
                     else -> PlaylistIssue.STORAGE_UNAVAILABLE
                 }
             }
-            catch (_: Exception) { mutableFolderMaintenanceIssue.value = PlaylistIssue.STORAGE_UNAVAILABLE }
+            catch (_: Exception) {
+                if (visibility == null || current(visibility)) mutableFolderMaintenanceIssue.value = PlaylistIssue.STORAGE_UNAVAILABLE
+            }
         }
         // A fresh visibility signal restarts the owner even if StateFlow coalesces a rapid STOP/START.
         folderMaintenanceForeground.collectLatest { visibility ->
-            if (!visibility.foreground) return@collectLatest
+            if (!current(visibility)) return@collectLatest
             try {
-                attempt {
+                attempt(visibility) {
                     requireBackupStorageReady()
+                    if (!current(visibility)) return@attempt
                     fileOperations.initialize()
+                    if (!current(visibility)) return@attempt
                     library.initialize()
+                    if (!current(visibility)) return@attempt
                     playlists.initialize()
-                    mutableFolderMaintenanceIssue.value = folderPlaylistMaintainer.resume().issue
+                    if (!current(visibility)) return@attempt
+                    val result = folderPlaylistMaintainer.resume()
+                    if (current(visibility)) mutableFolderMaintenanceIssue.value = result.issue
                 }
+                if (!current(visibility)) return@collectLatest
                 scans.state.collectLatest { state ->
-                    if (state?.phase == ScanPhase.COMPLETED &&
-                        state.coverage.permitsAbsence && state.counters.failed == 0L && state.issue == null) attempt {
-                        mutableFolderMaintenanceIssue.value = folderPlaylistMaintainer.afterScan(state).issue
+                    if (current(visibility) && state?.phase == ScanPhase.COMPLETED &&
+                        state.coverage.permitsAbsence && state.counters.failed == 0L && state.issue == null) attempt(visibility) {
+                        val result = folderPlaylistMaintainer.afterScan(state)
+                        if (current(visibility)) mutableFolderMaintenanceIssue.value = result.issue
                     }
                 }
             } finally {

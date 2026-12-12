@@ -30,6 +30,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
@@ -43,12 +44,16 @@ import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.backup.BackupStartupState
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundRoundClip
 import io.github.onlinemo.meloxwatch.data.local.FixtureAudioProvider
+import io.github.onlinemo.meloxwatch.data.local.LocalSourceKind
 import io.github.onlinemo.meloxwatch.data.local.fixtureAudioProvider
 import io.github.onlinemo.meloxwatch.model.QueueEntry
 import io.github.onlinemo.meloxwatch.model.ScreenShape
 import io.github.onlinemo.meloxwatch.ui.ProbePageContent
 import io.github.onlinemo.meloxwatch.ui.ProbePaneTransition
 import io.github.onlinemo.meloxwatch.ui.ProbeTheme
+import io.github.onlinemo.meloxwatch.ui.ProbeUiState
+import io.github.onlinemo.meloxwatch.ui.sourcePlaybackStatus
+import io.github.onlinemo.meloxwatch.playback.QueuePlaybackIssue
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.watch.WatchListState
 import io.github.onlinemo.meloxwatch.ui.watch.WatchRowEdgeContext
@@ -107,6 +112,8 @@ class SourcesEntryLaunchersTest {
     private val launchers = AtomicReference<SourcesEntryLaunchers?>()
     private var testSourcesList by mutableStateOf(false)
     private var sourcesPane by mutableStateOf(true)
+    private var sourcesHost by mutableStateOf(SourcesHostPage.LIBRARY)
+    private var pendingPlaybackStatus by mutableStateOf<ProbeUiState?>(null)
     private var commandPending by mutableStateOf(false)
     private var displayOverride by mutableStateOf<SourcesUiState?>(null)
     private var visibleKeys = emptyList<Any>()
@@ -296,6 +303,85 @@ class SourcesEntryLaunchersTest {
         assertEquals(0L, runBlocking { app.library.overview().sourceCount })
     }
 
+    @Test(timeout = 40_000L)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun latestExternalInputWaitsForItsRealHostAndRevealsPlayBeforeTheOldQueueStatus(): Unit {
+        installSourcesPicker(app, SourcesPickerKind.FILE)
+        compose.runOnIdle {
+            sourcesHost = SourcesHostPage.SETTINGS
+            testSourcesList = true
+            pendingPlaybackStatus = ProbeUiState(queueIssue = QueuePlaybackIssue.CONFLICT)
+        }
+        awaitReady()
+        compose.waitForIdle()
+        val intermediate = audio("host-switch-intermediate")
+        val latest = audio("host-switch-latest")
+        compose.runOnIdle {
+            // The new logical host is selected before the previous host's START effect is disposed.
+            model.notePageSelected(true, library.navigation.value, SourcesHostPage.LIBRARY)
+            model.selected(LocalSourceKind.DOCUMENT, intermediate.uri, 0)
+            model.selected(LocalSourceKind.DOCUMENT, latest.uri, 0)
+            // Late START and STOP from the old host cannot retire the latest logical input.
+            model.onVisible(library.navigation.value, SourcesHostPage.SETTINGS)
+            model.onHidden(library.navigation.value, SourcesHostPage.SETTINGS)
+            assertEquals(0, intermediate.provider.queryReads)
+            assertEquals(0, latest.provider.queryReads)
+            assertTrue(model.uiState.value.awaitingPickerForeground)
+            assertNull(model.uiState.value.selected)
+            sourcesHost = SourcesHostPage.LIBRARY
+        }
+        awaitPreview(latest)
+        compose.waitForIdle()
+        finishPendingReveal()
+        compose.onNodeWithText(app.getString(R.string.library_play_preview)).assertIsDisplayed()
+        assertEquals("sources:play-selection", visibleKeys.firstOrNull { it.toString().startsWith("sources:") })
+        assertEquals(0, intermediate.provider.queryReads)
+        assertTrue(latest.provider.queryReads > 0)
+        assertFalse(model.uiState.value.awaitingPickerForeground)
+        assertTrue(playedPreviews.isEmpty())
+        assertEquals(0L, runBlocking { app.library.overview().sourceCount })
+        assertNull(app.scans.state.value)
+
+        val stoppedIntermediate = audio("same-host-stopped-intermediate")
+        val resumedLatest = audio("same-host-resumed-latest")
+        val retainedNavigation = library.navigation.value
+        val previousReads = latest.provider.queryReads
+        compose.runOnUiThread {
+            checkNotNull(controller).pause().stop()
+            model.selected(LocalSourceKind.DOCUMENT, stoppedIntermediate.uri, 0)
+            model.selected(LocalSourceKind.DOCUMENT, resumedLatest.uri, 0)
+        }
+        assertTrue(model.uiState.value.awaitingPickerForeground)
+        assertNull(model.uiState.value.selected)
+        assertEquals(0, stoppedIntermediate.provider.queryReads)
+        assertEquals(0, resumedLatest.provider.queryReads)
+        assertTrue(library.navigation.value === retainedNavigation)
+        compose.runOnUiThread { checkNotNull(controller).start().resume().visible() }
+        awaitPreview(resumedLatest)
+        finishPendingReveal()
+        assertTrue(library.navigation.value === retainedNavigation)
+        assertEquals(0, stoppedIntermediate.provider.queryReads)
+        assertEquals(previousReads, latest.provider.queryReads)
+        assertTrue(resumedLatest.provider.queryReads > 0)
+        assertFalse(model.uiState.value.awaitingPickerForeground)
+        assertTrue(playedPreviews.isEmpty())
+        assertEquals(0L, runBlocking { app.library.overview().sourceCount })
+        assertNull(app.scans.state.value)
+
+        // The real parent renderer remains available after the preview; no error is discarded.
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+        compose.waitForIdle()
+        compose.onNodeWithText(app.getString(R.string.playback_reload_queue)).assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.waitForIdle()
+        compose.onNodeWithText(app.getString(R.string.library_play_preview)).performClick()
+        compose.waitUntil(5_000L) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            !model.uiState.value.working && playedPreviews.size == 1
+        }
+        assertEquals(1, playedPreviews.size)
+    }
+
     private fun createModels() {
         model = ViewModelProvider(store, viewModelFactory {
             initializer { SourcesViewModel(app, saved) }
@@ -319,12 +405,16 @@ class SourcesEntryLaunchersTest {
             val sourceState by sources.uiState.collectAsStateWithLifecycle()
             val pages = rememberSaveableStateHolder()
             val entries = rememberSourcesEntryLaunchers(sources, exact,
-                synchronizeRoute = { sources.notePageSelected(true, navigationModel.navigation.value) },
+                synchronizeRoute = { sources.notePageSelected(true, navigationModel.navigation.value, sourcesHost) },
                 isCurrent = { currentActivity === exact })
             SideEffect { launchers.set(entries) }
-            LifecycleStartEffect(navigation) {
-                if (currentActivity === exact) sources.onVisible(navigation)
-                onStopOrDispose { if (currentActivity === exact) sources.onHidden() }
+            val currentHost = sourcesHost
+            LifecycleStartEffect(navigation, currentHost) {
+                if (currentActivity === exact) {
+                    sources.notePageSelected(true, navigationModel.navigation.value, sourcesHost)
+                    sources.onVisible(navigation, currentHost)
+                }
+                onStopOrDispose { if (currentActivity === exact) sources.onHidden(navigation, currentHost) }
             }
             if (testSourcesList) ProbeTheme {
                 var origin by remember { mutableStateOf<Offset?>(null) }
@@ -349,7 +439,9 @@ class SourcesEntryLaunchersTest {
                                     headerLeftLabel = app.getString(R.string.probe_back), onHeaderLeft = {}) {
                                     sourcesContent(display, sources, commandPending, onPlayPreview = { playedPreviews += it },
                                         onChooseFile = {}, onChooseTree = {}, onMediaStore = {}, onPermissionSettings = {},
-                                        onHelp = {}, onTransfer = {})
+                                        onHelp = {}, onTransfer = {}, playbackStatus = {
+                                            pendingPlaybackStatus?.let { sourcePlaybackStatus(it, onCancel = {}, onRetryQueue = {}) }
+                                        })
                                 }
                             } else WatchText("Library home")
                         }
