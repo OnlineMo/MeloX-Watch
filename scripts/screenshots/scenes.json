@@ -56,9 +56,14 @@
         {
           "action": "tap_label",
           "label": [
-            "Library",
             "Local music",
-            "资料库",
+            "本地音乐"
+          ]
+        },
+        {
+          "action": "tap_label",
+          "label": [
+            "Local music",
             "本地音乐"
           ]
         }
@@ -185,9 +190,14 @@
         {
           "action": "tap_label",
           "label": [
-            "Library",
             "Local music",
-            "资料库",
+            "本地音乐"
+          ]
+        },
+        {
+          "action": "tap_label",
+          "label": [
+            "Local music",
             "本地音乐"
           ]
         },

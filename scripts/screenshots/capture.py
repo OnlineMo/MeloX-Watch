@@ -28,8 +28,20 @@ MAX_APK = 128 * 1024 * 1024
 MAX_XML = 2 * 1024 * 1024
 MAX_PNG = 4 * 1024 * 1024
 CAPTURE_SECONDS = 360
+UI_XML = "/sdcard/meloxwatch-scenes.xml"
 ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 BOUNDS = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
+ROLE_LABELS = {
+    "back": ["Back", "Back to home", "返回", "返回首页"],
+    "open_menu": ["Open menu", "打开菜单"],
+    "no_crown": ["No crown", "无表冠"],
+    "music": ["Music", "Music menu", "音乐", "音乐菜单"],
+    "playback": ["Playback", "播放"],
+    "library": ["Library", "资料库"],
+    "local_music": ["Local music", "本地音乐"],
+    "settings": ["Settings", "设置"],
+    "all_songs": ["All songs", "全部歌曲", "所有歌曲"],
+}
 
 
 class SceneError(Exception):
@@ -422,8 +434,13 @@ class Navigator:
         return result
 
     def nodes(self):
-        self.adb.call("shell", "uiautomator", "dump", "/sdcard/meloxwatch-scenes.xml")
-        raw = self.adb.call("exec-out", "cat", "/sdcard/meloxwatch-scenes.xml", maximum=MAX_XML)
+        require(self.adb.guarded, "emulator_guard_required")
+        self.adb.call("shell", "rm", "-f", UI_XML, failure="ui_dump_cleanup_failed")
+        reply = self.adb.call("shell", "uiautomator", "dump", UI_XML, failure="ui_dump_failed").strip()
+        # 每次先移除固定旧文件，且仅接受本次 dump 的明确成功回执。
+        require(reply.endswith((b"UI hierchary dumped to: " + UI_XML.encode(),
+                                b"UI hierarchy dumped to: " + UI_XML.encode())), "ui_dump_failed")
+        raw = self.adb.call("exec-out", "cat", UI_XML, maximum=MAX_XML, failure="ui_dump_read_failed")
         require(b"<!doctype" not in raw.lower() and b"<!entity" not in raw.lower(), "ui_xml_invalid")
         try:
             tree = ET.fromstring(raw)
@@ -446,28 +463,46 @@ class Navigator:
                                min(bottom - 1, max(top, round((self.height - 1) / 2))))
                     for point in (center, closest):
                         if self.inside(*point):
-                            result.append((node.get("text", ""), node.get("content-desc", ""), point))
+                            result.append((node.get("text", ""), node.get("content-desc", ""), point,
+                                           node.get("clickable") == "true"))
                             break
             pending.extend((child, enabled, clip) for child in reversed(node))
         return result
 
-    def find(self, wanted, nodes=None):
+    def find(self, wanted, nodes=None, interactive=False):
+        nodes = self.nodes() if nodes is None else nodes
         for label in labels(wanted):
-            for text, description, point in self.nodes() if nodes is None else nodes:
+            for text, description, point, clickable in nodes:
                 # Compose 合并主副文案时以换行分隔；只匹配完整语义行，不做正则或模糊匹配。
-                if label in text.splitlines() or label in description.splitlines():
+                if (not interactive or clickable) and (label in text.splitlines() or label in description.splitlines()):
                     return point
         return None
 
+    def diagnose_missing(self, nodes):
+        roles = []
+        for role, wanted in ROLE_LABELS.items():
+            visible = self.find(wanted, nodes)
+            clickable = self.find(wanted, nodes, interactive=True)
+            record = {"role": role, "visible": visible is not None, "clickable": clickable is not None}
+            point = clickable if clickable is not None else visible
+            if point is not None:
+                record.update(x=point[0], y=point[1])
+            roles.append(record)
+        # 只输出固定角色和有界几何；场景标签、节点正文及标识不进入诊断。
+        print(json.dumps({"event": "label_missing", "roles": roles}, sort_keys=True), flush=True)
+
     def tap_label(self, wanted, optional=False):
         for scroll in range(1 if optional else 6):
-            point = self.find(wanted, self.nodes())
+            nodes = self.nodes()
+            point = self.find(wanted, nodes, interactive=True)
             if point is not None:
                 self.adb.input("tap", *point)
                 return
             if not optional and scroll < 5:
                 self.adb.input("swipe", *self.point(0.5, 0.72), *self.point(0.5, 0.28), 700)
-        require(optional, "label_missing")
+        if not optional:
+            self.diagnose_missing(nodes)
+            raise SceneError("label_missing")
 
     def wait(self, expected, seconds=8):
         end = min(self.adb.deadline, time.monotonic() + seconds)
@@ -483,20 +518,20 @@ class Navigator:
         started = self.adb.call("shell", "am", "start", "-W", "-n", ACTIVITY, timeout=45)
         require(b"Status: ok" in started and b"Error:" not in started, "activity_start_failed")
         end = min(self.adb.deadline, time.monotonic() + 12)
-        answered = False
         while time.monotonic() < end:
             nodes = self.nodes()
-            crown = self.find(["No crown", "无表冠"], nodes)
-            menu = self.find(["Open menu", "打开菜单"], nodes)
-            if crown is not None and not answered:
+            if (self.find(ROLE_LABELS["back"], nodes, interactive=True) is not None and
+                    self.find(ROLE_LABELS["music"], nodes) is not None and
+                    self.find(ROLE_LABELS["playback"], nodes) is not None and
+                    self.find(ROLE_LABELS["open_menu"], nodes) is None):
+                return
+            crown = self.find(ROLE_LABELS["no_crown"], nodes, interactive=True)
+            menu = self.find(ROLE_LABELS["open_menu"], nodes, interactive=True)
+            # 首次点按可能只唤醒；保存期间的禁用节点不准入，仍可交互时才再次选择。
+            if crown is not None:
                 self.adb.input("tap", *crown)
-                answered = True
             elif menu is not None:
                 self.adb.input("tap", *menu)
-                self.adb.pause(0.4)
-                return
-            elif self.find(["Music menu", "音乐菜单", "Playback", "播放"], nodes) is not None:
-                return
             self.adb.pause(0.4)
         raise SceneError("menu_start_missing")
 
