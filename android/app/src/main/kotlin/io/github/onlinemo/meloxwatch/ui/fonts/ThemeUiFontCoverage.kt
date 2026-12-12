@@ -874,7 +874,6 @@ private val UI_STRING_IDS = intArrayOf(
     R.string.lyrics_invalid_encoding,
     R.string.lyrics_line_play_unavailable,
     R.string.lyrics_line_timing_only,
-    R.string.lyrics_loading,
     R.string.lyrics_missing,
     R.string.lyrics_no_translation,
     R.string.lyrics_offset_earlier,

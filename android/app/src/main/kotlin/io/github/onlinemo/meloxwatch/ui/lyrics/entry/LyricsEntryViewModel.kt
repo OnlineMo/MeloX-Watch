@@ -125,7 +125,7 @@ internal data class LyricsDrawingSource(val generationId: String, val revision: 
  * collectLatest 先等待旧读取的实际清理，再启动新意图；取消不释放仍在运行的 provider。
  * 页面隐藏停止媒体采样；最后一个展示/认证外部读 lease 关闭才停止业务订阅。
  * 选择器的单个运行时票据可跨 STOP，不恢复播放或确认动作。
- * 同一实际 Entry 路由内关闭展示只留小草稿；下一展示重读校验，不保留旧读权限或解析对象。
+ * 关闭展示停读和采样；一份静态解析结果可留在共享预算内，下一展示重新校验且不继承旧读权限。
  */
 @MainThread
 class LyricsEntryViewModel(
@@ -359,8 +359,8 @@ class LyricsEntryViewModel(
             val draft = draftForPresentationClose()
             onHidden(preservePicker = true)
             suspendedDraft = draft
-            // A retained Activity owner keeps only bounded proposal metadata across STOP/config.
-            // Parsed documents, translations and their timelines belong to the visible presentation.
+            // UI and command tickets retire at STOP/config. Only a budgeted immutable reading
+            // can remain in the shared memory owner; its next presentation must validate again.
             if (externalReading == null) {
                 mutableState.value = LyricsEntryUiState(documentRequest = pendingPicker?.request,
                     pickerLaunched = pendingPicker?.launched == true)
@@ -426,6 +426,7 @@ class LyricsEntryViewModel(
         registeredRead = null
         sourceCheckPending = false
         visibility.value = Visibility(false)
+        retainHiddenReading()
         replaceWork(null)
         mutableState.value = mutableState.value.copy(loading = false, saving = false, associationPreview = null,
             content = LyricsPageContent.Missing, documentId = null, onlineOrigin = null, onlineIssue = null, onlineFromCache = false,
@@ -436,8 +437,26 @@ class LyricsEntryViewModel(
         playConfirmation.contextChanged()
     }
 
+    /** A cache is one transferred reference inside the existing reservation, with no hidden work. */
+    private fun retainHiddenReading() {
+        val memory = displayMemory ?: return
+        memoryOwner.clearCached(this)
+        val reading = loaded ?: return
+        val state = mutableState.value
+        if (reading.owner !== owner || state.loading || state.saving || work.value?.action !== Action.Load ||
+            state.failure != null || state.trackIssue != null || reading.translationFailure != null ||
+            pendingPreview != null || pendingPicker != null || state.offsetDraftMs != null ||
+            (state.content as? LyricsPageContent.Ready)?.document !== reading.primary.document) return
+        val translationIndex = reading.translated?.let {
+            TRANSLATION_RESULT_ALLOWANCE_BYTES + reading.primary.document.timeline.size.toLong() * Int.SIZE_BYTES
+        } ?: 0L
+        memory.retainCached(reading, reading.primary.accountedBytes + (reading.translation?.accountedBytes ?: 0L) +
+            translationIndex + VALIDATION_SCRATCH_BYTES)
+    }
+
     fun leave() {
         onHidden(preservePicker = false)
+        memoryOwner.clearCached(this)
         if (externalReading?.isCurrent == true) {
             clearSavedOffset()
             return
@@ -787,6 +806,7 @@ class LyricsEntryViewModel(
     }
 
     private fun replaceWork(next: Work?) {
+        if (next != null && next.action !== Action.Load) memoryOwner.clearCached(this)
         writeAuthority.set(null)
         acquisition?.let(authority::retire)
         acquisition = null
@@ -937,6 +957,19 @@ class LyricsEntryViewModel(
                 minOf(PRIMARY_ACCOUNTED_BYTES, reserved.maxAccountedBytes - VALIDATION_SCRATCH_BYTES))
             acquisition = primaryRequest
             authority.install(primaryRequest)
+            val reused = if (operation.action === Action.Load && restoredOffset == null)
+                reuseHiddenReading(operation, reserved, currentOwner, primaryRequest, next) else {
+                    reserved.takeCached()
+                    null
+                }
+            ensureCurrent(operation)
+            if (reused != null) {
+                publishLoaded(currentOwner, primaryRequest, reused.primary, reused.translationRequest,
+                    reused.translation, reused.translated, null, operation.noticeAfterLoad)
+                return
+            }
+            // A failed cache check can have attached its translation; cold acquisition starts fresh.
+            authority.install(primaryRequest)
             val primary = load(primaryRequest)
             ensureCurrent(operation)
             if (primary !is LocalLyricsLoadResult.Loaded) {
@@ -1065,6 +1098,59 @@ class LyricsEntryViewModel(
         }
     }
 
+    /**
+     * Re-entering a page re-resolves current inputs before borrowing immutable parsed objects.
+     * Taking removes the cache's reference; a miss returns before any cold parse starts.
+     */
+    private suspend fun reuseHiddenReading(
+        operation: Work,
+        memory: LyricsMemoryOwner.Lease,
+        current: Owner,
+        primaryRequest: LyricsLoadRequest,
+        preferences: LyricsTrackPreferences,
+    ): Loaded? {
+        val cached = memory.takeCached() as? Loaded ?: return null
+        if (cached.owner.context != current.context || cached.owner.preferences != preferences ||
+            cached.owner.identity.sourceGeneration != current.identity.sourceGeneration ||
+            cached.primaryRequest.selection != primaryRequest.selection ||
+            cached.primary.accountedBytes > primaryRequest.maxAccountedBytes) return null
+        val primary = cached.primary.rebind(primaryRequest)
+        if (!validateContext(current.context)) return null
+        ensureCurrent(operation)
+        if (!validate(primaryRequest, primary)) return null
+        ensureCurrent(operation)
+        var translationRequest: LyricsLoadRequest? = null
+        var translation: LocalLyricsLoadResult.Loaded? = null
+        if (primary.document.kind == LyricsKind.SYNCHRONIZED && preferences.translation != null) {
+            try {
+                val input = documents.resolve(preferences.translation, operation.sourceGeneration)
+                ensureCurrent(operation)
+                val available = memory.maxAccountedBytes - VALIDATION_SCRATCH_BYTES - primary.accountedBytes -
+                    TRANSLATION_RESULT_ALLOWANCE_BYTES - primary.document.timeline.size.toLong() * Int.SIZE_BYTES
+                if (available <= 0L) return null
+                translationRequest = LyricsLoadRequest(current.binding.copy(documentIdentity = input.documentId),
+                    LyricsLoadSelection.TextDocument(input), available)
+                val previousRequest = cached.translationRequest ?: return null
+                val previous = cached.translation ?: return null
+                if (previousRequest.selection != translationRequest.selection || previous.accountedBytes > available) return null
+                translation = previous.rebind(translationRequest)
+                check(authority.attachTranslation(primaryRequest, translationRequest))
+                if (!validate(translationRequest, translation)) return null
+                ensureCurrent(operation)
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) {
+                // Cold acquisition owns translation failures and keeps a valid original readable.
+                return null
+            }
+        } else if (cached.translation != null || cached.translationRequest != null) return null
+        return Loaded(current, primaryRequest, primary, translationRequest, translation, cached.translated, null)
+    }
+
+    private fun LocalLyricsLoadResult.Loaded.rebind(request: LyricsLoadRequest) = LocalLyricsLoadResult.Loaded(
+        request.binding, audio, source.copy(sourceGeneration = request.binding.sourceGeneration), document,
+        embeddedCandidates, embeddedDiagnostics, siblingStatus, accountedBytes,
+    )
+
     /** Keep suspending cleanup out of the per-return copies of the acquisition state machine. */
     private suspend fun finishReadAttempt(
         operation: Work,
@@ -1075,6 +1161,7 @@ class LyricsEntryViewModel(
         try {
             if (!isCurrent(operation) || loaded?.primaryRequest !== primaryRequest) primaryRequest?.let(authority::retire)
             if (isCurrent(operation)) {
+                if (mutableState.value.content is LyricsPageContent.Failed) memoryOwner.clearCached(this)
                 mutableState.value = mutableState.value.copy(loading = false, saving = false,
                     canChoose = uiVisible && owner != null && owner?.context?.directPlayback != true &&
                         pendingPreview == null && mutableState.value.offsetDraftMs == null)
@@ -1248,6 +1335,7 @@ class LyricsEntryViewModel(
     }
 
     private fun publishUnavailable(current: Owner, failure: LyricsLoadFailure) {
+        memoryOwner.clearCached(this)
         suspendedDraft = null
         pendingPreview = null
         loaded = null
@@ -1415,6 +1503,7 @@ class LyricsEntryViewModel(
     }
 
     private fun advanceSourceGeneration(): Boolean {
+        memoryOwner.clearCached(this)
         if (sourceGeneration == Long.MAX_VALUE) {
             failCurrent(LyricsLoadIssue.INVALID_INPUT)
             return false
@@ -1428,6 +1517,7 @@ class LyricsEntryViewModel(
     private fun failCurrent(issue: LyricsLoadIssue) = failCurrent(LyricsLoadFailure(issue))
 
     private fun failCurrent(failure: LyricsLoadFailure) {
+        memoryOwner.clearCached(this)
         // Retire suspended readers and the transaction ticket before publishing the terminal state.
         replaceWork(null)
         suspendedDraft = null

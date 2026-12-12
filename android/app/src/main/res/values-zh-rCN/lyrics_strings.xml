@@ -6,7 +6,6 @@
     <string name="lyrics_retry">重新读取歌词</string>
     <string name="lyrics_return_current">回到当前行</string>
     <string name="lyrics_current_line">当前歌词行</string>
-    <string name="lyrics_loading">正在读取歌词…</string>
     <string name="lyrics_missing">未找到歌词。</string>
     <string name="lyrics_status_missing">暂无歌词</string>
     <string name="lyrics_status_failed">读取失败</string>

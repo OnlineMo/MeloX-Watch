@@ -166,7 +166,7 @@ fun WatchLyricsOffsetSettings(
 
 @Composable
 private fun LyricsEntryStatus(state: LyricsEntryUiState) {
-    if (state.loading || state.saving) WatchText(stringResource(R.string.lyrics_settings_working))
+    if (state.saving) WatchText(stringResource(R.string.lyrics_settings_working))
     state.notice?.let { notice ->
         WatchText(stringResource(when (notice) {
             LyricsEntryNotice.SAVED -> R.string.lyrics_settings_saved
@@ -177,7 +177,7 @@ private fun LyricsEntryStatus(state: LyricsEntryUiState) {
         }))
     }
     when (val content = state.content) {
-        LyricsPageContent.Loading -> if (!state.loading) WatchText(stringResource(R.string.lyrics_loading))
+        LyricsPageContent.Loading -> Unit
         LyricsPageContent.Missing -> WatchText(stringResource(R.string.lyrics_missing))
         is LyricsPageContent.Ready -> Unit
         is LyricsPageContent.Failed -> WatchText(stringResource(when (content.reason) {

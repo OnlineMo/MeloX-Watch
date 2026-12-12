@@ -1343,8 +1343,12 @@ class ProbeViewModel(
                 if (generation != playbackCommandGeneration || controller !== active || !isForeground) return@launch
                 val result = awaitResult(active.sendCustomCommand(command, args))
                 if (generation != playbackCommandGeneration || controller !== active || !isForeground) return@launch
+                // This refusal retains the service's output ticket, not a queue-recovery error.
+                val outputConfirmationRejected = command == PlaybackOutputSafetyCommands.confirmAndPlay &&
+                    result.resultCode == SessionError.ERROR_INVALID_STATE &&
+                    PlaybackCommands.readFailureCode(result.extras) == "CONFLICT"
                 publishUiState { state ->
-                    state.copy(queueIssue = if (result.resultCode == SessionResult.RESULT_SUCCESS) state.queueIssue else {
+                    state.copy(queueIssue = if (result.resultCode == SessionResult.RESULT_SUCCESS || outputConfirmationRejected) state.queueIssue else {
                         queueIssue(PlaybackCommands.readFailureCode(result.extras))
                     })
                 }

@@ -285,7 +285,7 @@ internal fun LyricsTextBlock(
             transformOrigin = TransformOrigin(if (options.alignment == LyricsAlignment.CENTER) 0.5f else 0f, 0f)
         } else Modifier
         Column(Modifier.fillMaxWidth().then(blockModifier),
-            verticalArrangement = if (transparent) Arrangement.Top else Arrangement.spacedBy(6.dp)) {
+            verticalArrangement = Arrangement.Top) {
             BasicText(
                 original,
                 Modifier.fillMaxWidth().then(glyphModifier).drawWithContent {
@@ -328,7 +328,7 @@ internal fun LyricsTextBlock(
             )
             if (romanization != null && effects.showRomanization) BasicText(
                 romanization,
-                Modifier.fillMaxWidth().then(if (transparent) Modifier.padding(top = 1.dp) else Modifier).then(glyphModifier),
+                Modifier.fillMaxWidth().padding(top = 1.dp).then(glyphModifier),
                 style = TextStyle(
                     color = remember(colors, effects.romanizationOpacity) {
                         lyricsReadableColor(colors.secondary, colors.surface, effects.romanizationOpacity)
@@ -343,19 +343,19 @@ internal fun LyricsTextBlock(
             )
             if (translation != null) BasicText(
                 translation,
-                Modifier.fillMaxWidth().then(if (transparent) Modifier.padding(top = 3.dp) else Modifier).then(glyphModifier),
+                Modifier.fillMaxWidth().padding(top = 1.dp).then(glyphModifier),
                 style = TextStyle(
                     color = colors.secondary,
                     fontFamily = fonts.translationFamily,
                     fontWeight = fonts.translationWeight,
                     fontSynthesis = FontSynthesis.None,
-                    fontSize = (if (transparent) 13.5f else (options.textSizeSp * 0.8f).coerceAtLeast(14f)).sp,
-                    lineHeight = (if (transparent) 13.5f * 1.25f else (options.textSizeSp * 1.12f).coerceAtLeast(20f)).sp,
+                    fontSize = (options.textSizeSp * 0.7f).sp,
+                    lineHeight = (options.textSizeSp * 0.7f * 1.2f).sp,
                     textAlign = alignment,
                 ),
             )
             if (actionLabel != null && showActionLabel) Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().padding(top = if (transparent) 0.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {

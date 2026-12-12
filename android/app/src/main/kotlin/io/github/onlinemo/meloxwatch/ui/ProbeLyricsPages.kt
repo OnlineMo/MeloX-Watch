@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -14,6 +15,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.R
@@ -100,8 +102,10 @@ internal fun ProbeLyricsScreen(
     confirmation: @Composable (LyricsPlayState, () -> Unit) -> Unit,
 ) {
     val drawing = LocalWatchLyricsMotionDrawing.current
-    val staticDrawing = LocalWatchPlaybackDrawing.current
-    Box(Modifier.fillMaxSize().drawWithContent {
+    // Settlement precedes Page/Entry admission. Status pixels remain separate from live work.
+    val awaitingAdmission = presented && (page?.visibleNow != true || presentation?.isCurrent != true)
+    val staticDrawing = LocalWatchPlaybackDrawing.current || awaitingAdmission
+    Box(Modifier.fillMaxSize().then(if (staticDrawing) Modifier.clearAndSetSemantics { } else Modifier).drawWithContent {
         val actual = entry.uiState.value
         val play = entry.playConfirmation.state.value
         val normalReady = presented && page?.visibleNow == true && presentation?.isCurrent == true &&
@@ -109,8 +113,10 @@ internal fun ProbeLyricsScreen(
             play.phase == LyricsPlayPhase.IDLE && play.issue == null
         if (drawing == null) drawContent() else drawing.draw(this, page, normalReady, staticDrawing)
     }) {
-        ProbeLyricsScreenBody(app, page, presentation, entry, state, shape, presented,
-            onBack, onOptions, onMenu, confirmation)
+        CompositionLocalProvider(LocalWatchPlaybackDrawing provides staticDrawing) {
+            ProbeLyricsScreenBody(app, page, presentation, entry, state, shape, presented,
+                onBack, onOptions, onMenu, confirmation)
+        }
     }
 }
 

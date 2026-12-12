@@ -79,6 +79,9 @@ import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeResult
 import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeSnapshot
 import io.github.onlinemo.meloxwatch.playback.route.MusicVolumeValues
 import io.github.onlinemo.meloxwatch.playback.route.PlaybackRouteSessionState
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyCommands
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyIssue
+import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyState
 import io.github.onlinemo.meloxwatch.playback.input.SeekGestureSurface
 import io.github.onlinemo.meloxwatch.ui.playback.PlaybackProgressInputPhase
 import io.github.onlinemo.meloxwatch.ui.playback.ServiceMediaVolumeClient
@@ -163,7 +166,8 @@ class WatchPickedAudioFlowTest {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
                     MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                         .setAvailableSessionCommands(SessionCommands.Builder().add(PlaybackCommands.replaceLocal)
-                            .add(PlaybackCommands.replaceLibraryView).add(PlaybackCommands.beginSeek).add(PlaybackCommands.seekQueue).build())
+                            .add(PlaybackCommands.replaceLibraryView).add(PlaybackCommands.beginSeek).add(PlaybackCommands.seekQueue)
+                            .add(PlaybackOutputSafetyCommands.confirmAndPlay).add(PlaybackCommands.retryRestore).build())
                         .setAvailablePlayerCommands(player.availableCommands).build()
 
                 override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
@@ -174,7 +178,7 @@ class WatchPickedAudioFlowTest {
                             PlaybackCommands.seekBindingArguments(checkNotNull(activeSeekBinding))))
                     }
                     check(customCommand in setOf(PlaybackCommands.replaceLocal, PlaybackCommands.replaceLibraryView,
-                        PlaybackCommands.seekQueue) && pending == null)
+                        PlaybackCommands.seekQueue, PlaybackOutputSafetyCommands.confirmAndPlay, PlaybackCommands.retryRestore) && pending == null)
                     commandCount++
                     return SettableFuture.create<SessionResult>().also { pending = PendingReply(customCommand, Bundle(args), it) }
                 }
@@ -851,6 +855,64 @@ class WatchPickedAudioFlowTest {
                 !model.uiState.value.playbackCommandPending }
             assertEquals("library-ack-playing-${origin.name}", model.uiState.value.playback.mediaId)
         }
+
+        val oldOutputTicket = UUID.randomUUID().toString()
+        val newOutputTicket = UUID.randomUUID().toString()
+        val beforeOutputCommands = commandCount
+        compose.runOnIdle {
+            player.current("output-confirmation-entry", "Output confirmation track", false)
+            session.setSessionExtras(PlaybackOutputSafetyState(PlaybackOutputSafetyIssue.CONFIRM_OUTPUT,
+                oldOutputTicket).toSessionExtras())
+            model.showPage(ProbePage.PLAYBACK_ACTIONS)
+        }
+        await { PlaybackOutputSafetyState.fromSessionExtras(controller.sessionExtras)?.confirmationId == oldOutputTicket }
+        compose.runOnIdle {
+            captureCurrent()
+            assertEquals(oldOutputTicket, model.uiState.value.outputSafety?.confirmationId)
+            model.confirmOutputAndPlay(oldOutputTicket)
+        }
+        await { pending != null }
+        val outputReply = checkNotNull(pending)
+        compose.runOnIdle {
+            assertEquals(PlaybackOutputSafetyCommands.confirmAndPlay, outputReply.command)
+            assertEquals(oldOutputTicket, PlaybackOutputSafetyCommands.read(outputReply.args))
+            session.setSessionExtras(PlaybackOutputSafetyState(PlaybackOutputSafetyIssue.CONFIRM_OUTPUT,
+                newOutputTicket).toSessionExtras())
+        }
+        await { PlaybackOutputSafetyState.fromSessionExtras(controller.sessionExtras)?.confirmationId == newOutputTicket }
+        compose.runOnIdle {
+            // The real command completion must read back extras; no manual VM capture of this ticket.
+            pending = null
+            outputReply.result.set(SessionResult(SessionError.ERROR_INVALID_STATE, Bundle().apply {
+                putString(PlaybackCommands.FAILURE, "CONFLICT")
+            }))
+        }
+        await { !model.playbackCommandBusy && !model.uiState.value.playbackCommandPending }
+        compose.runOnIdle {
+            assertNull(model.uiState.value.queueIssue)
+            assertEquals(newOutputTicket, model.uiState.value.outputSafety?.confirmationId)
+            assertEquals(PlaybackOutputSafetyIssue.CONFIRM_OUTPUT, model.uiState.value.outputSafety?.issue)
+            assertFalse(model.uiState.value.playback.isPlaying)
+            assertFalse(controller.playWhenReady)
+            assertEquals(beforeOutputCommands + 1, commandCount)
+            model.confirmOutputAndPlay(oldOutputTicket)
+            assertEquals(beforeOutputCommands + 1, commandCount)
+            assertNull(pending)
+            model.retryQueueRestore()
+        }
+        await { pending != null }
+        compose.runOnIdle {
+            val queueReply = checkNotNull(pending)
+            assertEquals(PlaybackCommands.retryRestore, queueReply.command)
+            pending = null
+            queueReply.result.set(SessionResult(SessionError.ERROR_INVALID_STATE, Bundle().apply {
+                putString(PlaybackCommands.FAILURE, "CONFLICT")
+            }))
+        }
+        await { !model.playbackCommandBusy && !model.uiState.value.playbackCommandPending }
+        assertEquals(QueuePlaybackIssue.CONFLICT, model.uiState.value.queueIssue)
+        assertEquals(newOutputTicket, model.uiState.value.outputSafety?.confirmationId)
+        assertEquals(beforeOutputCommands + 2, commandCount)
     }
 
     @Test(timeout = 40_000L)

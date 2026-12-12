@@ -45,7 +45,7 @@ internal object ProjectPreviewReleaseReader {
     private fun read(release: JsonObject, checkCancelled: () -> Unit): ProjectReleaseSummary {
         require(!boolean(release["draft"]) && boolean(release["prerelease"]))
         val page = text(release["html_url"], 256)
-        require(page == "${ProjectChannels.RELEASES_PAGE}/tag/$TAG")
+        require(page == ProjectChannels.FIRST_PREVIEW_PAGE)
         val body = text(release["body"], BODY_CHARS)
         require(occurrences(body, DETAILS_OPEN, checkCancelled) == 1 &&
             occurrences(body, LATEST_PREFIX, checkCancelled) == 1)

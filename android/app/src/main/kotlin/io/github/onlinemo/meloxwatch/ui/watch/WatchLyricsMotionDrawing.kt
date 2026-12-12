@@ -110,11 +110,12 @@ internal class WatchLyricsMotionDrawing(private var layer: GraphicsLayer?, priva
             return
         }
         val saved = frame
-        if ((moving || awaiting) && saved != null && (!saved.source.matches(source) || saved.size != size ||
+        if ((moving || awaiting || staticDrawing && !normalReady) && saved != null && (!saved.source.matches(source) || saved.size != size ||
                 saved.density.density != scope.density || saved.density.fontScale != scope.fontScale || saved.direction != scope.layoutDirection)) {
             clear()
         }
-        if (moving || awaiting && !normalReady) {
+        // An admitted selector may still await its new Page/Entry; prefer the same-source frame.
+        if (moving || !normalReady && (awaiting || staticDrawing)) {
             val held = frame
             if (held != null && !held.rejected) {
                 with(scope) { drawLayer(exact) }

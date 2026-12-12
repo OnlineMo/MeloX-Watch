@@ -1,0 +1,7 @@
+# 输出确认拒绝的状态反馈
+
+根据唯一播放会话与输出安全票据契约，只将`confirmAndPlay`命令的`ERROR_INVALID_STATE`＋`CONFLICT`回执归为输出确认拒绝。该拒绝保留输出安全反馈，不发布全局队列冲突；其它命令、错误码、异常及成功路径保持原处理，代次、控制器、前台和取消围栏不变。
+
+服务仍按原截止、曲目/后端及输出代次拒绝旧票据并按需换发；确认成功与播放代码保持原字节。`commandFuture.complete`先刷新会话extras再完成future，extras来自实际owner的outputSafety。客户端沿原`capturePlayback`及带控制器身份围栏的`onExtrasChanged`回读，不从失败码合成票据，不自动重试或确认；新票据仍须再次明确操作。普通队列冲突及会话实际队列错误继续独立显示。
+
+既有选文件真实ViewModel/MediaSession/MediaController方法补充输出拒绝、新票据完成回读、旧票据不重发与相同`CONFLICT`的普通队列反例。回读前等待真实controller收到服务extras，命令完成后不手动注入ViewModel状态；夹具控制服务回复，不作为实机安全门或声音验证。原方法身份、截止与工程总数保持，尚待完整云端检查及精确APK的再次明确确认复验。
