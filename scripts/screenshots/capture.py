@@ -332,7 +332,7 @@ class Adb:
         self.deadline = deadline
         self.guarded = False
 
-    def call(self, *arguments, timeout=15, maximum=64 * 1024):
+    def call(self, *arguments, timeout=15, maximum=64 * 1024, failure="adb_failed"):
         started = time.monotonic()
         end = min(started + timeout, self.deadline)
         remaining = end - started
@@ -367,7 +367,7 @@ class Adb:
         reader.join(timeout=max(0, end - time.monotonic()))
         require(not reader.is_alive(), "adb_timeout")
         require(not overflow.is_set(), "adb_output_limit")
-        require(not read_error.is_set() and process.returncode == 0, "adb_failed")
+        require(not read_error.is_set() and process.returncode == 0, failure)
         return bytes(output)
 
     def guard(self):
@@ -395,9 +395,14 @@ class Adb:
 
     def install(self, path):
         require(self.guarded, "emulator_guard_required")
-        if self.call("shell", "pm", "path", PACKAGE).strip():
-            require(self.call("uninstall", PACKAGE).strip() == b"Success", "apk_uninstall_failed")
-        require(b"Success" in self.call("install", "-t", "--no-streaming", str(path), timeout=45), "apk_install_failed")
+        # 包列表把新 AVD 中尚未安装的包表示为空，不把缺包误判为命令失败。
+        packages = self.call("shell", "pm", "list", "packages", PACKAGE,
+                             failure="apk_package_query_failed").splitlines()
+        if ("package:" + PACKAGE).encode() in packages:
+            require(self.call("uninstall", PACKAGE, failure="apk_uninstall_command_failed").strip() == b"Success",
+                    "apk_uninstall_failed")
+        require(b"Success" in self.call("install", "-t", "--no-streaming", str(path), timeout=45,
+                                       failure="apk_install_command_failed"), "apk_install_failed")
 
 
 class Navigator:

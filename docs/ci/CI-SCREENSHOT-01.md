@@ -32,7 +32,9 @@ python scripts/screenshots/capture.py plan --config scripts/screenshots/scenes.j
 
 工作流草案位于 `.ci/screenshots/proposals/screenshots.yml.txt`。根据 AGENTS 的工作流路径约束，普通 PR 不修改 `.github/workflows/` 或 `.github/actions/`；工作流通过独立 Actions Issue 和所有者维护路径安装。
 
-独立 `actions/screenshots` 维护分支用于首次 push 试运行，数据位于 `.ci/screenshots/request.json`；首次请求只采集菜单和本地音乐，共十二张。工作流尚未安装到默认分支时，`workflow_dispatch` 入口不可用。试运行后按 `docs/10` 的 Actions Issue 路径，将同字节工作流落实到 main/contribution、分别验证并读回保护；维护分支不能替代该正式安装步骤。
+独立 `actions/screenshots` 维护分支用于 push 试运行，数据位于 `.ci/screenshots/request.json`。首轮选择菜单和本地音乐，共十二张；安装准备失败，没有成功截图。包查询改为精确匹配包列表，缺包按空列表处理，查询、卸载和安装分别使用固定错误码。后继请求覆盖七个场景，共四十二张，实际结果另记。
+
+工作流尚未安装到默认分支时，`workflow_dispatch` 入口不可用。试运行后按 `docs/10` 的 Actions Issue 路径，将同字节工作流落实到 main/contribution、分别验证并读回保护；维护分支不能替代该正式安装步骤。
 
 新请求只选择明确原件，不重写长期分支或 tag。工作流和工具从已审所有者来源取得，不执行待比较应用仓库中的构建脚本。运行只需要只读 contents/actions，结果通过标准 artifact action 上传；不授予签名秘密或长期写凭据。
 
