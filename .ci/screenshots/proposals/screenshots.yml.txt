@@ -1,0 +1,176 @@
+name: Watch UI screenshots
+on:
+  workflow_dispatch:
+    inputs:
+      before_source:
+        description: Before source SHA of an accepted stable Debug build
+        required: true
+      before_run:
+        description: Before Cloud build run ID
+        required: true
+      after_source:
+        description: After source SHA of an accepted stable Debug build
+        required: true
+      after_run:
+        description: After Cloud build run ID
+        required: true
+      scenes:
+        description: Scene or group IDs separated by spaces
+        default: core settings
+      pr:
+        description: PR number for the capture request record; zero omits it
+        default: '0'
+  push:
+    branches: [actions/screenshots]
+permissions: {}
+concurrency:
+  group: owner-watch-screenshots
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.repository == 'OnlineMo/MeloX-Watch' && github.actor_id == '143324986'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Plan exact source and scenes
+        id: plan
+        env:
+          BEFORE_SOURCE: ${{ inputs.before_source }}
+          BEFORE_RUN: ${{ inputs.before_run }}
+          AFTER_SOURCE: ${{ inputs.after_source }}
+          AFTER_RUN: ${{ inputs.after_run }}
+          SCENES: ${{ inputs.scenes }}
+          PR_NUMBER: ${{ inputs.pr || '0' }}
+        run: |
+          if [ "${{ github.event_name }}" = push ]; then
+            python3 scripts/screenshots/request.py --config scripts/screenshots/scenes.json --request-file .ci/screenshots/request.json --output capture-plan
+          else
+            python3 scripts/screenshots/request.py --config scripts/screenshots/scenes.json --output capture-plan
+          fi
+      - uses: ./.github/actions/setup-verify
+      - name: Download original signed Watch APKs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          request = json.load(open('capture-plan/request.json'))
+          lock = dict(line.strip().split('=', 1) for line in open('.ci/toolchain.properties') if '=' in line and not line.startswith('#'))
+          signer = os.path.join(os.environ['ANDROID_HOME'], 'build-tools', lock['android.buildTools'], 'apksigner')
+          for side in ('before', 'after'):
+              value = request[side]
+              subprocess.run(['python3', 'scripts/screenshots/fetch.py', '--source-sha', value['source'], '--run-id', str(value['run']),
+                              '--attempt', str(value['attempt']), '--side', side, '--output', 'capture-apks/' + side, '--apksigner', signer], check=True)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: capture-apks-${{ github.run_attempt }}
+          path: |
+            capture-apks/*/*.apk
+            capture-apks/*/artifact.json
+            capture-plan
+            scripts/screenshots/scenes.json
+          if-no-files-found: error
+          retention-days: 1
+  shots:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    name: shots (${{ matrix.display }})
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Download exact prepared inputs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/screenshots/job_artifacts.py --name "capture-apks-${{ github.run_attempt }}" --output prepared-inputs
+      - uses: ./.github/actions/setup-verify
+      - name: Enable cloud KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm-capture.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install screenshot emulator tools
+        env:
+          SYSTEM_IMAGE: system-images;android-37.0;android-wear-signed;x86_64
+        run: |
+          sdkmanager --install 'cmdline-tools;22.0' >/dev/null
+          "$ANDROID_HOME/cmdline-tools/22.0/bin/sdkmanager" --install emulator "$SYSTEM_IMAGE" >/dev/null
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: Boot a fresh cloud AVD
+        timeout-minutes: 12
+        env:
+          DISPLAY_ID: ${{ matrix.display }}
+        run: python3 scripts/screenshots/boot.py --config scripts/screenshots/scenes.json --display "$DISPLAY_ID" --image 'system-images;android-37.0;android-wear-signed;x86_64' --avdmanager "$ANDROID_HOME/cmdline-tools/22.0/bin/avdmanager"
+      - name: Capture both versions
+        env:
+          DISPLAY_ID: ${{ matrix.display }}
+          SCENE_IDS: ${{ matrix.scenes }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          failures = 0
+          for side in ('before', 'after'):
+              root = 'prepared-inputs/capture-apks/' + side
+              value = json.load(open(root + '/artifact.json'))
+              args = ['python3', 'scripts/screenshots/capture.py', 'capture', '--config', 'scripts/screenshots/scenes.json',
+                      '--only', *os.environ['SCENE_IDS'].split(','), '--serial', 'emulator-5554', '--apk', root + '/' + value['apk'],
+                      '--apk-sha256', value['apk_sha256'], '--source-sha', value['source_sha'], '--run-id', str(value['run_id']),
+                      '--attempt', str(value['attempt']), '--side', side, '--display', os.environ['DISPLAY_ID'], '--output', 'shots']
+              failures += subprocess.run(args, check=False).returncode != 0
+          raise SystemExit(bool(failures))
+          PY
+      - name: Stop only the cloud emulator
+        if: always()
+        run: adb -s emulator-5554 emu kill >/dev/null 2>&1 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: shots-${{ matrix.display }}-${{ github.run_attempt }}
+          path: shots
+          if-no-files-found: warn
+          retention-days: 1
+  publish:
+    needs: [prepare, shots]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          sparse-checkout: |
+            scripts/screenshots
+            .ci/screenshots
+      - name: Download only this run's screenshot artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/screenshots/job_artifacts.py --prefix shots- --output shots
+      - name: Build a self-contained comparison viewer
+        run: python3 scripts/screenshots/gallery.py --config scripts/screenshots/scenes.json --shots shots --output ui-compare
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: viewer
+        with:
+          name: ui-compare-${{ github.run_attempt }}
+          path: ui-compare
+          if-no-files-found: error
+          retention-days: 14
+      - name: Link the comparison viewer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VIEWER_URL: ${{ steps.viewer.outputs.artifact-url }}
+          PR_NUMBER: ${{ inputs.pr || '0' }}
+        run: python3 scripts/screenshots/summary.py
