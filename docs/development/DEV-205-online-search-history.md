@@ -12,6 +12,8 @@
 
 一个物理文件操作最多 2 个等待调用者，相同退出 lineage 最多 2 个合并等待者；准入初值 2 秒。退出先做 memory-only 退休，再等待凭证及歌词/历史实际清理。已开始的 AtomicFile 写入/清理持有原拥有者直至实际退休，准入超时不表示系统调用已被物理中断。
 
+退出与账户观察器共用一个有界清理拥有者；只有拥有者发布结果，同 lineage 的重复失败保留已捕获的重试收据。成功按 lineage 清理匹配收据，迟到旧账户失败不能重新占据较新清理的位置。显式重试验证当前收据，在合并已有操作后至多追加一次清理，避免无限排队和重复发布。该修复的云端执行及精确APK复验另行记录，不改变原回归期限。
+
 历史行复用既有 Foundation/WatchContentRow 和主题字体，以两行省略限制长词。新增中英资源进入主题字体覆盖列表，动态字体语料仅采集可见历史键对应的词。Apple Music/MeloXWatch 视觉参考及复用锁保持原固定 SHA。
 
 四个测试类共 28 个回归定义：`OnlineSearchHistoryTest` 12、`OnlineViewModelSearchHistoryTest` 9、`WatchSearchHistoryControlsTest` 3、`SessionLineageTest` 4。定义覆盖真实 AtomicFile、GCM 旧记录迁移、真实 EAPI revalidate/QR、同账号新登录、清理失败后的密文重建、普通部分清理恢复与新文件拒绝、native Room 目录请求、隐藏取消、双语可见字体及受限圆屏/方屏 Compose 控件。受限宿主控件检查与 Main 窗口/键盘/边界及真实手表验收分别记录。
