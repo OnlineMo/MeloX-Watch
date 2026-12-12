@@ -6,11 +6,11 @@
 
 ## 执行与输出
 
-1. `request.py` 校验两份 producing source/run/attempt 与场景选择，最多三个布局。
+1. `request.py` 校验两份 producing source/run/attempt、场景及可选布局选择，最多三个布局。
 2. `fetch.py` 从成功的 main/contribution Cloud build 取得原始 Watch APK，检查归档、manifest、APK 哈希和稳定 Debug 证书。不编译应用，不重新签名。
 3. `boot.py` 新建云端 AVD，配置圆屏、圆屏大字或方屏。`capture.py` 只接受 Actions 和本机 emulator 序列；安装前再次核对布局、包名与原件哈希。
 4. 两个版本按同一清单执行；每个场景保留时间、结果与图像哈希。失败不会冒充成功截图，两个版本均尝试采集。
-5. `gallery.py` 输出 `index.html` 和来源 manifest。点击场景或布局直接切换，支持更新前、更新后及并排；来源信息折叠显示。结果在当前运行的 `ui-compare` 归档和 Actions 摘要中打开。
+5. `gallery.py` 输出 `index.html` 和来源 manifest。点击场景或布局直接切换，支持更新前、更新后及并排；来源信息折叠显示。结果在当前运行的 `ui-compare` 归档和 Actions 摘要中打开。未选择的场景或布局标为 `missing`（未采集），不计作失败。
 
 支持 `core`、`settings` 或具体场景 ID，例如：
 
@@ -18,13 +18,17 @@
 python scripts/screenshots/capture.py plan --config scripts/screenshots/scenes.json --only settings
 ```
 
+请求 JSON 可选 `"displays": ["round-466"]`，环境入口可用 `DISPLAYS=round-466`；省略选择时仍为三个布局。未知、重复、空列表或错误类型拒绝，图像预算按实际选择计算。下一次小范围诊断只选 `round-466` 和 `menu library settings-root`，两个版本共六张，云端采集尚待取得。
+
 首批包含菜单、本地音乐、设置、音频、播放器外观、关于及本地帮助。原生关于入口固定进入总览；本地帮助直接进入正文，返回原调用页。旧版本到达旧总览时可保留其实际对照画面，不把截图状态换算为功能验收。
 
 ## 隔离与预算
 
-工具不读取本地连接记录、真实设备、原音乐或私人参考资料；云端 AVD 没有账户和私有库。子进程只获得必要工具环境，不继承 GitHub 凭据。配置使用闭合 schema、有限精确文本行匹配和整数坐标，不能执行场景中的命令或正则。
+工具不读取本地连接记录、真实设备、原音乐或私人参考资料；云端 AVD 没有账户和私有库。子进程只获得必要工具环境，不继承 GitHub 凭据。配置使用闭合 schema、有限完整语义行相等匹配和整数坐标，不作正则或模糊匹配，也不能执行场景中的命令。
 
-三组布局共用相同原件；每组复用一个 AVD，两个版本各有六分钟采集预算。SDK 启动十分钟、矩阵 job 三十分钟，异常保留已有产物；不取消其它运行或自动重跑。传递产物只保留一天，最终对照归档十四天；不向 Git 历史写入截图。
+点击只选择启用、可点击且位于可见矩形或圆形区域内的交互节点；等待条件允许页面正文。点击菜单后继续观察并确认实际菜单，再执行场景步骤。最终 `label_missing` 诊断只含固定角色、坐标和布尔值，不输出原 XML、任意文本或标识。
+
+所选布局共用相同原件；每组复用一个 AVD，两个版本各有六分钟采集预算。SDK 启动十分钟、矩阵 job 三十分钟，异常保留已有产物；不取消其它运行或自动重跑。传递产物只保留一天，最终对照归档十四天；不向 Git 历史写入截图。
 
 每次只收当前 workflow run/attempt 的中间产物，拒绝旧 attempt 回放。归档路径、大小、重复成员、链接及 PNG 尺寸/CRC/哈希均校验。界面对照最多96张、最终50 MiB。圆形 CSS 遮罩属于浏览效果，窗口形状由新 AVD 的实际配置核对；不据此授予真实手表、触区、性能或原256项验收通过。
 
@@ -32,10 +36,12 @@ python scripts/screenshots/capture.py plan --config scripts/screenshots/scenes.j
 
 工作流草案位于 `.ci/screenshots/proposals/screenshots.yml.txt`。根据 AGENTS 的工作流路径约束，普通 PR 不修改 `.github/workflows/` 或 `.github/actions/`；工作流通过独立 Actions Issue 和所有者维护路径安装。
 
-独立 `actions/screenshots` 维护分支用于 push 试运行，数据位于 `.ci/screenshots/request.json`。首轮选择菜单和本地音乐，共十二张；安装准备失败，没有成功截图。包查询改为精确匹配包列表，缺包按空列表处理，查询、卸载和安装分别使用固定错误码。后继请求覆盖七个场景，共四十二张，实际结果另记。
+独立 `actions/screenshots` 分支仅用于初始 push 试运行，数据位于 `.ci/screenshots/request.json`。首轮选择菜单和本地音乐，共十二张；安装准备失败，没有成功截图。包查询改为精确匹配包列表，缺包按空列表处理，查询、卸载和安装分别使用固定错误码。
 
-工作流尚未安装到默认分支时，`workflow_dispatch` 入口不可用。试运行后按 `docs/10` 的 Actions Issue 路径，将同字节工作流落实到 main/contribution、分别验证并读回保护；维护分支不能替代该正式安装步骤。
+第二试 `48953752379/1` 的已核原件仅为 `round-466`：十四条记录中只有 `after/menu` 成功，其余十三条启动或标签导航失败。圆屏大字 AVD 启动失败；其它布局原件尚未收取，不登记成功数量。本轮不授予正式 AC、真实设备、视觉或性能验收通过。
+
+默认分支的 `workflow_dispatch` 尚未部署。试运行后须按 [docs/10](../10-仓库治理与发布.md) 的 Actions Issue 路径，由所有者将同字节工作流落实到 main/contribution、分别验证并恢复、读回保护；试运行分支不能替代该正式维护步骤。
 
 新请求只选择明确原件，不重写长期分支或 tag。工作流和工具从已审所有者来源取得，不执行待比较应用仓库中的构建脚本。运行只需要只读 contents/actions，结果通过标准 artifact action 上传；不授予签名秘密或长期写凭据。
 
-代码检查、云端首次采集、逐页视觉审查和真实设备验收分开记录。当前本批脚本及离线浏览已完成检查，首次实际云端采集仍待取得。
+代码及离线计划检查、云端采集、逐页视觉审查和真实设备验收分开记录。收窄后的六图诊断仍待云端取得，既有试运行结果不转授后继源码通过。

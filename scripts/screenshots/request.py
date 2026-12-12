@@ -30,7 +30,8 @@ def main():
                 result[key] = value
             return result
         selection = json.loads(raw, object_pairs_hook=unique)
-        require(type(selection) is dict and set(selection) == {"schema", "before", "after", "only", "pr"} and
+        required = {"schema", "before", "after", "only", "pr"}
+        require(type(selection) is dict and required <= set(selection) <= required | {"displays"} and
                 type(selection["schema"]) is int and selection["schema"] == 1, "request_schema_invalid")
     else:
         selection = {"schema": 1, "only": os.environ.get("SCENES", "core settings"),
@@ -38,6 +39,10 @@ def main():
         for side in ("before", "after"):
             selection[side] = {"source": os.environ.get(side.upper() + "_SOURCE", ""),
                                "run": int(os.environ.get(side.upper() + "_RUN", "0")), "attempt": 1}
+        displays = os.environ.get("DISPLAYS", "")
+        require(len(displays) <= 1024, "request_displays_invalid")
+        if displays.strip():
+            selection["displays"] = displays.split()
     for side in ("before", "after"):
         value = selection[side]
         require(type(value) is dict and set(value) == {"source", "run", "attempt"} and
@@ -47,6 +52,13 @@ def main():
     require(type(selection["only"]) is str and len(selection["only"]) <= 1024 and
             type(selection["pr"]) is int and 0 <= selection["pr"] < 10**9, "request_selection_invalid")
     config = load_config(Path(args.config))
+    if "displays" in selection:
+        displays = selection["displays"]
+        require(type(displays) is list and 1 <= len(displays) <= 3 and
+                all(type(value) is str for value in displays), "request_displays_invalid")
+        require(len(set(displays)) == len(displays) and
+                set(displays) <= {value["id"] for value in config["displays"]}, "request_displays_invalid")
+        config = dict(config, displays=[value for value in config["displays"] if value["id"] in displays])
     result = plan(config, select_scenes(config, selection["only"].split() or None))
     output = Path(args.output)
     require(not output.exists(), "request_output_exists")
