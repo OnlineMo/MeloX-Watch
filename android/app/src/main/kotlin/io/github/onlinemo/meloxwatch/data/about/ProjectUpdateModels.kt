@@ -115,7 +115,15 @@ object ProjectChannels {
     const val WATCH_PREVIEW_PACKAGE = "io.github.onlinemo.meloxwatch.dev"
     const val FIRST_PREVIEW_VERSION = "0.0.1"
     const val FIRST_PREVIEW_TAG = "preview-0.0.1"
+    const val FIRST_PREVIEW_PAGE = "$RELEASES_PAGE/tag/$FIRST_PREVIEW_TAG"
     const val FIRST_PREVIEW_SOURCE_SHA = "6d82c51e3e537e4d5626104bc0bf8c68c1b2d271"
     const val FIRST_PREVIEW_ASSET_NAME = "MeloX-Watch-preview.apk"
     const val PREVIEW_CERTIFICATE_SHA256 = "ebc8227eb1ed5f7a1cda29d28bbd44a6b03d11aa46b9af9e607ef200166597ef"
+
+    /** The fixed first preview has its own tag; other release pages require a canonical version. */
+    internal fun acceptsPage(url: String): Boolean {
+        if (url == SOURCE_PAGE || url == RELEASES_PAGE || url == FIRST_PREVIEW_PAGE) return true
+        val prefix = "$RELEASES_PAGE/tag/v"
+        return url.startsWith(prefix) && ProjectVersion.parse(url.substring(prefix.length)) != null
+    }
 }

@@ -22,8 +22,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
@@ -49,12 +47,15 @@ internal fun WatchActionCapsule(label: String, glyph: WatchGlyph?, onClick: (() 
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
     val powerSave = LocalWatchPowerSnapshot.current.powerSaveMode == true
-    val foreground = if (enabled) colors.accent else colors.disabled
+    val foreground = if (!enabled) colors.disabled else if (maxOf(
+        themeContrast(colors.accent.toArgb(), colors.surface.toArgb()),
+        themeContrast(colors.accent.toArgb(), colors.background.toArgb())) >= 4.5) colors.accent else colors.text
     val surface = remember(colors, foreground, pressed, powerSave) {
-        val desired = Color.White.copy(alpha = if (powerSave) 0.1f else if (pressed) 0.26f else 0.11f).compositeOver(colors.background)
-        // The reference press glow is limited where accent text would lose its required contrast.
-        listOf(desired, colors.surface, colors.background, Color.Black, Color.White)
-            .first { themeContrast(foreground.toArgb(), it.toArgb()) >= 4.5 }
+        val desired = colors.text.copy(alpha = if (powerSave) 0.1f else if (pressed) 0.26f else 0.11f).compositeOver(colors.background)
+        // Glow is decorative; both the label and its inner edge must remain readable.
+        listOf(desired, colors.surface, colors.background).first {
+            themeContrast(foreground.toArgb(), it.toArgb()) >= 4.5 && themeContrast(colors.focus.toArgb(), it.toArgb()) >= 3.0
+        }
     }
     val shape = RoundedCornerShape(watchSpacing(18.dp))
     Box(modifier.heightIn(min = 48.dp).then(if (onClick != null) Modifier.semantics { this.selected = selected } else Modifier)
@@ -66,8 +67,7 @@ internal fun WatchActionCapsule(label: String, glyph: WatchGlyph?, onClick: (() 
             scaleX = if (pressed) 1.04f else 1f
             scaleY = scaleX
         }.watchHeaderBackdropChanges().clip(shape).background(surface)
-            .border(watchSpacing(if (powerSave) 1.5.dp else 0.75.dp), Brush.verticalGradient(
-                listOf(Color.White.copy(alpha = if (powerSave) 0.14f else 0.18f), Color.White.copy(alpha = if (powerSave) 0.14f else 0.06f))), shape)
+            .border(1.dp, colors.focus, shape)
             .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier),
             horizontalArrangement = Arrangement.spacedBy(watchSpacing(5.dp), Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {

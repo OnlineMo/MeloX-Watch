@@ -33,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -379,7 +378,8 @@ private fun QueueEntryButton(
     val ordinal = stringResource(R.string.queue_row_number, entry.playbackOrder + 1L)
     Column(
         Modifier.fillMaxWidth().heightIn(min = maxOf(watchRowMinimum(), watchSpacing(56.dp))).clip(shape).watchHeaderBackdropChanges()
-            .background(if (pressed) colors.pressed else Color.Transparent)
+            .background(if (pressed) colors.pressed else colors.surface)
+            .border(1.dp, colors.focus, shape)
             .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier)
             .semantics(mergeDescendants = true) {
                 selected = isCurrent

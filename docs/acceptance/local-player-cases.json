@@ -7,9 +7,9 @@
   "normal_cases": 128,
   "error_cases": 128,
   "unregistered_status": "not_registered",
-  "passed_cases": 5,
+  "passed_cases": 7,
   "passed_normal_cases": 1,
-  "passed_error_cases": 4,
+  "passed_error_cases": 6,
   "complete_features": 0,
   "cases": [
     {
@@ -472,6 +472,458 @@
         "complete_F-119": true,
         "all_formats_or_font_help_lines_actually_read": true,
         "physical_device_performance_disconnected_network_test": true,
+        "candidate_or_release": true
+      }
+    },
+    {
+      "id": "AC-095-E",
+      "feature": "F-095",
+      "status": "passed",
+      "recorded_on": "2026-12-12",
+      "case_conditions": "路径逃逸、恶意字段、重复导入和缺文件不越权或破坏既有歌单。",
+      "verification_kind": "original_JSON_parser_and_shared_native_Room_software_error_case",
+      "environment": {
+        "Robolectric_API": [
+          26,
+          30
+        ],
+        "database": "real Room with bundled native SQLite",
+        "parser": "actual JsonPlaylistExchange with strict malformed, unsafe-path and unknown-field inputs",
+        "integration_inputs": "Real JSON normal/malformed imports anchor the JSON path; duplicate, missing-file and old-member preservation assertions use M3U8 through the same normalized resolver and confirm transaction.",
+        "physical_watch_or_GUI_test": false
+      },
+      "source_sha": "220be7324e12c6ec2069e842bafd5d8af659e279",
+      "build_sha": "220be7324e12c6ec2069e842bafd5d8af659e279",
+      "tree_sha": "17e8d8cc0cd8eadc502b634170bb76e80ad90ae6",
+      "run_id": 48887096224,
+      "attempt": 1,
+      "report_artifact_id": 16576570911,
+      "reports_sha256": "0b09edc04127483aeb5015299eefca15fe6d6fa910a286ab06e44b4f44f32e56",
+      "report_proof_sha256": "9d5757d68dfea29b527ebabd9516ef953e11c4bc30a7d5a8fc53d1c8600a80dd",
+      "full_pair_proof_sha256": "d689efae0659dba5ac38c18beaf4cebba379666cf94a59f9b113b861ddfc70b0",
+      "XML": [
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.data.playlistsexchange.JsonPlaylistValidationTest.xml",
+          "sha256": "cb575deea6e5e5d8776aa0f6a42a293aa92d8e37efe1723752fc48966b34f916"
+        },
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistImportControllerTest.xml",
+          "sha256": "f535710e1cede3405967a277d49b995d10dc5f1a6a19e19dcb80365f9740b648"
+        },
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistExportControllerTest.xml",
+          "sha256": "892a5ca02884cc5e74045292cdb3feb73f386b81c11b2839e925252c65d6c527"
+        }
+      ],
+      "tests": [
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.JsonPlaylistValidationTest",
+          "name": "unsafePathsHiddenControlsAndMalformedCueHintsNeverResolveAsOrdinaryAudio[26]",
+          "seconds": "0.025",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.JsonPlaylistValidationTest",
+          "name": "unknownFieldsCannotCarryScriptsCredentialsOrAuthorizationCapabilities[26]",
+          "seconds": "0.042",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.JsonPlaylistValidationTest",
+          "name": "unsafePathsHiddenControlsAndMalformedCueHintsNeverResolveAsOrdinaryAudio",
+          "seconds": "0.026",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.JsonPlaylistValidationTest",
+          "name": "unknownFieldsCannotCarryScriptsCredentialsOrAuthorizationCapabilities",
+          "seconds": "0.023",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistImportControllerTest",
+          "name": "completePreviewAndImportKeepEveryPlaceholderBeyondTwoPageBoundaries[26]",
+          "seconds": "0.298",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistImportControllerTest",
+          "name": "mergeKeepsOldOrderAndAppendsOnlyNewIdentitiesAtTheExactTargetRevision[26]",
+          "seconds": "0.249",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistImportControllerTest",
+          "name": "explicitRootAmbiguityAndUnsafeReferencesRemainOrderedWithoutOpeningAudio[26]",
+          "seconds": "0.24",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistImportControllerTest",
+          "name": "previewRequiresConfirmationAndExactRetryCannotCreateASecondPlaylist[26]",
+          "seconds": "0.264",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistImportControllerTest",
+          "name": "malformedJsonAndExpiredPreviewsNeverPublishPartialMembers[26]",
+          "seconds": "0.298",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistImportControllerTest",
+          "name": "completePreviewAndImportKeepEveryPlaceholderBeyondTwoPageBoundaries",
+          "seconds": "0.32",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistImportControllerTest",
+          "name": "mergeKeepsOldOrderAndAppendsOnlyNewIdentitiesAtTheExactTargetRevision",
+          "seconds": "0.27",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistImportControllerTest",
+          "name": "explicitRootAmbiguityAndUnsafeReferencesRemainOrderedWithoutOpeningAudio",
+          "seconds": "0.243",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistImportControllerTest",
+          "name": "previewRequiresConfirmationAndExactRetryCannotCreateASecondPlaylist",
+          "seconds": "0.3",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistImportControllerTest",
+          "name": "malformedJsonAndExpiredPreviewsNeverPublishPartialMembers",
+          "seconds": "0.334",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistExportControllerTest",
+          "name": "jsonExportReopensActualBytesAndRoundTripsTwoMembersInTheirOriginalOrder[26]",
+          "seconds": "0.361",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.playlistsexchange.RoomPlaylistExportControllerTest",
+          "name": "jsonExportReopensActualBytesAndRoundTripsTwoMembersInTheirOriginalOrder",
+          "seconds": "0.36",
+          "result": "SUCCESS"
+        }
+      ],
+      "conditions": [
+        {
+          "condition": "The actual JSON parser rejects escaping paths, external references and unknown script/token/access fields instead of granting audio access.",
+          "result": "passed",
+          "methods": [
+            "unsafePathsHiddenControlsAndMalformedCueHintsNeverResolveAsOrdinaryAudio",
+            "unknownFieldsCannotCarryScriptsCredentialsOrAuthorizationCapabilities"
+          ]
+        },
+        {
+          "condition": "Exact accepted import replay cannot create another playlist; changed replay intent is rejected and the original document remains unchanged.",
+          "result": "passed",
+          "methods": [
+            "previewRequiresConfirmationAndExactRetryCannotCreateASecondPlaylist"
+          ]
+        },
+        {
+          "condition": "Missing files remain ordered unresolved placeholders requiring explicit unresolved confirmation; unsafe references remain blocked without opening audio.",
+          "result": "passed",
+          "methods": [
+            "completePreviewAndImportKeepEveryPlaceholderBeyondTwoPageBoundaries",
+            "explicitRootAmbiguityAndUnsafeReferencesRemainOrderedWithoutOpeningAudio"
+          ]
+        },
+        {
+          "condition": "Merging preserves old members and their identities/order, retains an old missing reference and appends only the new identity; duplicates are counted without destroying the target.",
+          "result": "passed",
+          "methods": [
+            "mergeKeepsOldOrderAndAppendsOnlyNewIdentitiesAtTheExactTargetRevision"
+          ]
+        },
+        {
+          "condition": "Actual JSON normal and malformed input reach the production controller; malformed input publishes no playlist or private stages. JSON and M3U8 share the exact resolver, frozen rows and format-independent confirmation transaction.",
+          "result": "passed",
+          "methods": [
+            "jsonExportReopensActualBytesAndRoundTripsTwoMembersInTheirOriginalOrder",
+            "malformedJsonAndExpiredPreviewsNeverPublishPartialMembers"
+          ]
+        }
+      ],
+      "source_inputs": [
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/playlistsexchange/JsonPlaylistValidationTest.kt",
+          "source_sha256_lf": "b4a36883d8bc2a427f9f5aa66460b9ed88b81508eaf3dd4bbc9f63624841176b"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/playlistsexchange/RoomPlaylistImportControllerTest.kt",
+          "source_sha256_lf": "bf09aefbda48e97c1a7b564c9135ed92979e4effea17ee9936cb4f0d75aca0c4"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/playlistsexchange/RoomPlaylistExportControllerTest.kt",
+          "source_sha256_lf": "8a7000e7acc5d588b68a2f7de3e349100d58a164df88bffb2d45fea51391ba72"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/playlistsexchange/RoomPlaylistExchangeFixture.kt",
+          "source_sha256_lf": "61895bb50c382722fc1bbf41fa8f029c065b92abc9f01c941e29aaf94fbda3a0"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/playlistsexchange/FixturePlaylistDocumentProvider.kt",
+          "source_sha256_lf": "70f6ae70edc19237f0bb03bc2b51d7e57d82d85e5595ee7c5a88d50e9085c627"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/playlistsexchange/JsonPlaylistExchange.kt",
+          "source_sha256_lf": "a9afe0e7f9a4caad83dc28de96b77ba7017081ba6d17af7a5609027870b9f613"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/playlistsexchange/RoomPlaylistImportResolver.kt",
+          "source_sha256_lf": "3580250ae3fc6aae29ba0e8d0d38cb88c1b9ae235c4aff4981454bbc8910ed22"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/playlistsexchange/RoomPlaylistExchangeController.kt",
+          "source_sha256_lf": "9d87945923d8ed9ed2a1c1b46d95da6a4788f26c8be74aa537effdcc96b172b5"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/playlists/RoomPlaylistRepository.kt",
+          "source_sha256_lf": "ed08bf0afb26417e98ac87658cdf0cd9a639ab4f0adff234fac9067615214bf8"
+        }
+      ],
+      "review_basis": "Complete original predicates, actual parser and native Room assertions, original successful XML and frozen source reviewed independently. The JSON parser and actual JSON controller path compose with the shared normalized Room transaction; duplicate/missing-member integration fixtures use M3U8, not a single all-JSON GUI scenario.",
+      "ungranted_credit": {
+        "AC-095-N": true,
+        "complete_F-095": true,
+        "all_JSON_GUI_or_single_end_to_end_error_scenario": true,
+        "system_URI_grant_revoke": true,
+        "physical_device_audio_performance": true,
+        "candidate_or_release": true
+      }
+    },
+    {
+      "id": "AC-118-E",
+      "feature": "F-118",
+      "status": "passed",
+      "recorded_on": "2026-12-12",
+      "case_conditions": "伪造下载地址、降级、签名不符或未知来源不触发安装。",
+      "verification_kind": "original_controlled_update_metadata_software_error_case",
+      "environment": {
+        "boundary": "Actual ProjectReleaseReader, ProjectPreviewReleaseReader and version comparison, plus actual ProjectUpdateSource with an interceptor.",
+        "Robolectric_API": 26,
+        "real_external_network": false,
+        "install_behavior": "Checking reads metadata only. The explicit later action opens an allowlisted project HTTPS release page with ACTION_VIEW/CATEGORY_BROWSABLE; no APK installation API or intent is invoked.",
+        "physical_watch_or_GUI_test": false
+      },
+      "source_sha": "220be7324e12c6ec2069e842bafd5d8af659e279",
+      "build_sha": "220be7324e12c6ec2069e842bafd5d8af659e279",
+      "tree_sha": "17e8d8cc0cd8eadc502b634170bb76e80ad90ae6",
+      "run_id": 48887096224,
+      "attempt": 1,
+      "report_artifact_id": 16576570911,
+      "reports_sha256": "0b09edc04127483aeb5015299eefca15fe6d6fa910a286ab06e44b4f44f32e56",
+      "report_proof_sha256": "9d5757d68dfea29b527ebabd9516ef953e11c4bc30a7d5a8fc53d1c8600a80dd",
+      "full_pair_proof_sha256": "d689efae0659dba5ac38c18beaf4cebba379666cf94a59f9b113b861ddfc70b0",
+      "XML": [
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.data.about.ProjectReleaseReaderTest.xml",
+          "sha256": "9c5acc83ab3b42bbd4eeadd30dfc867b5abda6d474c73d6afb6df3d57f16d125"
+        },
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.data.about.ProjectPreviewReleaseReaderTest.xml",
+          "sha256": "0372bd3bba8c30e5849766007096d6b1298634529407b4ccf1c2a632597f1394"
+        },
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.data.about.ProjectUpdateCheckTest.xml",
+          "sha256": "fa9e9919ec1c28e7983d711ea39a781e7842ed26221c0381b781936db5f76fdd"
+        },
+        {
+          "member": "app/build/test-results/testWatchAndroidDebugUnitTest/TEST-io.github.onlinemo.meloxwatch.data.about.ProjectUpdateSourceTest.xml",
+          "sha256": "f0b4a2d0f82bda23a762728ef639c766fb027f8929e3d81c77327c1c77804204"
+        }
+      ],
+      "tests": [
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.ProjectReleaseReaderTest",
+          "name": "unknownChannelAndMissingOrDuplicatedAnnouncementAssetsAreRejected",
+          "seconds": "0.04",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.ProjectReleaseReaderTest",
+          "name": "aSecondPackageCannotBeMissingOrHaveAChangedIdentityHashOrCertificate",
+          "seconds": "0.013",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.ProjectReleaseReaderTest",
+          "name": "downgradeOrDifferentCodeForTheSameVersionNeverBecomesAnUpdate",
+          "seconds": "0.013",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.ProjectPreviewReleaseReaderTest",
+          "name": "previewScopeAndCertificateCannotBorrowFormalReleaseIdentity",
+          "seconds": "0.084",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.ProjectPreviewReleaseReaderTest",
+          "name": "fixedMetadataMustMatchTheWatchHashSizeStateAndExactProjectUrl",
+          "seconds": "0.007",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.ProjectPreviewReleaseReaderTest",
+          "name": "repositoryMayBeAbsentButAnExplicitValueMustMatchTheProject",
+          "seconds": "0.003",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.ProjectUpdateCheckTest",
+          "name": "aPreviewCannotDowngradeOrChangeOnlyOneVersionCoordinate",
+          "seconds": "0.002",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.ProjectUpdateSourceTest",
+          "name": "aCatalogRedirectIsUntrustedAndNeverStartsHashOrAssetWork",
+          "seconds": "2.405",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.ProjectUpdateSourceTest",
+          "name": "aPresentMalformedPreviewCannotFallbackToFormalAssetsOrReadTheInstallation",
+          "seconds": "0.05",
+          "result": "SUCCESS"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.ProjectUpdateSourceTest",
+          "name": "constructionMakesNoRequestAndExplicitPreviewChecksOnlyReadTheCatalog",
+          "seconds": "0.047",
+          "result": "SUCCESS"
+        }
+      ],
+      "conditions": [
+        {
+          "condition": "Forged download/release URLs, missing/duplicated assets and a redirected catalog are rejected before providing a usable update result or fetching an APK.",
+          "result": "passed",
+          "methods": [
+            "unknownChannelAndMissingOrDuplicatedAnnouncementAssetsAreRejected",
+            "fixedMetadataMustMatchTheWatchHashSizeStateAndExactProjectUrl",
+            "aCatalogRedirectIsUntrustedAndNeverStartsHashOrAssetWork"
+          ]
+        },
+        {
+          "condition": "Formal and preview downgrades or growth of only one version coordinate cannot become an update.",
+          "result": "passed",
+          "methods": [
+            "downgradeOrDifferentCodeForTheSameVersionNeverBecomesAnUpdate",
+            "aPreviewCannotDowngradeOrChangeOnlyOneVersionCoordinate"
+          ]
+        },
+        {
+          "condition": "Certificate metadata mismatches and changed package/hash identities are rejected against their pinned channel identities.",
+          "result": "passed",
+          "methods": [
+            "aSecondPackageCannotBeMissingOrHaveAChangedIdentityHashOrCertificate",
+            "previewScopeAndCertificateCannotBorrowFormalReleaseIdentity"
+          ]
+        },
+        {
+          "condition": "Unknown repositories/channels and malformed current previews cannot silently fall back to usable assets; source construction sends no request and an explicit check reads only its catalog/validated metadata.",
+          "result": "passed",
+          "methods": [
+            "repositoryMayBeAbsentButAnExplicitValueMustMatchTheProject",
+            "unknownChannelAndMissingOrDuplicatedAnnouncementAssetsAreRejected",
+            "aPresentMalformedPreviewCannotFallbackToFormalAssetsOrReadTheInstallation",
+            "constructionMakesNoRequestAndExplicitPreviewChecksOnlyReadTheCatalog"
+          ]
+        },
+        {
+          "condition": "The production update flow records failures separately and has no installation step. Only an explicit later action can open its allowlisted project web page.",
+          "result": "passed",
+          "source_entries": [
+            "AboutViewModel.checkUpdates",
+            "MainActivity.openProjectPage"
+          ]
+        }
+      ],
+      "source_inputs": [
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/about/ProjectReleaseReaderTest.kt",
+          "source_sha256_lf": "5ce94dcb294487102dc02ea5f68df355c979aafce7d9574d32dfbe9b3826509f"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/about/ProjectPreviewReleaseReaderTest.kt",
+          "source_sha256_lf": "3962d0afcded6ef895d3195a994b22418642c7c9fffbd97650cd16b72ec3dc0f"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/about/ProjectUpdateCheckTest.kt",
+          "source_sha256_lf": "ba77c3458f5f4a410466f0d02165dd12e7b57df450c714d8cc012608d495ae79"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/about/ProjectUpdateSourceTest.kt",
+          "source_sha256_lf": "85dabce200511efc75a727f2ad1a9fc2b3d1dc3ef899fbb0d2ba6f3637f50456"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/about/ProjectReleaseReader.kt",
+          "source_sha256_lf": "f2e2828b8e9514054a227cbf8c40c2a867c31849f964ad438aa6b1bb77d6a9b7"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/about/ProjectPreviewReleaseReader.kt",
+          "source_sha256_lf": "f71050947c7db46c737609e44b5ef217db3966e1370a6f82f6245f41a93c13d8"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/about/ProjectUpdateModels.kt",
+          "source_sha256_lf": "6a5ec4889715162b5c3c7d90c57648141436b9854725b3c7c319c4c816a20d21"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/about/ProjectUpdateSource.kt",
+          "source_sha256_lf": "d9ae04d51138cca9d059934cd44adfe0164a914ea6b611c2df6a99357003c87c"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/about/AboutViewModel.kt",
+          "source_sha256_lf": "0a399cd2cc96210ff246745e3e37e777f25d760019c8a4d37aa6296896899741"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/MainActivity.kt",
+          "source_sha256_lf": "63bdc7de318845a74b6857ecb9d63ad3725b37fb22415daacc5da3b60b6a3a9f"
+        }
+      ],
+      "review_basis": "Complete original predicates, controlled original successful XML, frozen production parser/request/version paths and the explicit browser-only handoff reviewed independently. Certificate rejection concerns trusted release metadata; this record does not claim downloaded-APK cryptographic or physical installation acceptance.",
+      "ungranted_credit": {
+        "AC-118-N": true,
+        "complete_F-118": true,
+        "downloaded_APK_signature_or_install_acceptance": true,
+        "real_network_service_availability": true,
+        "GUI_browser_handoff_or_physical_device_performance": true,
         "candidate_or_release": true
       }
     }

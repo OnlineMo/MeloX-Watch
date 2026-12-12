@@ -334,7 +334,6 @@ import io.github.onlinemo.meloxwatch.ui.library.libraryIssueText
 import io.github.onlinemo.meloxwatch.data.library.LibraryAvailability
 import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
 import io.github.onlinemo.meloxwatch.data.about.ProjectChannels
-import io.github.onlinemo.meloxwatch.data.about.ProjectVersion
 import io.github.onlinemo.meloxwatch.ui.debugmask.DebugRoundMaskFrame
 import io.github.onlinemo.meloxwatch.ui.debugmask.debugRoundMaskRequested
 import io.github.onlinemo.meloxwatch.ui.debugmask.readDebugRoundMask
@@ -1175,10 +1174,7 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun openProjectPage(url: String) {
-        val prefix = "${ProjectChannels.RELEASES_PAGE}/tag/v"
-        val accepted = url == ProjectChannels.SOURCE_PAGE || url == ProjectChannels.RELEASES_PAGE ||
-            (url.startsWith(prefix) && ProjectVersion.parse(url.substring(prefix.length)) != null)
-        if (!accepted) {
+        if (!ProjectChannels.acceptsPage(url)) {
             aboutViewModel.externalUnavailable()
             return
         }

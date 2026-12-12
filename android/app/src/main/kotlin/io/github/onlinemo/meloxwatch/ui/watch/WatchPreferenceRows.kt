@@ -1,6 +1,5 @@
 package io.github.onlinemo.meloxwatch.ui.watch
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -31,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
+import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 
 /** The final Row/Toggle references share one label column and a trailing state indicator. */
 @Composable
@@ -67,6 +68,7 @@ internal fun WatchPreferenceRow(label: String, checked: Boolean, enabled: Boolea
         onClick = { if (enabled && owner?.allowsInput() != false) { actionFeedback(WatchActionFeedbackKind.CLICK); onChange(true) } })
     BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
         .watchHeaderBackdropChanges().background(if (pressed) colors.pressed else colors.surface)
+        .border(1.dp, colors.focus, shape)
         .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier).then(action)) {
         val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
         val gap = watchSpacing(9.dp)
@@ -74,15 +76,20 @@ internal fun WatchPreferenceRow(label: String, checked: Boolean, enabled: Boolea
         val indicatorHeight = watchIconSize(if (switch) 21.dp else 16.dp)
         val position by animateFloatAsState(if (checked) 1f else 0f,
             tween(280, easing = CubicBezierEasing(0.3f, 1.4f, 0.5f, 1f)), label = "preference-toggle-position")
-        val track by animateColorAsState(if (checked) colors.accent else colors.text.copy(alpha = 0.24f),
-            tween(250), label = "preference-toggle-track")
+        // Fixed track colors preserve contrast throughout the thumb's decorative motion.
+        val track = if (checked) colors.accent else colors.focus
         val indicator: @Composable () -> Unit = {
             Canvas(Modifier.size(indicatorWidth, indicatorHeight)) {
                 if (switch) {
-                    drawRoundRect(if (mayUse) track else colors.disabled.copy(alpha = 0.24f), size = size,
+                    val trackColor = if (mayUse) track else colors.surface
+                    drawRoundRect(trackColor, size = size,
                         cornerRadius = CornerRadius(size.height / 2f))
+                    if (!mayUse) drawRoundRect(colors.focus, size = size,
+                        cornerRadius = CornerRadius(size.height / 2f), style = Stroke(1.dp.toPx()))
                     val unit = size.height / 21f
-                    drawCircle(if (mayUse) colors.text else colors.disabled, 8.5f * unit,
+                    val thumb = if (!mayUse) colors.disabled else if (themeContrast(colors.text.toArgb(), trackColor.toArgb()) >= 3.0)
+                        colors.text else colors.background
+                    drawCircle(thumb, 8.5f * unit,
                         center = Offset((10.5f + 15f * position) * unit, size.height / 2f))
                 } else if (checked) {
                     val tick = Path().apply {

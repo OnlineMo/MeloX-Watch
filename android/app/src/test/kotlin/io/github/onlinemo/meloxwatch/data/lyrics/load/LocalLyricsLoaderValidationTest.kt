@@ -59,9 +59,16 @@ class LocalLyricsLoaderValidationTest {
         val opened = fixture.openedUris.size
         assertTrue(loader.validate(request, result))
         assertSame(document, result.document)
-        assertEquals(opened + 1, fixture.openedUris.size)
+        assertEquals(opened + 2, fixture.openedUris.size)
         assertEquals(fixture.openedUris.size, fixture.closedStreams.get())
         assertEquals("original", document.timeline.line(0).text)
+        var reads = 0
+        fixture.streams[input.candidate.uri] = {
+            ByteArrayInputStream(if (++reads == 1) "[00:01]original".toByteArray() else "[00:01]modified".toByteArray())
+        }
+        assertFalse(loader.validate(request, result))
+        assertEquals(2, reads)
+        assertSame(document, result.document)
     }
 
     @Test fun sameSizeTextReplacementAfterDisplayRejectsSoundConfirmationAndLeavesTheShownDocumentIntact(): Unit = runBlocking {
@@ -99,12 +106,17 @@ class LocalLyricsLoaderValidationTest {
 
     @Test fun embeddedConfirmationReliesOnTheVerifiedWholeAudioIdentityAndNeverReparsesTags(): Unit = runBlocking {
         val fixture = LocalLyricsLoadFixture()
-        val request = fixture.request()
+        val request = fixture.request(LyricsLoadSelection.Automatic(siblingScope = LyricsSiblingScope("folder", "Track.mp3")))
         val loader = fixture.loader()
         val result = loaded(loader.load(request))
         val opened = fixture.openedUris.size
         assertTrue(loader.validate(request, result))
         assertEquals(opened, fixture.openedUris.size)
+        fixture.directory = listOf(fixture.audioRow, fixture.sibling("[00:01]new sibling"))
+        assertFalse(loader.validate(request, result))
+        assertEquals(opened, fixture.openedUris.size)
+        fixture.directory = listOf(fixture.audioRow)
+        assertTrue(loader.validate(request, result))
         fixture.audio = fixture.audio.copy(verifiedContentToken = "different-content-proof")
         assertFalse(loader.validate(request, result))
         assertEquals(opened, fixture.openedUris.size)

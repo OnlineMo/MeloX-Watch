@@ -4,7 +4,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,7 +31,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -126,7 +124,7 @@ internal fun WatchPlaybackVolumeRail(
         tween(250, easing = opacityEasing), label = "playback-volume-visibility").value
     if (!open && !showButton && opacity == 0f) return
     val interactive = expanded && enabled && displayed != null
-    val tint = if (open) watchVolumeAccent(colors.accent, colors.text, colors.background) else colors.text
+    val tint = if (!toggleEnabled) colors.disabled else if (open) colors.accent else colors.text
     val buttonInteraction = remember { MutableInteractionSource() }
     val pressed by buttonInteraction.collectIsPressedAsState()
     val buttonFocused by buttonInteraction.collectIsFocusedAsState()
@@ -134,15 +132,12 @@ internal fun WatchPlaybackVolumeRail(
     val sliderFocused by sliderInteraction.collectIsFocusedAsState()
     val callbacks by rememberUpdatedState(VolumeRailCallbacks(onBegin, onDrag, onRelease, onCancel, onSetProgress))
     val shape = RoundedCornerShape(disc / 2f)
-    val rim = remember(colors.text) { Brush.linearGradient(
-        0f to colors.text.copy(alpha = 0.55f), 0.32f to colors.text.copy(alpha = 0.06f),
-        0.66f to colors.text.copy(alpha = 0.05f), 1f to colors.text.copy(alpha = 0.34f)) }
     // Only the capsule changes height. Closing withdraws input immediately while its drawing fades.
     Box(modifier.width(48.dp).height(maxOf(48.dp, actualHeight + visualTop))
         .graphicsLayer { alpha = opacity }) {
         Box(Modifier.absoluteOffset(visualLeft, visualTop).width(disc).height(actualHeight).clip(shape)
-            .background(colors.text.copy(alpha = if (pressed) 0.26f else 0.11f))
-            .border(BorderStroke(0.75.dp, rim), shape))
+            .background(if (pressed) colors.pressed else colors.surface)
+            .border(1.dp, colors.focus, shape))
         Box(Modifier.size(48.dp).clip(CircleShape)
             .then(if (buttonFocused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier)
             .semantics { contentDescription = toggleLabel }
@@ -213,7 +208,7 @@ internal fun WatchPlaybackVolumeRail(
             val bottom = size.height - top
             val center = size.width / 2f + if (round) 3.5.dp.toPx() else 0f
             val stroke = 6.dp.toPx()
-            drawLine(colors.text.copy(alpha = 0.22f), Offset(center, top), Offset(center, bottom),
+            drawLine(colors.focus, Offset(center, top), Offset(center, bottom),
                 strokeWidth = stroke, cap = StrokeCap.Round)
             displayed?.let { current ->
                 val end = Offset(center, bottom - (bottom - top) * current.toFloat())

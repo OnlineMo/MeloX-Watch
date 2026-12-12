@@ -7,6 +7,7 @@ import io.github.onlinemo.meloxwatch.data.lyrics.LocalLyricsParser
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsClockMapping
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsEncodingChoice
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsLimits
+import io.github.onlinemo.meloxwatch.data.lyrics.LyricsMemoryOwner
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsTranslationMatcher
 import io.github.onlinemo.meloxwatch.data.lyrics.LyricsUserOffset
 import io.github.onlinemo.meloxwatch.data.lyrics.active.LocalLyricsContext
@@ -265,26 +266,71 @@ class LyricsEntryViewModelTest {
             runCurrent()
             assertEquals(1, fixture.loads)
             val before = fixture.vm.uiState.value
+            val document = (before.content as LyricsPageContent.Ready).document
             assertTrue(before.canChoose)
             assertNotNull(fixture.vm.mediaClock.value)
             fixture.vm.onHidden()
             runCurrent()
             val hiddenReads = fixture.playback.clockReads
+            val hiddenWork = Triple(fixture.loads, fixture.contextValidations, fixture.sourceValidations)
             advanceTimeBy(5_000L)
             runCurrent()
             assertEquals(hiddenReads, fixture.playback.clockReads)
+            assertEquals(hiddenWork, Triple(fixture.loads, fixture.contextValidations, fixture.sourceValidations))
             assertNull(fixture.vm.mediaClock.value)
             assertFalse(fixture.vm.uiState.value.canChoose)
             fixture.vm.onVisible(LyricsEntrySurface.PAGE)
             runCurrent()
-            assertEquals(2, fixture.loads)
+            assertEquals(1, fixture.loads)
+            assertSame(document, (fixture.vm.uiState.value.content as LyricsPageContent.Ready).document)
+            assertEquals(hiddenWork.second + 1, fixture.contextValidations)
+            assertEquals(hiddenWork.third + 1, fixture.sourceValidations)
             assertEquals(before.identity, fixture.vm.uiState.value.identity)
             assertEquals(before.documentId, fixture.vm.uiState.value.documentId)
             assertTrue(fixture.vm.uiState.value.canChoose)
             assertTrue(fixture.playback.dispatched.isEmpty())
+            fixture.vm.onHidden()
+            fixture.vm.onHidden()
+            runCurrent()
+            val otherOwner = checkNotNull(fixture.memory.acquire(Any()))
+            try {
+                assertNull(otherOwner.takeCached())
+                assertNull(fixture.memory.acquire(fixture.vm))
+            } finally { otherOwner.close() }
+            fixture.vm.onVisible(LyricsEntrySurface.PAGE)
+            runCurrent()
+            assertEquals(2, fixture.loads)
+            val afterEviction = (fixture.vm.uiState.value.content as LyricsPageContent.Ready).document
+            assertTrue(afterEviction !== document)
+
+            fixture.vm.onHidden()
+            runCurrent()
+            fixture.automaticText = "[00:01]replacement\n[00:02]second"
+            fixture.vm.onVisible(LyricsEntrySurface.PAGE)
+            runCurrent()
+            assertEquals(3, fixture.loads)
+            val replacement = (fixture.vm.uiState.value.content as LyricsPageContent.Ready).document
+            assertTrue(replacement !== afterEviction)
+            assertEquals("replacement", replacement.timeline.line(0).text)
+            fixture.vm.onHidden()
+            runCurrent()
+            fixture.automaticText = null
+            fixture.vm.onVisible(LyricsEntrySurface.PAGE)
+            runCurrent()
+            assertEquals(4, fixture.loads)
+            assertEquals(LyricsPageContent.Missing, fixture.vm.uiState.value.content)
+            fixture.vm.onHidden()
+            runCurrent()
+            fixture.automaticText = "[00:01]restored"
+            fixture.vm.onVisible(LyricsEntrySurface.PAGE)
+            runCurrent()
+            assertEquals(5, fixture.loads)
+            assertEquals("restored", (fixture.vm.uiState.value.content as LyricsPageContent.Ready).document.timeline.line(0).text)
         } finally {
             fixture.vm.close()
             runCurrent()
+            val afterClose = checkNotNull(fixture.memory.acquire(fixture.vm))
+            try { assertNull(afterClose.takeCached()) } finally { afterClose.close() }
         }
     }
 
@@ -646,6 +692,16 @@ class LyricsEntryViewModelTest {
             val translationRequest = fixture.requests[1]
             assertTrue(primaryRequest.maxAccountedBytes < LyricsLimits.ACCOUNTED_BYTES)
             assertTrue(translationRequest.maxAccountedBytes in 1L..400_000L)
+            val before = fixture.vm.uiState.value.content as LyricsPageContent.Ready
+            fixture.vm.onHidden()
+            runCurrent()
+            fixture.vm.onVisible(LyricsEntrySurface.PAGE)
+            runCurrent()
+            val warm = fixture.vm.uiState.value.content as LyricsPageContent.Ready
+            assertEquals(2, fixture.requests.size)
+            assertSame(before.document, warm.document)
+            assertSame(before.translation, warm.translation)
+            assertEquals(2, fixture.sourceValidations)
             fixture.translationExceedsBudget = true
             fixture.vm.retry()
             runCurrent()
@@ -654,6 +710,38 @@ class LyricsEntryViewModelTest {
             assertEquals(LyricsLoadIssue.MEMORY_LIMIT, state.translationFailure?.issue)
             assertNull((state.content as LyricsPageContent.Ready).translation)
             assertTrue(fixture.playback.dispatched.isEmpty())
+            fixture.vm.onHidden()
+            runCurrent()
+            fixture.translationExceedsBudget = false
+            fixture.vm.onVisible(LyricsEntrySurface.PAGE)
+            runCurrent()
+            assertEquals(6, fixture.requests.size)
+            assertTrue((fixture.vm.uiState.value.content as LyricsPageContent.Ready).document !==
+                (state.content as LyricsPageContent.Ready).document)
+            fixture.vm.onHidden()
+            runCurrent()
+            val resolutions = fixture.documents.resolutions
+            val validations = fixture.sourceValidations
+            fixture.documents.resolutionIssue = LyricsLoadIssue.PERMISSION_REVOKED
+            fixture.vm.onVisible(LyricsEntrySurface.PAGE)
+            runCurrent()
+            val revoked = fixture.vm.uiState.value
+            assertEquals(resolutions + 2, fixture.documents.resolutions)
+            assertEquals(validations + 1, fixture.sourceValidations)
+            assertEquals(7, fixture.requests.size)
+            assertEquals("automatic", (revoked.content as LyricsPageContent.Ready).document.timeline.line(0).text)
+            assertEquals(LyricsLoadIssue.PERMISSION_REVOKED, revoked.translationFailure?.issue)
+            assertNull(revoked.failure)
+            assertNull((revoked.content as LyricsPageContent.Ready).translation)
+            fixture.documents.resolutionIssue = null
+            fixture.vm.retry()
+            runCurrent()
+            assertNotNull((fixture.vm.uiState.value.content as LyricsPageContent.Ready).translation)
+            fixture.vm.onHidden()
+            runCurrent()
+            fixture.vm.leave()
+            val afterLeave = checkNotNull(fixture.memory.acquire(fixture.vm))
+            try { assertNull(afterLeave.takeCached()) } finally { afterLeave.close() }
         } finally {
             fixture.vm.close()
             runCurrent()
@@ -765,6 +853,7 @@ private class EntryFixture(scope: CoroutineScope, private val dispatcher: Corout
     val documents = EntryDocuments()
     val playback = EntryPlayback(queues)
     val authority = LyricsLoadAuthority()
+    val memory = LyricsMemoryOwner()
     var loads = 0
     var contextValidations = 0
     var sourceValidations = 0
@@ -816,7 +905,10 @@ private class EntryFixture(scope: CoroutineScope, private val dispatcher: Corout
         },
         validate = { request, loaded ->
             sourceValidations++
-            authority.isCurrent(request) && loaded.binding == request.binding
+            val input = (request.selection as? LyricsLoadSelection.TextDocument)?.input
+            val text = if (input == null) automaticText else documents.text
+            authority.isCurrent(request) && loaded.binding == request.binding && loaded.audio == audio &&
+                text != null && entrySha256(text.toByteArray()) == loaded.source.contentSha256
         },
         playback = playback,
         libraryChanges = merge(libraryNotifications,
@@ -824,6 +916,7 @@ private class EntryFixture(scope: CoroutineScope, private val dispatcher: Corout
         translationMatcher = LyricsTranslationMatcher(LyricsLimits(), dispatcher),
         scopeOverride = scope,
         awaitDisplayFrame = {},
+        memoryOwner = memory,
     )
 }
 
@@ -832,6 +925,8 @@ private class EntryDocuments : LyricsDocuments {
     var prepared = 0
     var pins = 0
     var releases = 0
+    var resolutions = 0
+    var resolutionIssue: LyricsLoadIssue? = null
     val text = "[00:01]chosen\n[00:02]chosen second"
     private fun input(generation: Long): LyricsDocumentInput {
         val source = LocalSourceSpec("manual-source", LocalSourceKind.DOCUMENT, URI)
@@ -848,6 +943,8 @@ private class EntryDocuments : LyricsDocuments {
     }
 
     override suspend fun resolve(association: LyricsAssociation, generation: Long): LyricsDocumentInput {
+        resolutions++
+        resolutionIssue?.let { throw LyricsDocumentResolutionException(it) }
         if (association.documentId == "bad") throw LyricsDocumentResolutionException(LyricsLoadIssue.PERMISSION_REVOKED)
         return input(generation).copy(expectedContentSha256 = association.confirmedContentSha256)
     }

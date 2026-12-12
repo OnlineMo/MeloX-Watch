@@ -633,7 +633,7 @@ function LyricsPage({ active }: { active: boolean }) {
   const a = anchor / H;
   const padTop = Math.max(anchor, 28);
   const padBottom = Math.max(H - anchor, 44);
-  const stride = fs * 1.2 + 16 + (st.showRoma ? Math.max(fs * st.romaScale, 9) * 1.2 + 2 : 0) + (st.showTrans ? 13 : 0);
+  const stride = fs * 1.2 + 16 + (st.showRoma ? Math.max(fs * st.romaScale, 9) * 1.2 + 2 : 0) + (st.showTrans ? fs * 0.7 * 1.2 + 1 : 0);
 
   const targetTop = (i: number) => {
     const el = lineRefs.current[i];

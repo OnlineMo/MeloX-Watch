@@ -426,11 +426,11 @@ private fun WatchLyricsStatusPage(
     val configuration = LocalConfiguration.current
     val window = LocalWindowInfo.current.containerSize
     val round = protectsPhysicalRoundBounds(screenShape, configuration.isScreenRound)
-    val title = stringResource(when (content) {
-        LyricsPageContent.Loading -> R.string.lyrics_loading
-        is LyricsPageContent.Failed -> R.string.lyrics_status_failed
-        else -> R.string.lyrics_status_missing
-    })
+    val title = when (content) {
+        LyricsPageContent.Loading -> null
+        is LyricsPageContent.Failed -> stringResource(R.string.lyrics_status_failed)
+        else -> stringResource(R.string.lyrics_status_missing)
+    }
     val detail = when (content) {
         LyricsPageContent.Loading -> null
         LyricsPageContent.Missing -> identity?.let { stringResource(if (it.trackKey.providerId == "local")
@@ -488,7 +488,9 @@ private fun WatchLyricsStatusPage(
                             onScrollToTop = { if (visible) state.listState.requestScrollToItem(0) }, visible = visible)
                     }
                 }
-                item(key = "lyrics:status-body") {
+                // Acquisition has no result yet. Keep the player background and navigation steady
+                // instead of presenting absence, a failure or a loading body while IO is pending.
+                if (title != null) item(key = "lyrics:status-body") {
                     Column(Modifier.width(bodyWidth), horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(watchSpacing(5.dp))) {
                         WatchSymbol(WatchGlyph.LYRICS, colors.secondary, Modifier.size(watchSpacing(30.dp)))
@@ -535,7 +537,7 @@ private fun LyricsContext(
     statusLabel: String?,
 ) {
     val message = when (content) {
-        LyricsPageContent.Loading -> R.string.lyrics_loading
+        LyricsPageContent.Loading -> null
         LyricsPageContent.Missing -> R.string.lyrics_missing
         is LyricsPageContent.Failed -> when (content.reason) {
             LyricsPageFailure.PERMISSION_REQUIRED -> R.string.lyrics_permission_required
@@ -550,7 +552,7 @@ private fun LyricsContext(
             LyricsKind.SYNCHRONIZED -> if (browsing) R.string.lyrics_browsing else R.string.lyrics_following
         }
     }
-    WatchText(if (content is LyricsPageContent.Ready) stringResource(message)
+    if (message != null) WatchText(if (content is LyricsPageContent.Ready) stringResource(message)
         else statusLabel ?: stringResource(message), Modifier.fillMaxWidth(), primary = true,
         error = content is LyricsPageContent.Failed)
     if (content is LyricsPageContent.Ready) {
