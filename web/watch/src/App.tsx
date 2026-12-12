@@ -211,6 +211,11 @@ export default function App() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <a className="stage-btn min-h-11 no-underline" href="https://github.com/OnlineMo/MeloX-Watch/releases/download/preview-0.0.1/MeloX-Watch-preview.apk"
+            target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" aria-label="下载手表 APK">
+            <Icon name="download" size={16} />
+            <span>下载手表 APK</span>
+          </a>
           <a className="stage-btn no-underline" href="https://github.com/OnlineMo/MeloX-Watch" target="_blank"
             rel="noopener noreferrer" referrerPolicy="no-referrer" aria-label="GitHub 仓库">GitHub</a>
           <div className="seg" role="group" aria-label="显示的屏幕形状">
