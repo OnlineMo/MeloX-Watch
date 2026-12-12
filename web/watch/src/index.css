@@ -5,6 +5,13 @@
   --l2: rgba(235, 235, 245, 0.62);
   --l3: rgba(235, 235, 245, 0.36);
   --card: rgba(255, 255, 255, 0.13);
+  --control-surface: #212121;
+  --control-raised: #2b2b2b;
+  --control-pressed: #3a3a3a;
+  --control-text: #ffffff;
+  --control-secondary: #c7c7cc;
+  --control-disabled: #adadad;
+  --control-outline: #8a8a8a;
   --stage: #ebeae6;
   --ink: #1d1d1f;
   --ink2: #5d5d62;
@@ -109,6 +116,9 @@ kbd {
 }
 .mx-watch button {
   cursor: pointer;
+}
+.mx-watch button:disabled {
+  cursor: default;
 }
 .mx-watch button:focus-visible,
 .mx-watch [role="slider"]:focus-visible {
@@ -274,11 +284,10 @@ kbd {
   place-items: center;
   flex: none;
   border-radius: 999px;
-  color: #fff;
-  background: rgba(255, 255, 255, 0.11);
-  -webkit-backdrop-filter: blur(10px) saturate(1.6);
-  backdrop-filter: blur(10px) saturate(1.6);
-  box-shadow: inset 0 0.5px 0.5px rgba(255, 255, 255, 0.28), 0 3px 10px rgba(0, 0, 0, 0.22);
+  color: var(--control-text);
+  /* Material and its inner edge stay readable when artwork or blur settings change. */
+  background: var(--control-surface);
+  box-shadow: inset 0 0 0 1px var(--control-outline), 0 3px 10px rgba(0, 0, 0, 0.22);
   transition: transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1), background 0.15s, color 0.2s;
 }
 .mx-glass::before {
@@ -300,12 +309,18 @@ kbd {
   pointer-events: none;
 }
 /* .glassEffect(.regular.interactive())：按下时放大并提亮 */
-.mx-glass:active {
+.mx-glass:active:not(:disabled) {
   transform: scale(1.12);
-  background: rgba(255, 255, 255, 0.26);
+  background: var(--control-pressed);
 }
 .mx-glass[data-on="true"] {
   color: var(--accent);
+}
+.mx-glass[data-on="true"]:active:not(:disabled) {
+  background: var(--control-surface);
+}
+.mx-glass:disabled {
+  color: var(--control-disabled);
 }
 
 /* ───────────────────────── Navigation layers ───────────────────────── */
@@ -547,27 +562,48 @@ kbd {
   margin: 0 var(--pad) 4px;
   padding: 8px var(--rowpad);
   border-radius: 19px;
-  background: var(--card);
+  background: var(--control-surface);
+  color: var(--control-text);
+  box-shadow: inset 0 0 0 1px var(--control-outline);
   text-align: left;
   transition: filter 0.15s, background 0.15s;
   will-change: transform;
 }
-button.mx-row:active {
-  filter: brightness(1.5);
+button.mx-row:active:not(:disabled) {
+  background: var(--control-pressed);
+  filter: none;
 }
 .mx-row.plain {
-  background: transparent;
+  background: var(--control-surface);
   min-height: 56px;
   margin-bottom: 4.5px;
   gap: 8px;
   border-radius: 14px;
 }
-button.mx-row.plain:active {
-  background: rgba(255, 255, 255, 0.1);
+button.mx-row.plain:active:not(:disabled) {
+  background: var(--control-pressed);
   filter: none;
 }
-.mx-row.dim {
-  opacity: 0.45;
+.mx-row.dim,
+.mx-row:disabled {
+  color: var(--control-disabled);
+}
+.mx-row.dim .t,
+.mx-row.dim .s,
+.mx-row.dim .mx-row-val,
+.mx-row.dim .mx-row-ic,
+.mx-row.dim .acc,
+.mx-row.dim .chev,
+.mx-row:disabled .t,
+.mx-row:disabled .s,
+.mx-row:disabled .mx-row-val,
+.mx-row:disabled .mx-row-ic,
+.mx-row:disabled .acc,
+.mx-row:disabled .chev {
+  color: var(--control-disabled);
+}
+button.mx-row:active:not(:disabled) .t.acc {
+  color: var(--control-text);
 }
 .mx-row-ic {
   flex: none;
@@ -600,7 +636,7 @@ button.mx-row.plain:active {
 .mx-row-tx .s {
   font-size: 14px;
   line-height: 17px;
-  color: var(--l2);
+  color: var(--control-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -608,12 +644,12 @@ button.mx-row.plain:active {
 .mx-row-val {
   flex: none;
   font-size: 14px;
-  color: var(--l2);
+  color: var(--control-secondary);
   font-variant-numeric: tabular-nums;
 }
 .mx-row .chev {
   flex: none;
-  color: var(--l3);
+  color: var(--control-secondary);
 }
 .mx-row-no {
   flex: none;
@@ -621,7 +657,7 @@ button.mx-row.plain:active {
   display: grid;
   place-items: center;
   font-size: 14px;
-  color: var(--l2);
+  color: var(--control-secondary);
   font-variant-numeric: tabular-nums;
 }
 
@@ -684,7 +720,7 @@ button.mx-row.plain:active {
   width: 36px;
   height: 21px;
   border-radius: 11px;
-  background: rgba(255, 255, 255, 0.24);
+  background: var(--control-outline);
   transition: background 0.25s;
 }
 .mx-toggle::after {
@@ -705,6 +741,15 @@ button.mx-row.plain:active {
 .mx-toggle[data-on="true"]::after {
   transform: translateX(15px);
 }
+.mx-row.dim .mx-toggle,
+.mx-row:disabled .mx-toggle {
+  background: var(--control-surface);
+  box-shadow: inset 0 0 0 1px var(--control-outline);
+}
+.mx-row.dim .mx-toggle::after,
+.mx-row:disabled .mx-toggle::after {
+  background: var(--control-disabled);
+}
 
 /* watchOS Slider：− | 进度 | ＋ */
 .mx-slider {
@@ -714,14 +759,21 @@ button.mx-row.plain:active {
   height: 44px;
   margin: 0 var(--pad) 4px;
   border-radius: 19px;
-  background: var(--card);
+  background: var(--control-surface);
+  color: var(--control-text);
+  box-shadow: inset 0 0 0 1px var(--control-outline);
   overflow: hidden;
   will-change: transform;
-  transition: opacity 0.2s;
+  transition: background 0.2s;
 }
 .mx-slider[data-disabled] {
-  opacity: 0.4;
-  pointer-events: none;
+  color: var(--control-disabled);
+}
+.mx-slider[data-disabled] .trk {
+  cursor: default;
+}
+.mx-slider[data-disabled] .trk i {
+  background: var(--control-disabled);
 }
 .mx-slider > button {
   flex: none;
@@ -729,8 +781,8 @@ button.mx-row.plain:active {
   display: grid;
   place-items: center;
 }
-.mx-slider > button:active {
-  background: rgba(255, 255, 255, 0.14);
+.mx-slider > button:active:not(:disabled) {
+  background: var(--control-pressed);
 }
 .mx-slider .trk {
   position: relative;
@@ -751,7 +803,7 @@ button.mx-row.plain:active {
 }
 .mx-slider .trk::before {
   right: 0;
-  background: rgba(255, 255, 255, 0.22);
+  background: var(--control-outline);
 }
 .mx-slider .trk i {
   background: var(--accent);
@@ -815,8 +867,13 @@ button.mx-row.plain:active {
   color: var(--accent) !important;
   white-space: nowrap;
 }
-.mx-cap:active {
+.mx-cap:active:not(:disabled) {
   transform: scale(1.04);
+  /* Accent labels need the neutral surface even during a press. */
+  background: var(--control-surface);
+}
+.mx-cap:disabled {
+  color: var(--control-disabled) !important;
 }
 
 /* Search */
@@ -860,11 +917,16 @@ button.mx-row.plain:active {
   height: 30px;
   padding: 0 12px;
   border-radius: 15px;
-  background: var(--card);
+  background: var(--control-surface);
+  color: var(--control-text);
+  box-shadow: inset 0 0 0 1px var(--control-outline);
   font-size: 14px;
 }
-.mx-chip:active {
-  filter: brightness(1.5);
+.mx-chip:active:not(:disabled) {
+  background: var(--control-pressed);
+}
+.mx-chip:disabled {
+  color: var(--control-disabled);
 }
 
 /* Large cards */
@@ -1148,7 +1210,7 @@ button.mx-row.plain:active {
   position: absolute !important;
 }
 .mx-pl-play {
-  background: rgba(255, 255, 255, 0.17);
+  background: var(--control-raised);
 }
 .mx-pl-play svg[data-play="true"] {
   transform: translateX(2.5%);
@@ -1347,11 +1409,11 @@ button.mx-row.plain:active {
   margin-right: 0.36em;
 }
 .mx-ly-trans {
-  margin-top: 3px;
+  margin-top: 1px;
   font-family: var(--wfont);
-  font-weight: 700;
-  font-size: 13.5px;
-  line-height: 1.25;
+  font-weight: 400;
+  font-size: calc(var(--ly-fs, 18px) * 0.7);
+  line-height: 1.2;
   color: rgba(255, 255, 255, 0.7);
 }
 .mx-ly-line[data-on="true"] .mx-ly-trans {
@@ -1887,16 +1949,8 @@ button.mx-ccb:active {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-.mx-screen[data-lp] .mx-glass {
-  background: #1a1a1a;
-  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.14);
-}
 .mx-screen[data-lp] .mx-glass::before {
   display: none;
-}
-.mx-screen[data-lp] .mx-pl-play {
-  background: #262626;
-  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.18);
 }
 /* 播放器背景改为纯黑 */
 .mx-screen[data-lp] .mx-npbg img,
@@ -2100,7 +2154,7 @@ button.mx-ccb:active {
 .mx-volrail .ic { left: -7px; top: -7px; width: 48px; height: 48px; background: none; }
 .mx-volrail .lvl { left: -7px; top: 41px; bottom: 11px; width: 48px; }
 .mx-volrail .lvl::before { display: none; }
-.mx-volrail .lvl .track { position: absolute; left: 21px; top: 6px; bottom: 6px; width: 6px; border-radius: 3px; background: rgba(255,255,255,.22); }
+.mx-volrail .lvl .track { position: absolute; left: 21px; top: 6px; bottom: 6px; width: 6px; border-radius: 3px; background: var(--control-outline); }
 .mx-volrail .lvl .track i { left: 0; bottom: 0; width: 6px; }
 .mx-volrail .lvl .track i::after { content: ""; position: absolute; left: -1px; top: -4px; width: 8px; height: 8px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1.5px rgba(0,0,0,.6); }
 .mx-volrail[data-round="true"] { right: calc(var(--sw) * .1355 + 4px); top: calc(var(--sw) * .1575 + 2.8px); width: 32px; height: 32px; border-radius: 16px; }
@@ -2731,10 +2785,6 @@ button.mx-ccb:active {
 .mx-screen[data-blur-off] * {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
-}
-.mx-screen[data-blur-off] .mx-glass {
-  background: #1a1a1a;
-  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.14);
 }
 .mx-screen[data-blur-off] .mx-glass::before {
   display: none;

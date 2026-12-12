@@ -140,7 +140,7 @@ private fun WatchSettingSliderControl(title: String, text: String, value: Float,
             val start = Offset(radius, size.height / 2f)
             val end = Offset((size.width - radius).coerceAtLeast(radius), start.y)
             val fraction = (bounded - range.start) / (range.endInclusive - range.start)
-            drawLine(colors.text.copy(alpha = 0.22f), start, end, 5.dp.toPx(), StrokeCap.Round)
+            drawLine(colors.focus, start, end, 5.dp.toPx(), StrokeCap.Round)
             if (fraction > 0f) drawLine(if (mayUse) colors.accent else colors.disabled, start,
                 Offset(start.x + (end.x - start.x) * fraction, start.y), 5.dp.toPx(), StrokeCap.Round)
         }
@@ -151,8 +151,9 @@ private fun WatchSettingSliderControl(title: String, text: String, value: Float,
         mayUse && bounded > range.start) { updateValue(current - step); commit() } }
     val increase: @Composable () -> Unit = { WatchSliderStep("$title, $higher", WatchGlyph.PLUS,
         mayUse && bounded < range.endInclusive) { updateValue(current + step); commit() } }
-    BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(watchSpacing(19.dp)))
-        .watchHeaderBackdropChanges().background(colors.surface)) {
+    val shape = RoundedCornerShape(watchSpacing(19.dp))
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(shape)
+        .watchHeaderBackdropChanges().background(colors.surface).border(1.dp, colors.focus, shape)) {
         val availableWidth = maxWidth
         if (availableWidth >= 144.dp) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             decrease(); track(Modifier.weight(1f)); increase()

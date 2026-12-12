@@ -1048,7 +1048,7 @@
       "normal_acceptance": "AC-095-N",
       "error_acceptance": "AC-095-E",
       "implementation_status": "in_progress",
-      "acceptance_status": "not_run"
+      "acceptance_status": "in_progress"
     },
     {
       "id": "F-096",
@@ -1301,7 +1301,7 @@
       "normal_acceptance": "AC-118-N",
       "error_acceptance": "AC-118-E",
       "implementation_status": "in_progress",
-      "acceptance_status": "not_run"
+      "acceptance_status": "in_progress"
     },
     {
       "id": "F-119",

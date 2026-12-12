@@ -153,14 +153,18 @@ class LocalLyricsLoader internal constructor(
             if (!sameAudio(audio, loaded.audio)) return false
             val input = when (val selection = request.selection) {
                 is LyricsLoadSelection.TextDocument -> selection.input
-                is LyricsLoadSelection.Automatic -> selection.associatedDocument ?: if (
-                    loaded.source.origin == LyricsSourceOrigin.SAME_NAME_LRC && selection.siblingScope != null
-                ) {
+                is LyricsLoadSelection.Automatic -> selection.associatedDocument ?: if (selection.siblingScope != null) {
                     val match = siblings.resolve(audio, selection.siblingScope) { checkCurrent(request) }
-                    val candidate = match.candidate ?: return false
-                    if (match.status != LyricsSiblingStatus.MATCHED) return false
-                    LyricsDocumentInput(candidate.objectId, request.binding.sourceGeneration, audio.source.spec,
-                        candidate, requirePersistedRead = audio.source.grant.persistedRead == ObservedCapability.AVAILABLE)
+                    if (loaded.source.origin == LyricsSourceOrigin.SAME_NAME_LRC) {
+                        val candidate = match.candidate ?: return false
+                        if (match.status != LyricsSiblingStatus.MATCHED) return false
+                        LyricsDocumentInput(candidate.objectId, request.binding.sourceGeneration, audio.source.spec,
+                            candidate, requirePersistedRead = audio.source.grant.persistedRead == ObservedCapability.AVAILABLE)
+                    } else {
+                        // A newly available LRC supersedes cached embedded text under automatic priority.
+                        if (match.candidate != null || match.status != loaded.siblingStatus) return false
+                        null
+                    }
                 } else null
                 is LyricsLoadSelection.Embedded -> null
             }
@@ -179,6 +183,17 @@ class LocalLyricsLoader internal constructor(
                 }
                 if (actual.sha256 != loaded.source.contentSha256 ||
                     input.expectedContentSha256?.let { it != actual.sha256 } == true) return false
+                val nativeToken = input.candidate.providerContentToken?.takeUnless { it.startsWith("sha256:") }
+                if (nativeToken == null) {
+                    // A cached document grants no content proof. Weak sources still need two equal
+                    // complete reads; only the immutable parsed objects are reused after validation.
+                    val proof = io.read { signal ->
+                        opener.open(input.candidate.uri, signal).use { opened ->
+                            textRead.fingerprint(opened.input, declaredSize(input.candidate.sizeBytes, opened.declaredSizeBytes), signal, caller)
+                        }
+                    }
+                    if (proof.sha256 != actual.sha256 || proof.sizeBytes != actual.sizeBytes) return false
+                }
                 verifyDocument(before.source, input.candidate)
                 val after = observeDocument(input)
                 if (before.identity != after.identity || before.source != after.source || before.root.objectId != after.root.objectId ||

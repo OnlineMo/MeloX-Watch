@@ -9,7 +9,6 @@ import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeIcons
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,7 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -92,9 +91,11 @@ object WatchPalette {
 }
 
 @Composable
-private fun Modifier.watchRowSurface(color: Color, cornerRadius: Dp, outline: Color? = null): Modifier {
+private fun Modifier.watchRowSurface(color: Color, cornerRadius: Dp): Modifier {
+    val colors = LocalWatchThemeColors.current
     val shape = RoundedCornerShape(cornerRadius)
-    return watchHeaderBackdropChanges().background(color).then(if (outline == null) Modifier else Modifier.border(1.dp, outline, shape))
+    // Validated theme colors keep a visible inner edge against arbitrary artwork.
+    return watchHeaderBackdropChanges().background(color).border(1.dp, colors.focus, shape)
 }
 
 @Composable
@@ -298,7 +299,7 @@ fun WatchNavigationRow(
                     WatchSymbol(glyph, if (enabled) colors.accent else colors.disabled, Modifier.size(watchIconSize(20.dp)))
                 }
                 labelText(Modifier.weight(1f))
-                if (disclosure) WatchSymbol(WatchGlyph.CHEVRON, if (enabled) colors.text.copy(alpha = 0.36f) else colors.disabled,
+                if (disclosure) WatchSymbol(WatchGlyph.CHEVRON, if (enabled) colors.secondary else colors.disabled,
                     Modifier.size(disclosureSize))
             }
         } else {
@@ -370,7 +371,7 @@ fun WatchContentRow(
         onLongClick = { if (enabled && itemInteraction?.allowsInput() != false) onLongClick() }, onClick = click)
     BoxWithConstraints(
         modifier.fillMaxWidth().heightIn(min = if (plain) watchControlSize(56.dp) else watchRowMinimum()).clip(shape)
-            .watchRowSurface(if (pressed) colors.pressed else if (plain) Color.Transparent else if (primary) colors.raised else colors.surface, cornerRadius)
+            .watchRowSurface(if (pressed) colors.pressed else if (primary) colors.raised else colors.surface, cornerRadius)
             .then(if (focused || selected == true) Modifier.border(2.dp,
                 if (focused) colors.focus else colors.accent, shape) else Modifier).then(selection).then(action),
     ) {
@@ -474,9 +475,9 @@ fun WatchCircleButton(
     val focused = if (drawingOnly) false else interaction.collectIsFocusedAsState().value
     val diameter = visualSize ?: watchSpacing(if (emphasized) 46.dp else
         if (glyph == WatchGlyph.PREVIOUS || glyph == WatchGlyph.NEXT || !LocalConfiguration.current.isScreenRound) 34.dp else 32.dp)
-    val rim = remember(colors.text) { Brush.linearGradient(
-        0f to colors.text.copy(alpha = 0.55f), 0.32f to colors.text.copy(alpha = 0.06f),
-        0.66f to colors.text.copy(alpha = 0.05f), 1f to colors.text.copy(alpha = 0.34f)) }
+    val surface = if (pressed) colors.pressed else if (emphasized) colors.raised else colors.surface
+    val requestedIcon = (if (enabled) iconColor ?: colors.text else colors.disabled).compositeOver(surface)
+    val foreground = if (themeContrast(requestedIcon.toArgb(), surface.toArgb()) >= 3.0) requestedIcon else colors.text
     // The reference's visible discs sit inside independent, accessible touch areas.
     Box(
         modifier.size(maxOf(48.dp, size, diameter)).clip(CircleShape)
@@ -487,11 +488,11 @@ fun WatchCircleButton(
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.absoluteOffset(visualOffset.x, visualOffset.y).size(diameter).clip(CircleShape)
-            .background(colors.text.copy(alpha = if (pressed) 0.26f else if (emphasized) 0.17f else 0.11f))
-            .border(BorderStroke(watchSpacing(0.75.dp), rim), CircleShape)
+            .background(surface)
+            .border(1.dp, colors.focus, CircleShape)
             .then(if (focused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier),
             contentAlignment = Alignment.Center) {
-            WatchSymbol(glyph, if (enabled) iconColor ?: colors.text else colors.disabled,
+            WatchSymbol(glyph, foreground,
                 Modifier.size(watchIconSize(if (emphasized) 19.5.dp else
                     if (glyph == WatchGlyph.PREVIOUS || glyph == WatchGlyph.NEXT) 15.dp else 16.dp)))
         }

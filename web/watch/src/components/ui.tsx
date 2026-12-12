@@ -123,6 +123,7 @@ export function Glass({
   label,
   className,
   on,
+  disabled = false,
   children,
 }: {
   icon?: string;
@@ -131,10 +132,11 @@ export function Glass({
   label: string;
   className?: string;
   on?: boolean;
+  disabled?: boolean;
   children?: ReactNode;
 }) {
   return (
-    <button type="button" className={`mx-glass ${className ?? ""}`} data-on={on || undefined} aria-label={label} title={label} onClick={onClick}>
+    <button type="button" className={`mx-glass ${className ?? ""}`} data-on={on || undefined} aria-label={label} title={label} disabled={disabled} onClick={onClick}>
       {icon && <Icon name={icon} size={size} />}
       {children}
     </button>
@@ -254,6 +256,7 @@ export function SliderRow({
 }) {
   const st = bump ?? step ?? (max - min) / 10;
   const commit = (v: number) => {
+    if (disabled) return;
     const snapped = step ? Math.round((v - min) / step) * step + min : v;
     const c = Math.round(Math.min(max, Math.max(min, snapped)) * 1000) / 1000;
     if (c !== value) {
@@ -282,6 +285,7 @@ export function SliderRow({
           aria-valuemax={max}
           aria-valuenow={value}
           aria-valuetext={text}
+          aria-disabled={disabled || undefined}
           onPointerDown={(e) => {
             if (disabled) return;
             e.stopPropagation();
@@ -293,6 +297,7 @@ export function SliderRow({
           onPointerUp={() => (drag.current = false)}
           onPointerCancel={() => (drag.current = false)}
           onKeyDown={(e) => {
+            if (disabled) return;
             if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
               e.preventDefault();
               e.stopPropagation();
