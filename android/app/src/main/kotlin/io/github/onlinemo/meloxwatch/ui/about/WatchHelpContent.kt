@@ -45,7 +45,9 @@ internal fun LazyListScope.watchHelpContent(
             }
         })
     }
-    item("help:version") { WatchInformationRow(stringResource(R.string.watch_ui_version), "${state.version.name} (${state.version.code})") }
+    if (state.page == HelpPage.OVERVIEW) item("help:version") {
+        WatchInformationRow(stringResource(R.string.watch_ui_version), "${state.version.name} (${state.version.code})")
+    }
     if (state.working || state.reading) item("help:working") { WatchText(stringResource(R.string.help_working)) }
     val ready = state.storage as? io.github.onlinemo.meloxwatch.data.preferences.PreferencesState.Ready
     if (ready != null && (ready.recovery != null || !ready.canWrite)) {
@@ -184,7 +186,7 @@ internal fun LazyListScope.watchHelpContent(
 internal fun watchHelpPageTitle(state: AboutUiState): String = if (state.page == HelpPage.LICENSE_TEXT) {
     state.licenses.firstOrNull { it.id == state.licenseId }?.name ?: stringResource(R.string.help_licenses)
 } else stringResource(when (state.page) {
-    HelpPage.OVERVIEW -> R.string.help_title
+    HelpPage.OVERVIEW -> R.string.watch_settings_about
     HelpPage.CORE_HELP -> R.string.help_core
     HelpPage.PRIVACY -> R.string.help_privacy
     HelpPage.LICENSES, HelpPage.LICENSE_TEXT -> R.string.help_licenses

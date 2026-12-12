@@ -110,6 +110,8 @@ FAQ 为多次启动导致多个 MainActivity 的情况建议 `singleTask`。启�
 
 当前仓库的主题父类为 `android:style/Theme.Material.NoActionBar`，没有上述 swipe 属性；MainActivity 使用 `singleTop`，工具链最低 API 为 26。以上是当前源码差异，不是设备失败证据，也不是直接改高全项目最低 API 的理由。Compose 内容继续使用既定 Web UI；候选平台主题只涉及 Window/Activity 行为。
 
+Manifest 显式声明 `android.hardware.type.watch`，并设 `required=false`，保留普通 Android 测试环境的安装兼容。该声明不授予权限或证明厂商滑动可用。Android R 的媒体读取仍走 `READ_EXTERNAL_STORAGE` 运行时授权，API 33 起改用 `READ_MEDIA_AUDIO`；SAF 目录使用持久 URI 授权，API 30 起原媒体删除通过系统 `createDeleteRequest` 确认。
+
 ## 相关官方正文
 
 11284 的安装运行条款再次要求边缘右滑能返回上级或退出；同时覆盖安装/卸载、版本与签名、权限及隐私、网络、耳机与音频焦点、手机联动、系统按键、稳定性和兼容性。其功耗章节禁止后台保活及不必要的持锁/定时/传感器行为，并给出显示电流、亮灭屏音频时长和稳定性准出标准。具体指标按该规范适用的设备与环境建立独立报告，不能用虚拟机或一般单元测试替代。

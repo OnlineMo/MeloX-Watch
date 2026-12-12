@@ -1,0 +1,214 @@
+{
+  "schema": 1,
+  "displays": [
+    {
+      "id": "round-466",
+      "name": "圆屏",
+      "width": 466,
+      "height": 466,
+      "density": 310,
+      "font_scale": 1.0,
+      "round": true
+    },
+    {
+      "id": "round-large-text",
+      "name": "圆屏大字",
+      "width": 384,
+      "height": 384,
+      "density": 320,
+      "font_scale": 1.3,
+      "round": true
+    },
+    {
+      "id": "square-466",
+      "name": "方屏",
+      "width": 466,
+      "height": 466,
+      "density": 310,
+      "font_scale": 1.0,
+      "round": false
+    }
+  ],
+  "scenes": [
+    {
+      "id": "menu",
+      "title": "菜单",
+      "group": "core",
+      "steps": [],
+      "expect": [
+        [
+          "Music menu",
+          "Music",
+          "音乐菜单",
+          "音乐"
+        ],
+        [
+          "Playback",
+          "播放"
+        ]
+      ]
+    },
+    {
+      "id": "library",
+      "title": "本地音乐",
+      "group": "core",
+      "steps": [
+        {
+          "action": "tap_label",
+          "label": [
+            "Library",
+            "Local music",
+            "资料库",
+            "本地音乐"
+          ]
+        }
+      ],
+      "expect": [
+        [
+          "All songs",
+          "全部歌曲",
+          "所有歌曲"
+        ]
+      ]
+    },
+    {
+      "id": "settings-root",
+      "title": "设置",
+      "group": "settings",
+      "steps": [
+        {
+          "action": "tap_label",
+          "label": [
+            "Settings",
+            "设置"
+          ]
+        }
+      ],
+      "expect": [
+        [
+          "Audio and effects",
+          "音频与音效"
+        ]
+      ]
+    },
+    {
+      "id": "audio",
+      "title": "音频与音效",
+      "group": "settings",
+      "steps": [
+        {
+          "action": "tap_label",
+          "label": [
+            "Settings",
+            "设置"
+          ]
+        },
+        {
+          "action": "tap_label",
+          "label": [
+            "Audio and effects",
+            "Audio and sound",
+            "音频与音效"
+          ]
+        }
+      ],
+      "expect": [
+        [
+          "Playback engine",
+          "Media volume",
+          "播放引擎",
+          "媒体音量"
+        ]
+      ]
+    },
+    {
+      "id": "appearance",
+      "title": "播放器外观",
+      "group": "settings",
+      "steps": [
+        {
+          "action": "tap_label",
+          "label": [
+            "Settings",
+            "设置"
+          ]
+        },
+        {
+          "action": "tap_label",
+          "label": [
+            "Player appearance",
+            "Playback appearance",
+            "播放器外观",
+            "播放外观"
+          ]
+        }
+      ],
+      "expect": [
+        [
+          "Playback background",
+          "播放背景"
+        ]
+      ]
+    },
+    {
+      "id": "about",
+      "title": "关于",
+      "group": "settings",
+      "steps": [
+        {
+          "action": "tap_label",
+          "label": [
+            "Settings",
+            "设置"
+          ]
+        },
+        {
+          "action": "tap_label",
+          "label": [
+            "About",
+            "关于"
+          ]
+        }
+      ],
+      "expect": [
+        [
+          "Using MeloX Watch",
+          "使用帮助"
+        ]
+      ]
+    },
+    {
+      "id": "local-help",
+      "title": "本地帮助",
+      "group": "core",
+      "steps": [
+        {
+          "action": "tap_label",
+          "label": [
+            "Library",
+            "Local music",
+            "资料库",
+            "本地音乐"
+          ]
+        },
+        {
+          "action": "tap_label",
+          "label": [
+            "Using MeloX Watch",
+            "Help and About",
+            "使用帮助",
+            "帮助与关于"
+          ]
+        }
+      ],
+      "expect": [
+        [
+          "Add local music",
+          "Help and About",
+          "添加本地音乐",
+          "帮助与关于"
+        ]
+      ]
+    }
+  ]
+}

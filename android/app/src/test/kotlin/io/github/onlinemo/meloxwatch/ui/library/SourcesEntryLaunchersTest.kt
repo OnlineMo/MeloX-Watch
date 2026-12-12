@@ -457,7 +457,7 @@ class SourcesEntryLaunchersTest {
     private fun browseToHelp(index: Int) {
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(index)
         compose.waitForIdle()
-        compose.onNodeWithText(app.getString(R.string.help_title)).assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.help_core)).assertIsDisplayed()
     }
 
     private fun finishPendingReveal() {
@@ -481,7 +481,7 @@ class SourcesEntryLaunchersTest {
         }
     }
 
-    private fun helpBounds(): Rect = compose.onNodeWithText(app.getString(R.string.help_title))
+    private fun helpBounds(): Rect = compose.onNodeWithText(app.getString(R.string.help_core))
         .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
 
     private fun assertHelpAnchor(previous: Rect) {
