@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,13 +18,112 @@ from ci_common import (REPOSITORY, cloud_only, expected_identity, git, no_signin
 from package_build import source_hashes
 from package_contract import (artifact_files, committed_hash, exact_data, input_hashes,
                               native_abis, project_plan, required_inputs, validate_artifacts)
-from package_test_evidence import ARCHIVE_FILE, BINDING_KEYS, bounded_read, read_json, validate_archive
+from package_test_evidence import (ARCHIVE_FILE, BINDING_KEYS, bounded_read, read_json,
+                                   validate_archive, validate_summary)
 from publish import properties_from_source, select_watch
 
 WORKFLOW_PATH = '.github/workflows/cloud-build.yml'
 JOBS = ('preflight', 'android-compile', 'sign-debug', 'cloud-gate')
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 MAX_REPORT_BYTES = 32 * 1024
+MAX_EQUIVALENCE_COMMITS = 256
+MAX_EQUIVALENCE_EDGES = 512
+REUSE_PATHS = frozenset({
+    '.ci/preview/release_debug_evidence.py',
+    '.ci/preview/release_build.py',
+    '.ci/preview/release_publish.py',
+    '.ci/preview/release_workflow_policy.py',
+    '.ci/preview/release_protection_client.py',
+    '.ci/preview/test_release_debug_evidence.py',
+    '.ci/preview/test_release_protection_client.py',
+    '.ci/preview/proposals/release-preview.yml.txt',
+    'docs/governance/TEST-PREVIEW-02.md',
+    'docs/13-仓库状态.md',
+})
+
+
+def release_input_equivalence(debug_source_sha, release_source_sha, cwd=ROOT):
+    """Inspect every history edge; an input change remains forbidden after a revert."""
+    require(all(type(value) is str and re.fullmatch(r'[0-9a-f]{40}', value)
+                for value in (debug_source_sha, release_source_sha)), 'Invalid preview equivalence sources')
+    require(git('--no-replace-objects', 'rev-parse', '--is-shallow-repository', cwd=cwd) == 'false',
+            'Preview equivalence requires complete history')
+    for source in (debug_source_sha, release_source_sha):
+        require(git('--no-replace-objects', 'cat-file', '-t', source, cwd=cwd) == 'commit',
+                'Preview equivalence source must be a commit')
+    require(git('--no-replace-objects', 'merge-base', '--all', debug_source_sha, release_source_sha,
+                cwd=cwd) == debug_source_sha, 'Original Debug source is not a release source ancestor')
+    rows = [row.split(' ') for row in git('--no-replace-objects', 'rev-list', '--parents',
+            debug_source_sha + '..' + release_source_sha, cwd=cwd).splitlines()]
+    require(len(rows) <= MAX_EQUIVALENCE_COMMITS and
+            all(all(re.fullmatch(r'[0-9a-f]{40}', value) for value in row) for row in rows),
+            'Preview equivalence history exceeds its bound or has invalid commit identities')
+    rows.sort(key=lambda row: row[0])
+    commits = [row[0] for row in rows]
+    require(len(commits) == len(set(commits)), 'Preview equivalence has duplicate commits')
+    digest, changed, edge_count = hashlib.sha256(), set(), 0
+    for row in rows:
+        commit, parents = row[0], sorted(row[1:]) or [None]
+        for parent in parents:
+            edge_count += 1
+            require(edge_count <= MAX_EQUIVALENCE_EDGES, 'Preview equivalence edge inventory exceeds its bound')
+            revisions = ['--root', commit] if parent is None else [parent, commit]
+            result = subprocess.run(['git', '--no-replace-objects', '-c', 'core.hooksPath=/dev/null',
+                'diff-tree', '--no-commit-id', '--no-renames', '-r', '--name-only', '-z', *revisions],
+                cwd=cwd, capture_output=True)
+            require(result.returncode == 0 and len(result.stdout) <= 1024 * 1024 and
+                    (not result.stdout or result.stdout.endswith(b'\0')), 'Preview history diff is unavailable or oversized')
+            # Raw NUL paths preserve leading whitespace and both names of a rename.
+            paths = sorted(set(result.stdout.decode('utf-8', errors='strict').split('\0')[:-1]))
+            require(all(path in REUSE_PATHS for path in paths), 'Preview history changes an unreviewed release input')
+            changed.update(paths)
+            edge = {'commit': commit, 'parent': parent, 'paths': paths}
+            digest.update((json.dumps(edge, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode('utf-8'))
+    return {'schema_version': 1, 'kind': 'preview-release-input-equivalence',
+            'debug_source_sha': debug_source_sha, 'release_source_sha': release_source_sha,
+            'intervening_commit_count': len(commits), 'intervening_commits': commits,
+            'edge_count': edge_count, 'changed_paths': sorted(changed), 'edge_sha256': digest.hexdigest()}
+
+
+def validate_debug_evidence(report, release_source_sha, cwd=ROOT):
+    """Recompute the proof without rebinding any field of the original Debug evidence."""
+    require(type(report) is dict and type(report.get('schema_version')) is int and report['schema_version'] == 2 and
+            report.get('kind') == 'release-preview-debug-evidence' and
+            type(report.get('source_sha')) is str and re.fullmatch(r'[0-9a-f]{40}', report['source_sha']) and
+            report.get('build_sha') == report['source_sha'] and report.get('release_source_sha') == release_source_sha and
+            report.get('test_scope') == 'full-debug-once' and
+            report.get('optimized_release_device_acceptance') == 'NOT_GRANTED', 'Release preview Debug binding differs')
+    require(exact_data(report.get('release_input_equivalence'),
+                       release_input_equivalence(report['source_sha'], release_source_sha, cwd)),
+            'Release preview input equivalence proof differs from Git history')
+    require(all(type(report.get(key)) is int and 0 < report[key] < 10 ** 20 for key in ('run_id', 'run_attempt')),
+            'Original Debug run identity is invalid')
+    summary = report.get('debug_test_evidence')
+    require(type(summary) is dict and type(summary.get('binding')) is dict, 'Original Debug summary is missing')
+    binding = {'repository': REPOSITORY, 'source_sha': report['source_sha'], 'build_sha': report['build_sha'],
+               'run_id': report['run_id'], 'run_attempt': report['run_attempt'],
+               'event': summary['binding'].get('event'), 'ref': 'refs/heads/main'}
+    require(binding['event'] in ('push', 'workflow_dispatch'), 'Original Debug event differs')
+    validate_summary(summary, binding)
+    jobs = report.get('jobs')
+    require(type(jobs) is list and len(jobs) == len(JOBS) and
+            all(type(job) is dict and set(job) == {'id', 'name', 'conclusion'} and
+                type(job['id']) is int and job['id'] > 0 and job['name'] == name and job['conclusion'] == 'success'
+                for job, name in zip(jobs, JOBS)) and len({job['id'] for job in jobs}) == len(JOBS),
+            'Original Debug successful job inventory differs')
+    for kind, prefix in (('signed', 'watch'), ('unsigned', 'unsigned')):
+        artifact = report.get(kind + '_artifact')
+        require(type(artifact) is dict and set(artifact) == {'id', 'name', 'sha256', 'run_id', 'run_attempt'} and
+                type(artifact.get('id')) is int and artifact['id'] > 0 and
+                artifact.get('name') == f'{prefix}-debug-{report["run_id"]}-{report["run_attempt"]}' and
+                exact_data({key: artifact.get(key) for key in ('run_id', 'run_attempt')},
+                           {key: report[key] for key in ('run_id', 'run_attempt')}) and
+                type(artifact.get('sha256')) is str and re.fullmatch(r'[0-9a-f]{64}', artifact['sha256']),
+                'Original Debug artifact provenance differs')
+    require(report['signed_artifact']['id'] != report['unsigned_artifact']['id'], 'Original Debug artifact IDs differ')
+    require(len(json.dumps(report, sort_keys=True, allow_nan=False).encode('utf-8')) <= MAX_REPORT_BYTES,
+            'Debug reuse report exceeds its bound')
+    return report
 
 
 class ReadOnlyEvidenceClient:
@@ -102,20 +202,24 @@ def input_summary(value):
     return {'count': len(value), 'sha256': hashlib.sha256(canonical).hexdigest()}
 
 
-def verify_debug_evidence(source_sha, run_id, attempt, destination, api=None):
+def verify_debug_evidence(release_source_sha, run_id, attempt, destination, api=None):
     no_signing_secrets()
     if api is None:
         cloud_only()
-    require(type(source_sha) is str and re.fullmatch(r'[0-9a-f]{40}', source_sha) and
+    require(type(release_source_sha) is str and re.fullmatch(r'[0-9a-f]{40}', release_source_sha) and
             all(type(value) is int and 0 < value < 10 ** 20 for value in (run_id, attempt)),
             'Invalid frozen Debug selection')
-    require(git('rev-parse', 'HEAD') == source_sha, 'Debug verification checkout must be the frozen main source')
+    require(git('rev-parse', 'HEAD') == release_source_sha, 'Debug verification checkout must be the release main source')
     destination = Path(destination).absolute()
     require(destination != ROOT and destination.resolve().is_relative_to(ROOT.resolve()) and
             not destination.exists() and not destination.is_symlink() and
             not any(parent.is_symlink() for parent in destination.parents if parent.is_relative_to(ROOT)),
             'Debug verification destination must be fresh and inside the workspace')
     client = ReadOnlyEvidenceClient(GitHub() if api is None else api)
+    accepted = client.get(f'/actions/runs/{run_id}/attempts/{attempt}')
+    source_sha = accepted.get('head_sha')
+    require(type(source_sha) is str and re.fullmatch(r'[0-9a-f]{40}', source_sha), 'Original Debug source is invalid')
+    equivalence = release_input_equivalence(source_sha, release_source_sha)
     event, jobs = successful_jobs(client, source_sha, run_id, attempt)
     artifacts = client.pages(f'/actions/runs/{run_id}/artifacts', 'artifacts')
     signed_id = selected_artifact(artifacts, f'watch-debug-{run_id}-{attempt}', source_sha, run_id)
@@ -151,9 +255,11 @@ def verify_debug_evidence(source_sha, run_id, attempt, destination, api=None):
     sources, strict = source_hashes(ROOT), input_hashes(ROOT)
     require(exact_data(signed.get('source_input_hashes'), sources) and
             exact_data(signed.get('strict_input_hashes'), strict) and
-            all(name in strict for name in required_inputs(ROOT)), 'Debug original inputs differ from frozen main')
+            all(name in strict for name in required_inputs(ROOT)), 'Debug original inputs differ from release main')
     for name, digest in strict.items():
         require(committed_hash(ROOT, 'android/' + name, source_sha) == digest, 'Debug strict input is not its frozen Git byte')
+        require(committed_hash(ROOT, 'android/' + name, release_source_sha) == digest,
+                'Debug strict input differs from its release Git byte')
     toolchain = properties(ROOT / '.ci/toolchain.properties')
     require(exact_data(signed.get('toolchain'), toolchain) and signed.get('test_scope') == 'full-debug-once',
             'Debug toolchain or complete test scope differs')
@@ -175,8 +281,9 @@ def verify_debug_evidence(source_sha, run_id, attempt, destination, api=None):
             require_license_evidence(apk, 'phone', signed)
         roles.append({'role': entry['role'], 'sha256': entry['sha256'], 'unsigned_sha256': entry['unsigned_sha256'],
                       'certificate_sha256': entry['certificate_sha256'], 'abis': entry['abis']})
-    report = {'schema_version': 1, 'kind': 'release-preview-debug-evidence', 'source_sha': source_sha,
+    report = {'schema_version': 2, 'kind': 'release-preview-debug-evidence', 'source_sha': source_sha,
               'build_sha': source_sha, 'run_id': run_id, 'run_attempt': attempt, 'jobs': jobs,
+              'release_source_sha': release_source_sha, 'release_input_equivalence': equivalence,
               'signed_artifact': {'id': signed_id, 'name': f'watch-debug-{run_id}-{attempt}',
                                   'sha256': selected['archive_sha256'], 'run_id': run_id, 'run_attempt': attempt},
               'unsigned_artifact': unsigned_provenance, 'build_manifest_sha256': selected['build_manifest_sha256'],
