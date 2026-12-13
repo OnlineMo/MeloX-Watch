@@ -33,7 +33,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +52,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -255,7 +256,8 @@ fun WatchNavigationRow(
     val drawingOnly = LocalWatchBackSceneDrawing.current
     val interaction = remember { MutableInteractionSource() }
     val pressed = if (drawingOnly) false else interaction.collectIsPressedAsState().value
-    val focused = if (drawingOnly) false else interaction.collectIsFocusedAsState().value
+    val focused = (if (drawingOnly) false else interaction.collectIsFocusedAsState().value) &&
+        LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val cornerRadius = watchSpacing(19.dp)
     val shape = RoundedCornerShape(cornerRadius)
     val selection = if (selected == null) Modifier else Modifier.semantics { this.selected = selected }
@@ -354,7 +356,8 @@ fun WatchContentRow(
     val drawingOnly = LocalWatchBackSceneDrawing.current
     val interaction = remember { MutableInteractionSource() }
     val pressed = if (drawingOnly) false else interaction.collectIsPressedAsState().value
-    val focused = if (drawingOnly) false else interaction.collectIsFocusedAsState().value
+    val focused = (if (drawingOnly) false else interaction.collectIsFocusedAsState().value) &&
+        LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val cornerRadius = watchSpacing(if (plain) 14.dp else 19.dp)
     val shape = RoundedCornerShape(cornerRadius)
     val selection = if (selected == null) Modifier else Modifier.semantics { this.selected = selected }
@@ -403,8 +406,9 @@ fun WatchOutputChoiceRow(label: String, glyph: WatchGlyph, selected: Boolean, en
     val itemInteraction = LocalWatchItemInteraction.current
     val actionFeedback = LocalWatchActionFeedback.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val focused by interaction.collectIsFocusedAsState()
+    val pressed = interaction.collectIsPressedAsState().value
+    val focused = interaction.collectIsFocusedAsState().value &&
+        LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val cornerRadius = watchSpacing(19.dp)
     val shape = RoundedCornerShape(cornerRadius)
     BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
@@ -469,7 +473,8 @@ fun WatchCircleButton(
     val drawingOnly = LocalWatchBackSceneDrawing.current
     val interaction = remember { MutableInteractionSource() }
     val pressed = if (drawingOnly) false else interaction.collectIsPressedAsState().value
-    val focused = if (drawingOnly) false else interaction.collectIsFocusedAsState().value
+    val focused = (if (drawingOnly) false else interaction.collectIsFocusedAsState().value) &&
+        LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val diameter = visualSize ?: watchSpacing(if (emphasized) 46.dp else
         if (glyph == WatchGlyph.PREVIOUS || glyph == WatchGlyph.NEXT || !LocalConfiguration.current.isScreenRound) 34.dp else 32.dp)
     val contrastSurface = if (pressed) colors.pressed else if (emphasized) colors.raised else colors.surface
@@ -487,7 +492,8 @@ fun WatchCircleButton(
                 onClick = { if (enabled && itemInteraction?.allowsInput() != false) { actionFeedback(WatchActionFeedbackKind.CLICK); onClick() } })))
         Box(Modifier.absoluteOffset(visualOffset.x, visualOffset.y).size(diameter)
             .watchGlassSurface(pressed, diameter / 2f,
-                primaryLowPower = emphasized && (glyph == WatchGlyph.PLAY || glyph == WatchGlyph.PAUSE))
+                primaryLowPower = emphasized && (glyph == WatchGlyph.PLAY || glyph == WatchGlyph.PAUSE),
+                idleAlpha = if (emphasized && (glyph == WatchGlyph.PLAY || glyph == WatchGlyph.PAUSE)) 0.17f else 0.11f)
             .then(if (focused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier),
             contentAlignment = Alignment.Center) {
             WatchSymbol(glyph, foreground,

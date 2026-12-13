@@ -45,7 +45,13 @@ import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 
 /** 透明材质透出既有背景和页头缓存；控件不再启动采样、解码或独立模糊任务。 */
 @Composable
-internal fun Modifier.watchGlassSurface(pressed: Boolean, cornerRadius: Dp, primaryLowPower: Boolean = false): Modifier {
+internal fun Modifier.watchGlassSurface(
+    pressed: Boolean,
+    cornerRadius: Dp,
+    primaryLowPower: Boolean = false,
+    pressedScale: Float = 1.12f,
+    idleAlpha: Float = 0.11f,
+): Modifier {
     // 应用省电使用原参考的静态细边；关闭动态模糊不会进入此材质分支。
     if (LocalWatchPowerSnapshot.current.powerSaveMode == true) {
         val shape = RoundedCornerShape(cornerRadius)
@@ -54,10 +60,10 @@ internal fun Modifier.watchGlassSurface(pressed: Boolean, cornerRadius: Dp, prim
                 Color.White.copy(alpha = if (primaryLowPower) 0.18f else 0.14f), shape)
     }
     val reduced = LocalReduceMotion.current
-    val scale = animateFloatAsState(if (pressed) 1.12f else 1f,
+    val scale = animateFloatAsState(if (pressed) pressedScale else 1f,
         tween(if (reduced) 0 else 250, easing = CubicBezierEasing(0.3f, 1.6f, 0.5f, 1f)),
         label = "watch-glass-press")
-    val fill = animateFloatAsState(if (pressed) 0.26f else 0.11f,
+    val fill = animateFloatAsState(if (pressed) 0.26f else idleAlpha,
         tween(if (reduced) 0 else 150), label = "watch-glass-fill")
     return watchHeaderBackdropChanges().graphicsLayer {
         scaleX = scale.value
@@ -76,12 +82,13 @@ internal fun Modifier.watchGlassSurface(pressed: Boolean, cornerRadius: Dp, prim
                 CornerRadius((radius - inset).coerceAtLeast(0f))))
         }
         val gradientReach = (size.width + size.height) / 4f
+        val gradientCenter = Offset(size.width / 2f, size.height / 2f)
         val gradientOffset = Offset(gradientReach, gradientReach)
         val rimBrush = Brush.linearGradient(colorStops = arrayOf(
             0f to Color.White.copy(alpha = 0.55f),
             0.32f to Color.White.copy(alpha = 0.06f),
             0.66f to Color.White.copy(alpha = 0.05f),
-            1f to Color.White.copy(alpha = 0.34f)), start = center - gradientOffset, end = center + gradientOffset)
+            1f to Color.White.copy(alpha = 0.34f)), start = gradientCenter - gradientOffset, end = gradientCenter + gradientOffset)
         val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             // 非零微量填充保留原生阴影指令；外部裁切避免它把透明玻璃中心涂黑。
             color = Color.Black.copy(alpha = 1f / 255f).toArgb()
@@ -94,6 +101,7 @@ internal fun Modifier.watchGlassSurface(pressed: Boolean, cornerRadius: Dp, prim
             setShadowLayer(0.5.dp.toPx(), 0f, 0.5.dp.toPx(), color)
         }
         onDrawWithContent {
+            val contentScope = this
             clipPath(outline, clipOp = ClipOp.Difference) {
                 drawIntoCanvas { it.nativeCanvas.drawPath(nativeOutline, shadow) }
             }
@@ -101,7 +109,7 @@ internal fun Modifier.watchGlassSurface(pressed: Boolean, cornerRadius: Dp, prim
                 drawPath(outline, Color.White.copy(alpha = fill.value))
                 drawIntoCanvas { it.nativeCanvas.drawPath(nativeOutline, innerLight) }
                 drawPath(rim, rimBrush, style = Stroke(rimWidth))
-                drawContent()
+                contentScope.drawContent()
             }
         }
     }
