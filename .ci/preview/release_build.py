@@ -21,7 +21,7 @@ from ci_common import (OWNER, OWNER_EMAIL, OWNER_ID, REPOSITORY, SHA_PATTERN, cl
                        expected_identity, git, no_signing_secrets, properties, require,
                        run_tool, sha256, write_checksums, write_json)
 from package_contract import git_bytes, input_hashes, native_abis, project_plan
-from release_evidence import verify_protections
+from release_protection_client import ProtectionClient, protection_error_details
 from release_debug_evidence import validate_debug_evidence, verify_debug_evidence
 from version_policy import next_release
 
@@ -108,11 +108,12 @@ def prepare(version, debug_run_id, debug_attempt, debug_artifact_id=None):
     context()
     require(version == PREVIEW_VERSION, 'This authorization covers preview-0.0.2')
     client = GitHub()
+    protection_client = ProtectionClient(client)
     run_id, attempt = run_identity(client)
     source = os.environ['GITHUB_SHA']
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'main advanced after preview dispatch')
     # Reject missing promotion or protection evidence before spending either ARM compile budget.
-    verify_protections(client, source, 'preview-' + version)
+    protection_client.verify(source, 'preview-' + version)
     require(git('rev-parse', '--is-shallow-repository') == 'false', 'Preview snapshot needs complete history')
     plan = project_plan(ROOT, source)
     evidence_dir = ROOT / 'preview-debug-input'
@@ -415,5 +416,6 @@ if __name__ == '__main__':
         main()
     except Exception as error:
         # Parser and tools can carry local paths; publish only a fixed failure and exception class.
-        print(json.dumps({'status': 'failed', 'error': 'release_preview_build_failed', 'type': type(error).__name__}))
+        print(json.dumps({'status': 'failed', 'error': 'release_preview_build_failed',
+                          'type': type(error).__name__, **protection_error_details(error)}))
         raise SystemExit(1) from None

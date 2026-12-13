@@ -17,7 +17,7 @@ from candidate import import_snapshot, validate_snapshot
 from ci_common import expected_identity, no_signing_secrets, properties, require, sha256, write_checksums, write_json
 from package_contract import exact_data, native_abis
 from release import push_new_tag, verify_existing_assets
-from release_evidence import verify_protections
+from release_protection_client import ProtectionClient, protection_error_details
 import release_build as build
 
 ABIS = ('arm64-v8a', 'armeabi-v7a')
@@ -58,9 +58,10 @@ def public_name(abi):
 def verify(snapshot_id):
     context()
     client = GitHub()
+    protection_client = ProtectionClient(client)
     source = os.environ['GITHUB_SHA']
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'Preview source is no longer main')
-    protection = verify_protections(client, source, TAG)
+    protection = protection_client.verify(source, TAG)
     run, attempt = int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT'])
     snapshot_dir = ROOT/'preview-snapshot'
     snapshot_provenance = get_artifact(client, snapshot_id, f'snapshot-preview-{run}-{attempt}',
@@ -175,6 +176,7 @@ def body(manifest):
 def publish(artifact_id):
     context()
     client = GitHub()
+    protection_client = ProtectionClient(client)
     run, attempt = int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT'])
     original = client.get('/actions/artifacts/'+str(artifact_id))
     match = re.fullmatch(r'verified-preview-' + str(run) + r'-([1-9][0-9]*)', original.get('name', ''))
@@ -188,7 +190,7 @@ def publish(artifact_id):
     manifest = read_verified(directory, producing_attempt)
     source = manifest['source_sha']
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'Publication source is no longer main')
-    verify_protections(client, source, TAG)
+    protection_client.verify(source, TAG)
     tags = {t['name']: t['commit']['sha'] for t in client.pages('/tags')}
     if TAG in tags:
         require(tags[TAG] == manifest['snapshot_sha'], 'Existing preview tag has different bytes')
@@ -202,7 +204,7 @@ def publish(artifact_id):
         require(release['prerelease'] is True, 'Existing Release preview type changed')
     else:
         require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'Publication source changed')
-        verify_protections(client, source, TAG)
+        protection_client.verify(source, TAG)
         release = client.request('POST', '/repos/OnlineMo/MeloX-Watch/releases',
             {'tag_name': TAG, 'target_commitish': manifest['snapshot_sha'], 'name': 'MeloX Watch 0.0.2 · Release 预览',
              'draft': True, 'prerelease': True, 'body': text, 'make_latest': 'false'})
@@ -212,20 +214,20 @@ def publish(artifact_id):
     for name, path in files.items():
         if name not in present:
             require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'Publication source changed')
-            verify_protections(client, source, TAG)
+            protection_client.verify(source, TAG)
             client.request('POST', '/repos/OnlineMo/MeloX-Watch/releases/'+str(release['id'])+'/assets?name='+urllib.parse.quote(name, safe=''),
                 path.read_bytes(), binary=True, upload=True)
     require(verify_existing_assets(client, release['id'], files) == set(files), 'Release preview assets are incomplete')
     if release['draft']:
         require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'Publication source changed')
-        verify_protections(client, source, TAG)
+        protection_client.verify(source, TAG)
         client.request('PATCH', '/repos/OnlineMo/MeloX-Watch/releases/'+str(release['id']),
             {'draft': False, 'prerelease': True, 'body': text, 'make_latest': 'false'})
     final = client.get('/releases/'+str(release['id']))
     require(final['draft'] is False and final['prerelease'] is True and final['tag_name'] == TAG, 'Release preview was not published')
     require(verify_existing_assets(client, final['id'], files) == set(files), 'Published preview hashes differ')
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'Publication source changed after the write')
-    verify_protections(client, source, TAG)
+    protection_client.verify(source, TAG)
     write_json(ROOT/'release-preview-publication.json', {'tag': TAG, 'release_id': final['id'],
         'source_sha': source, 'release_source_sha': source, 'snapshot_sha': manifest['snapshot_sha'],
         **{key: manifest[key] for key in ('debug_source_sha', 'debug_build_sha', 'debug_run_id', 'debug_run_attempt',
@@ -241,5 +243,6 @@ if __name__ == '__main__':
     try:
         verify(args.snapshot_artifact_id) if args.command == 'verify' else publish(args.artifact_id)
     except Exception as error:
-        print(json.dumps({'status': 'RELEASE_PREVIEW_STOPPED', 'error': type(error).__name__, 'automatic_write_retry': False}))
+        print(json.dumps({'status': 'RELEASE_PREVIEW_STOPPED', 'error': type(error).__name__,
+            **protection_error_details(error), 'automatic_write_retry': False}))
         raise SystemExit(1) from None
