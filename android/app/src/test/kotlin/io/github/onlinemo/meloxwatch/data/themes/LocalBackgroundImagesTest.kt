@@ -290,11 +290,14 @@ class LocalBackgroundImagesTest {
             val scheduler = TestCoroutineScheduler()
             val scope = CoroutineScope(Job() + StandardTestDispatcher(scheduler))
             val returned = CountDownLatch(1)
-            dispatcher.arm(returned)
+            val beforeStart = CountDownLatch(1)
+            val startedAfterRelease = dispatcher.arm(returned, beforeStart)
             val caller = scope.async { store.compareAndSet(0, options, preview.token) }
             try {
                 scheduler.runCurrent()
+                beforeStart.countDown()
                 awaitThemeLatch(returned)
+                assertTrue(startedAfterRelease.get())
                 assertFalse(caller.isCompleted)
                 assertEquals(PlaybackBackgroundSettings(1, options), store.state.value.settings)
                 caller.cancel()
@@ -306,6 +309,7 @@ class LocalBackgroundImagesTest {
                 assertNull(store.preview.value)
                 assertEquals(1, source.opens.get())
             } finally {
+                beforeStart.countDown()
                 retireBackgroundTestScope(io, scope, scheduler)
             }
         }
