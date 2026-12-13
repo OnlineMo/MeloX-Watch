@@ -17,11 +17,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.rotary.RotaryScrollEvent
 import androidx.compose.ui.input.rotary.onPreRotaryScrollEvent
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineStart
@@ -41,6 +43,7 @@ fun Modifier.watchRotaryInput(
     onScroll: (RotaryScrollEvent) -> Boolean,
 ): Modifier {
     val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val inputMode = LocalInputModeManager.current
     val requester = remember(ownerKey) { FocusRequester() }
     var directlyFocused by remember(ownerKey) { mutableStateOf(false) }
     var containsFocus by remember(ownerKey) { mutableStateOf(false) }
@@ -58,9 +61,18 @@ fun Modifier.watchRotaryInput(
     }
     // Install one event phase: accepted playback events never reach a focused child control.
     val rotaryInput = if (nonTextPlayback) this.onPreRotaryScrollEvent { event ->
-        visible && windowFocused && containsFocus && scrollCallback(event)
+        if (!visible || !windowFocused || !containsFocus) false else {
+            val consumed = scrollCallback(event)
+            // 已接收的旋转事件恢复可见导航焦点；被当前事件所有者拒绝的输入不改变模式。
+            if (consumed) inputMode.requestInputMode(InputMode.Keyboard)
+            consumed
+        }
     } else this.onRotaryScrollEvent { event ->
-        visible && windowFocused && directlyFocused && scrollCallback(event)
+        if (!visible || !windowFocused || !directlyFocused) false else {
+            val consumed = scrollCallback(event)
+            if (consumed) inputMode.requestInputMode(InputMode.Keyboard)
+            consumed
+        }
     }
     return rotaryInput.focusRequester(requester).onFocusChanged {
         directlyFocused = it.isFocused

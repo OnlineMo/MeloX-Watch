@@ -23,9 +23,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -112,6 +114,7 @@ internal fun WatchReferenceHeader(
     val clockInteraction = remember { MutableInteractionSource() }
     val drawingOnly = LocalWatchBackSceneDrawing.current
     val clockFocused = if (drawingOnly) false else clockInteraction.collectIsFocusedAsState().value
+    val clockVisibleFocus = clockFocused && LocalInputModeManager.current.inputMode == InputMode.Keyboard
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val screenWidth = maxWidth
         val disc = if (round) 32.dp else 34.dp
@@ -136,7 +139,7 @@ internal fun WatchReferenceHeader(
         val clockTop = if (round) 4.dp else 2.5.dp
         Box(Modifier.absoluteOffset(clockLeft, clockTop).size(clockWidth, 48.dp)
             .clip(CircleShape)
-            .then(if (clockFocused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier)
+            .then(if (clockVisibleFocus) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier)
             .semantics { contentDescription = clockStatus }
             .then(if (drawingOnly) Modifier else Modifier.clickable(interactionSource = clockInteraction, indication = null,
                 role = Role.Button, onClick = { if (visible) onScrollToTop() })), contentAlignment = Alignment.TopCenter) {
