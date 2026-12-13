@@ -13,6 +13,8 @@ Watch 与 Phone 的 Release 已启用 `isMinifyEnabled=true`、`isShrinkResource
 3. 为 Release 预览扩展独立的来源、模式、证书和 ABI 资产选择。当前 `.ci/preview/publish.py` 只接收 Cloud build 的稳定 Debug、一个 Watch APK及 Debug 证书，不能直接处理新 Release 预览。公开附件采用 `MeloX-Watch-arm64-v8a.apk` 和 `MeloX-Watch-armeabi-v7a.apk`，正文披露每包 source/run/attempt/hash/ABI；出版 runner 仅获得短期 `GITHUB_TOKEN contents:write`，上传已验同字节，不重建、不重新签名、失败不自动重写。
 4. 正式候选/正式发布继续绑定冻结 snapshot、版本历史、完整 Watch/Phone 集合、真实门禁、最终批准和保护。现有 candidate/release 固定双包集合不能宣称兼容全部 ABI；在聚合多个 ABI 前扩展集合、白名单、验收与同字节恢复契约。预览的交付要求和交付后设备测试独立记录，不将它们登记为正式 1 版通过。
 
-同一冻结 snapshot 的完整 3795 项 Debug 验证只执行一次。单一只读验证 job 封存原 Debug 测试归档、双端 lint、依赖/许可及来源输入清单；两 ARM 构建 job 下载并严格验证同一 `source_sha`、`build_sha`、run/attempt、完整测试身份、共享协议与工具链绑定，再分别执行优化构建和 ABI 原件检查。复用必须通过受控 build session 的明确入口，不能将某个 stage 标为成功或仅复制 JSON。不同 snapshot、过期/缺失归档、身份/哈希变化均拒绝；每个签名输入继续携带并复核同一原 Debug 证据。现有脚本尚无这个复用入口，直接把完整 candidate 构建放进两 ARM 矩阵会重复全部 Debug 验证，因此 Actions Issue 必须连同受控脚本入口一起维护。
+同一冻结 main 的完整 3795 项 Debug 验证只执行一次。新 `release_debug_evidence.py` 只读核对 OnlineMo/id143324986、main source、精确 run/attempt 的四个成功 job，并通过现有 ArtifactIO 与预览验证函数取得原 signed/unsigned Debug 归档；核原双端 TestResult/JUnit ZIP、包名/版本/ABI/签名、来源和严格输入/许可，输出有界 `debug-evidence.json`。原 Debug 报告继续绑定冻结 main，不改绑成优化 snapshot；Release snapshot 仅修改 `version.properties`，由独立准备模块核验。报告保留原归档及输入摘要，不把旧 APK/ZIP 装入 snapshot，也不重跑 3795 项。
 
-本次未改工作流、版本、证书或发布脚本，未执行本地 Android 编译。目标 ABI 的优化云包、R8 规则和 mapping、实际体积、安装与数据库/播放启动、ABI 选择与升级、预览发布及正式候选均待验证；真机交付后的测量另行登记。
+两 ARM 构建 job 复核同一冻结 source 和新 snapshot 的关系，再分别执行优化构建与 ABI 原件检查。不同 main source、过期/缺失归档、身份/哈希变化均拒绝；复用不能将旧 candidate stage 标为成功或仅复制未验证 JSON。正式 candidate 和旧 Debug preview 保持原流程；新 Release preview 的构建/签名/出版接线经 Actions Issue 维护，真实云端执行仍待验证。这份原 Debug 证据不证明优化 Release 的 R8、启动、声音、性能、真机或完整 128/256 验收通过。
+
+本批新增独立 `release_build.py`、`release_debug_evidence.py`、`release_publish.py` 和工作流边界检查，保留正式候选、旧 Debug 预览、版本文件与证书 pin。工作流草案仅在 `.ci/preview/proposals/`，真实安装继续通过 Actions Issue；PR 不修改工作流。未执行本地 Android 编译。两 ARM 优化云包、R8 mapping、实际体积、ABI、签名、预览发布和完整正式链仍待验证；真机交付后的测量另行登记。

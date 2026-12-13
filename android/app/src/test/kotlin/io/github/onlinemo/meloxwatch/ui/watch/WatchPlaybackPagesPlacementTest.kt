@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performSemanticsAction
@@ -41,6 +42,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
@@ -294,7 +296,7 @@ class WatchPlaybackPagesPlacementTest {
                 fixture.input.contextChanged()
             }
             assertPageAtTop()
-            compose.onNode(hasScrollAction()).performScrollToIndex(1)
+            compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription("Details button"))
             val details = compose.onNodeWithContentDescription("Details button")
             details.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
             details.assertIsFocused()
