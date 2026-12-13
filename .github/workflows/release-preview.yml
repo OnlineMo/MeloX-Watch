@@ -34,6 +34,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
+      pull-requests: read
     steps:
     - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       with:
@@ -45,10 +47,28 @@ jobs:
       env:
         PYTHONPATH: ${{ runner.temp }}/ci-python
     - uses: ./.github/actions/setup-verify
+    - name: Verify preview trust boundaries
+      run: python3 -m unittest discover -s .ci/preview -p 'test_release*.py'
+      env:
+        PYTHONPATH: ${{ runner.temp }}/ci-python
+    - name: Create a scoped read-only protection token
+      id: protection-token
+      if: vars.PROTECTION_APP_ID != ''
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+      with:
+        app-id: ${{ vars.PROTECTION_APP_ID }}
+        private-key: ${{ secrets.PROTECTION_APP_PRIVATE_KEY }}
+        owner: OnlineMo
+        repositories: MeloX-Watch
+        permission-administration: read
+        permission-contents: read
+        permission-metadata: read
     - name: Freeze source and reuse original complete Debug evidence
       run: python3 .ci/preview/release_build.py prepare --version "$VERSION" --debug-run-id "$DEBUG_RUN" --debug-attempt "$DEBUG_ATTEMPT" --debug-artifact-id "$DEBUG_ARTIFACT"
       env:
         GH_TOKEN: ${{ github.token }}
+        PROTECTION_READ_TOKEN: ${{ steps.protection-token.outputs.token }}
+        PROTECTION_TOKEN_ACTION: ${{ steps.protection-token.outcome }}
         VERSION: ${{ inputs.version }}
         DEBUG_RUN: ${{ inputs.debug_run }}
         DEBUG_ATTEMPT: ${{ inputs.debug_attempt }}
@@ -80,6 +100,7 @@ jobs:
       with:
         persist-credentials: false
         fetch-depth: 0
+    - run: 'python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --target "$RUNNER_TEMP/ci-python" -r .ci/policy-requirements.txt'
     - uses: ./.github/actions/setup-build
       with:
         policy-checked: 'true'
@@ -128,6 +149,7 @@ jobs:
           .github/actions/setup-verify
           version.properties
         sparse-checkout-cone-mode: false
+    - run: 'python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --target "$RUNNER_TEMP/ci-python" -r .ci/policy-requirements.txt'
     - uses: ./.github/actions/setup-verify
     - name: Verify the original unsigned ARM artifact without secrets
       run: python3 .ci/preview/release_build.py verify-sign --abi "$ABI" --snapshot-artifact-id "$SNAPSHOT_ID"
@@ -156,6 +178,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
+      pull-requests: read
     steps:
     - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       with:
@@ -167,11 +191,26 @@ jobs:
           .github/actions/setup-verify
           version.properties
         sparse-checkout-cone-mode: false
+    - run: 'python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --target "$RUNNER_TEMP/ci-python" -r .ci/policy-requirements.txt'
     - uses: ./.github/actions/setup-verify
+    - name: Create a scoped read-only protection token
+      id: protection-token
+      if: vars.PROTECTION_APP_ID != ''
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+      with:
+        app-id: ${{ vars.PROTECTION_APP_ID }}
+        private-key: ${{ secrets.PROTECTION_APP_PRIVATE_KEY }}
+        owner: OnlineMo
+        repositories: MeloX-Watch
+        permission-administration: read
+        permission-contents: read
+        permission-metadata: read
     - name: Verify both signed originals and seal publication inputs
       run: python3 .ci/preview/release_publish.py verify --snapshot-artifact-id "$SNAPSHOT_ID"
       env:
         GH_TOKEN: ${{ github.token }}
+        PROTECTION_READ_TOKEN: ${{ steps.protection-token.outputs.token }}
+        PROTECTION_TOKEN_ACTION: ${{ steps.protection-token.outcome }}
         SNAPSHOT_ID: ${{ needs.prepare.outputs.artifact-id }}
     - id: archive
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -191,6 +230,8 @@ jobs:
     permissions:
       contents: write
       actions: read
+      checks: read
+      pull-requests: read
     steps:
     - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       with:
@@ -202,11 +243,26 @@ jobs:
           .github/actions/setup-verify
           version.properties
         sparse-checkout-cone-mode: false
+    - run: 'python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --target "$RUNNER_TEMP/ci-python" -r .ci/policy-requirements.txt'
     - uses: ./.github/actions/setup-verify
+    - name: Create a scoped read-only protection token
+      id: protection-token
+      if: vars.PROTECTION_APP_ID != ''
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+      with:
+        app-id: ${{ vars.PROTECTION_APP_ID }}
+        private-key: ${{ secrets.PROTECTION_APP_PRIVATE_KEY }}
+        owner: OnlineMo
+        repositories: MeloX-Watch
+        permission-administration: read
+        permission-contents: read
+        permission-metadata: read
     - name: Publish the exact verified Release preview without rebuilding
       run: python3 .ci/preview/release_publish.py publish --artifact-id "$ARTIFACT_ID"
       env:
         GH_TOKEN: ${{ github.token }}
+        PROTECTION_READ_TOKEN: ${{ steps.protection-token.outputs.token }}
+        PROTECTION_TOKEN_ACTION: ${{ steps.protection-token.outcome }}
         ARTIFACT_ID: ${{ needs.verify.outputs.artifact-id }}
     - if: always()
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
