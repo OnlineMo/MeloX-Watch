@@ -100,6 +100,7 @@ jobs:
       with:
         persist-credentials: false
         fetch-depth: 0
+    - run: 'python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --target "$RUNNER_TEMP/ci-python" -r .ci/policy-requirements.txt'
     - uses: ./.github/actions/setup-build
       with:
         policy-checked: 'true'
@@ -148,6 +149,7 @@ jobs:
           .github/actions/setup-verify
           version.properties
         sparse-checkout-cone-mode: false
+    - run: 'python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --target "$RUNNER_TEMP/ci-python" -r .ci/policy-requirements.txt'
     - uses: ./.github/actions/setup-verify
     - name: Verify the original unsigned ARM artifact without secrets
       run: python3 .ci/preview/release_build.py verify-sign --abi "$ABI" --snapshot-artifact-id "$SNAPSHOT_ID"
@@ -189,6 +191,7 @@ jobs:
           .github/actions/setup-verify
           version.properties
         sparse-checkout-cone-mode: false
+    - run: 'python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --target "$RUNNER_TEMP/ci-python" -r .ci/policy-requirements.txt'
     - uses: ./.github/actions/setup-verify
     - name: Create a scoped read-only protection token
       id: protection-token
@@ -240,6 +243,7 @@ jobs:
           .github/actions/setup-verify
           version.properties
         sparse-checkout-cone-mode: false
+    - run: 'python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --target "$RUNNER_TEMP/ci-python" -r .ci/policy-requirements.txt'
     - uses: ./.github/actions/setup-verify
     - name: Create a scoped read-only protection token
       id: protection-token

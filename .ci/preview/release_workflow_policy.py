@@ -14,6 +14,7 @@ CHECKOUT = 'actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5'
 UPLOAD = 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
 SETUP_BUILD = './.github/actions/setup-build'
 SETUP_VERIFY = './.github/actions/setup-verify'
+POLICY_DEPENDENCY_STEP = {'run': 'python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --target "$RUNNER_TEMP/ci-python" -r .ci/policy-requirements.txt'}
 BOUNDARY_TEST_STEP = {'name': 'Verify preview trust boundaries',
     'run': "python3 -m unittest discover -s .ci/preview -p 'test_release*.py'",
     'env': {'PYTHONPATH': '${{ runner.temp }}/ci-python'}}
@@ -146,6 +147,13 @@ def validate(workflow):
                 'Only two ARM variants without peer cancellation are allowed')
         validate_protection_token(key, job)
         validate_boundary_tests(key, job)
+        dependencies = [index for index, step in enumerate(job['steps']) if
+            step.get('run') == POLICY_DEPENDENCY_STEP['run']]
+        setups = [index for index, step in enumerate(job['steps']) if
+            step.get('uses') == (SETUP_BUILD if key == 'compile' else SETUP_VERIFY)]
+        require(len(dependencies) == len(setups) == 1 and
+            job['steps'][dependencies[0]] == POLICY_DEPENDENCY_STEP and dependencies[0] < setups[0],
+            'Each fresh runner must install the exact pinned policy dependency before setup')
         for step in job['steps']:
             uses = step.get('uses')
             if uses:
