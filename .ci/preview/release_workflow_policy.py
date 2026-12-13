@@ -14,6 +14,9 @@ CHECKOUT = 'actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5'
 UPLOAD = 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
 SETUP_BUILD = './.github/actions/setup-build'
 SETUP_VERIFY = './.github/actions/setup-verify'
+BOUNDARY_TEST_STEP = {'name': 'Verify preview trust boundaries',
+    'run': "python3 -m unittest discover -s .ci/preview -p 'test_release*.py'",
+    'env': {'PYTHONPATH': '${{ runner.temp }}/ci-python'}}
 PROTECTION_ACTION = 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc'
 PROTECTION_ACTION_ID = 'protection-token'
 PROTECTION_OUTPUT = '${{ steps.protection-token.outputs.token }}'
@@ -102,6 +105,21 @@ def validate_protection_token(key, job):
     require(index + 1 < len(steps) and steps[index + 1] == PROTECTION_STEPS[key],
         'Protection token may feed only its immediately following controlled operation')
 
+
+def validate_boundary_tests(key, job):
+    steps = job['steps']
+    tests = [index for index, step in enumerate(steps) if step.get('name') == BOUNDARY_TEST_STEP['name'] or
+             re.search(r'\bunittest\b', step.get('run', '')) is not None]
+    if key != 'prepare':
+        require(not tests, 'Preview trust boundary tests may run only in prepare')
+        return
+    setup = [index for index, step in enumerate(steps) if step.get('uses') == SETUP_VERIFY]
+    tokens = [index for index, step in enumerate(steps) if step.get('uses') == PROTECTION_ACTION]
+    require(len(tests) == len(setup) == len(tokens) == 1 and steps[tests[0]] == BOUNDARY_TEST_STEP and
+        tests[0] == setup[0] + 1 and tokens[0] == tests[0] + 1,
+        'One exact trust boundary test step must follow setup and precede protection credentials')
+
+
 def validate(workflow):
     validate_credential_expressions(workflow)
     require(workflow['name'] == 'Owner Release preview' and set(workflow['on']) == {'workflow_dispatch'},
@@ -127,6 +145,7 @@ def validate(workflow):
             require(job['strategy'] == {'fail-fast': False, 'matrix': {'abi': ['arm64-v8a', 'armeabi-v7a']}},
                 'Only two ARM variants without peer cancellation are allowed')
         validate_protection_token(key, job)
+        validate_boundary_tests(key, job)
         for step in job['steps']:
             uses = step.get('uses')
             if uses:

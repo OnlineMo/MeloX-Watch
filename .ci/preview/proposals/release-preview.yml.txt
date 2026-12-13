@@ -47,6 +47,10 @@ jobs:
       env:
         PYTHONPATH: ${{ runner.temp }}/ci-python
     - uses: ./.github/actions/setup-verify
+    - name: Verify preview trust boundaries
+      run: python3 -m unittest discover -s .ci/preview -p 'test_release*.py'
+      env:
+        PYTHONPATH: ${{ runner.temp }}/ci-python
     - name: Create a scoped read-only protection token
       id: protection-token
       if: vars.PROTECTION_APP_ID != ''
