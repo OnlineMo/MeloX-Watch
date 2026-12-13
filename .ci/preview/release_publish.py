@@ -166,7 +166,10 @@ def body(manifest):
         f'复用的原始 Debug 来源 `{evidence["source_sha"]}`；构建 `{evidence["build_sha"]}`；'
         f'运行 `{evidence["run_id"]}/{evidence["run_attempt"]}`。原始 APK、完整 TestResult 与 JUnit 归档保持其原始来源绑定。', '',
         f'来源间验证了 {proof["intervening_commit_count"]} 个提交、{proof["edge_count"]} 条父边；'
-        f'只含已审预览工具或记录变更。Git 等价证明 SHA256 `{proof["edge_sha256"]}`。', '',
+        f'只含已审预览工具、独立 Release 工作流或记录变更。Git 等价证明 SHA256 `{proof["edge_sha256"]}`。', '',
+        f'Release 工作流原始 SHA256 `{proof["release_workflow"]["original_sha256"]}`；'
+        f'当前及提案 SHA256 `{proof["release_workflow"]["current_sha256"]}`；'
+        f'已审策略 SHA256 `{proof["release_workflow"]["policy_sha256"]}`。', '',
         f'Debug 签名归档 `{evidence["signed_artifact"]["id"]}`，SHA256 `{evidence["signed_artifact"]["sha256"]}`；'
         f'未签名归档 `{evidence["unsigned_artifact"]["id"]}`，SHA256 `{evidence["unsigned_artifact"]["sha256"]}`。', '']
     for entry in manifest['packages']:

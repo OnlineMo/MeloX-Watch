@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -16,7 +17,7 @@ from artifact_io import GitHub, MAX_ARCHIVE_BYTES, fetch_artifact, validate_run
 from ci_common import (REPOSITORY, cloud_only, expected_identity, git, no_signing_secrets,
                        properties, require, sha256, write_json)
 from package_build import source_hashes
-from package_contract import (artifact_files, committed_hash, exact_data, input_hashes,
+from package_contract import (DEPENDENCY_FILES, allowed_schema_paths, artifact_files, committed_hash, exact_data, input_hashes,
                               native_abis, project_plan, required_inputs, validate_artifacts)
 from package_test_evidence import (ARCHIVE_FILE, BINDING_KEYS, bounded_read, read_json,
                                    validate_archive, validate_summary)
@@ -28,6 +29,9 @@ MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 MAX_REPORT_BYTES = 32 * 1024
 MAX_EQUIVALENCE_COMMITS = 256
 MAX_EQUIVALENCE_EDGES = 512
+RELEASE_WORKFLOW = '.github/workflows/release-preview.yml'
+RELEASE_PROPOSAL = '.ci/preview/proposals/release-preview.yml.txt'
+RELEASE_POLICY = '.ci/preview/release_workflow_policy.py'
 REUSE_PATHS = frozenset({
     '.ci/preview/release_debug_evidence.py',
     '.ci/preview/release_build.py',
@@ -42,6 +46,107 @@ REUSE_PATHS = frozenset({
 })
 
 
+def git_data(cwd, source, path):
+    result = subprocess.run(['git', '--no-replace-objects', '-c', 'core.hooksPath=/dev/null',
+        'show', source + ':' + path], cwd=cwd, capture_output=True)
+    require(result.returncode == 0 and 0 < len(result.stdout) <= 1024 * 1024,
+            'Preview workflow or policy Git data is missing or oversized')
+    return result.stdout
+
+
+def git_source_inputs(cwd, source):
+    """Reproduce source_hashes from blobs, including when Android files are sparse."""
+    result = subprocess.run(['git', '--no-replace-objects', '-c', 'core.hooksPath=/dev/null',
+        'ls-tree', '-r', '-z', source], cwd=cwd, capture_output=True)
+    require(result.returncode == 0 and len(result.stdout) <= 4 * 1024 * 1024,
+            'Preview source Git inventory is unavailable or oversized')
+    selected, schema_inputs = {}, None
+    for row in filter(None, result.stdout.decode('utf-8', errors='strict').split('\0')):
+        metadata, name = row.split('\t', 1)
+        mode, kind, blob = metadata.split(' ')
+        android = name.startswith('android/')
+        policy = name.startswith('scripts/ci/') or name.startswith('.github/')
+        fixed = name in ('version.properties', '.ci/toolchain.properties', '.ci/signing-certificates.json',
+                         '.ci/upstream-lock.json')
+        if not (android or policy or fixed):
+            continue
+        require(mode in ('100644', '100755') and kind == 'blob', 'Preview build inputs must be ordinary Git files')
+        if android and name.removeprefix('android/') in DEPENDENCY_FILES:
+            continue
+        if name.startswith('android/app/schemas/'):
+            if schema_inputs is None:
+                schema_inputs = allowed_schema_paths(cwd, source)
+            require(name.removeprefix('android/') in schema_inputs, 'Unregistered preview package schema input')
+            continue
+        require('/build/' not in name and '/.gradle/' not in name and name not in selected,
+                'Generated or duplicate preview source input')
+        selected[name] = blob
+    require(0 < len(selected) <= 4096 and RELEASE_WORKFLOW in selected, 'Preview source input key set is incomplete')
+    hashes = {}
+    # One data-only Git process avoids thousands of process launches on each isolation runner.
+    with subprocess.Popen(['git', '--no-replace-objects', '-c', 'core.hooksPath=/dev/null',
+            'cat-file', '--batch'], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL) as process:
+        try:
+            for name, blob in sorted(selected.items()):
+                process.stdin.write((blob + '\n').encode('ascii'))
+                process.stdin.flush()
+                header = process.stdout.readline(128).decode('ascii').rstrip('\n').split(' ')
+                require(len(header) == 3 and header[:2] == [blob, 'blob'] and
+                        re.fullmatch(r'0|[1-9]\d*', header[2]), 'Preview Git blob identity differs')
+                size = int(header[2])
+                require(size <= 256 * 1024 * 1024, 'Preview source input exceeds its bound')
+                digest, remaining = hashlib.sha256(), size
+                while remaining:
+                    block = process.stdout.read(min(64 * 1024, remaining))
+                    require(bool(block), 'Preview source Git blob is truncated')
+                    digest.update(block)
+                    remaining -= len(block)
+                require(process.stdout.read(1) == b'\n', 'Preview Git blob boundary differs')
+                hashes[name] = digest.hexdigest()
+            process.stdin.close()
+            require(process.wait(timeout=30) == 0, 'Preview Git blob reader failed')
+        except BaseException:
+            process.kill()
+            process.wait(timeout=30)
+            raise
+    return hashes
+
+
+def workflow_validator(cwd, release_source_sha):
+    try:
+        import yaml
+    except ModuleNotFoundError:
+        directory = (Path(os.environ['RUNNER_TEMP']) / 'ci-python' if os.environ.get('GITHUB_ACTIONS') == 'true'
+                     else Path(cwd) / '.local/python')
+        sys.path.insert(0, str(directory))
+        import yaml
+    raw = git_data(cwd, release_source_sha, RELEASE_POLICY)
+    namespace = {'__name__': 'preview_committed_workflow_policy', '__file__': str(Path(cwd) / RELEASE_POLICY)}
+    exec(compile(raw, RELEASE_POLICY, 'exec'), namespace)
+    require(callable(namespace.get('validate')), 'Committed Release preview workflow policy is missing')
+
+    def validate(source):
+        workflow, proposal = git_data(cwd, source, RELEASE_WORKFLOW), git_data(cwd, source, RELEASE_PROPOSAL)
+        require(workflow == proposal, 'Release preview workflow differs from its reviewed committed proposal')
+        require(namespace['validate'](yaml.safe_load(workflow.decode('utf-8'))) is True,
+                'Committed Release preview workflow policy rejected its proposal')
+        return hashlib.sha256(workflow).hexdigest(), hashlib.sha256(proposal).hexdigest()
+    return validate, hashlib.sha256(raw).hexdigest()
+
+
+def validate_source_input_maps(original, current, proof):
+    original_summary, current_summary = input_summary(original), input_summary(current)
+    require(set(original) == set(current) and RELEASE_WORKFLOW in original and
+            all(original[name] == current[name] for name in original if name != RELEASE_WORKFLOW),
+            'Debug and Release source input key sets or another input differ')
+    workflow = proof['release_workflow']
+    require(original[RELEASE_WORKFLOW] == workflow['original_sha256'] and
+            current[RELEASE_WORKFLOW] == workflow['current_sha256'] and
+            exact_data(original_summary, proof['input_maps']['original']) and
+            exact_data(current_summary, proof['input_maps']['current']), 'Preview source maps differ from their Git bytes')
+
+
 def release_input_equivalence(debug_source_sha, release_source_sha, cwd=ROOT):
     """Inspect every history edge; an input change remains forbidden after a revert."""
     require(all(type(value) is str and re.fullmatch(r'[0-9a-f]{40}', value)
@@ -53,6 +158,17 @@ def release_input_equivalence(debug_source_sha, release_source_sha, cwd=ROOT):
                 'Preview equivalence source must be a commit')
     require(git('--no-replace-objects', 'merge-base', '--all', debug_source_sha, release_source_sha,
                 cwd=cwd) == debug_source_sha, 'Original Debug source is not a release source ancestor')
+    validate_workflow, policy_hash = workflow_validator(cwd, release_source_sha)
+    workflow_hash, proposal_hash = validate_workflow(release_source_sha)
+    original_inputs, current_inputs = git_source_inputs(cwd, debug_source_sha), git_source_inputs(cwd, release_source_sha)
+    original_workflow_hash = hashlib.sha256(git_data(cwd, debug_source_sha, RELEASE_WORKFLOW)).hexdigest()
+    proposal_inputs = {**current_inputs, RELEASE_WORKFLOW: proposal_hash}
+    workflow_proof = {'path': RELEASE_WORKFLOW, 'original_sha256': original_workflow_hash,
+                      'current_sha256': workflow_hash, 'proposal_path': RELEASE_PROPOSAL,
+                      'proposal_sha256': proposal_hash, 'policy_path': RELEASE_POLICY, 'policy_sha256': policy_hash}
+    input_maps = {'original': input_summary(original_inputs), 'current': input_summary(current_inputs),
+                  'proposal': input_summary(proposal_inputs)}
+    validate_source_input_maps(original_inputs, current_inputs, {'release_workflow': workflow_proof, 'input_maps': input_maps})
     rows = [row.split(' ') for row in git('--no-replace-objects', 'rev-list', '--parents',
             debug_source_sha + '..' + release_source_sha, cwd=cwd).splitlines()]
     require(len(rows) <= MAX_EQUIVALENCE_COMMITS and
@@ -61,7 +177,7 @@ def release_input_equivalence(debug_source_sha, release_source_sha, cwd=ROOT):
     rows.sort(key=lambda row: row[0])
     commits = [row[0] for row in rows]
     require(len(commits) == len(set(commits)), 'Preview equivalence has duplicate commits')
-    digest, changed, edge_count = hashlib.sha256(), set(), 0
+    digest, changed, edge_count, reviewed_workflows = hashlib.sha256(), set(), 0, {release_source_sha}
     for row in rows:
         commit, parents = row[0], sorted(row[1:]) or [None]
         for parent in parents:
@@ -75,14 +191,19 @@ def release_input_equivalence(debug_source_sha, release_source_sha, cwd=ROOT):
                     (not result.stdout or result.stdout.endswith(b'\0')), 'Preview history diff is unavailable or oversized')
             # Raw NUL paths preserve leading whitespace and both names of a rename.
             paths = sorted(set(result.stdout.decode('utf-8', errors='strict').split('\0')[:-1]))
-            require(all(path in REUSE_PATHS for path in paths), 'Preview history changes an unreviewed release input')
+            require(all(path in REUSE_PATHS or path == RELEASE_WORKFLOW for path in paths),
+                    'Preview history changes an unreviewed release input')
+            if RELEASE_WORKFLOW in paths and commit not in reviewed_workflows:
+                validate_workflow(commit)
+                reviewed_workflows.add(commit)
             changed.update(paths)
             edge = {'commit': commit, 'parent': parent, 'paths': paths}
             digest.update((json.dumps(edge, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode('utf-8'))
     return {'schema_version': 1, 'kind': 'preview-release-input-equivalence',
             'debug_source_sha': debug_source_sha, 'release_source_sha': release_source_sha,
             'intervening_commit_count': len(commits), 'intervening_commits': commits,
-            'edge_count': edge_count, 'changed_paths': sorted(changed), 'edge_sha256': digest.hexdigest()}
+            'edge_count': edge_count, 'changed_paths': sorted(changed), 'edge_sha256': digest.hexdigest(),
+            'release_workflow': workflow_proof, 'input_maps': input_maps}
 
 
 def validate_debug_evidence(report, release_source_sha, cwd=ROOT):
@@ -96,6 +217,10 @@ def validate_debug_evidence(report, release_source_sha, cwd=ROOT):
     require(exact_data(report.get('release_input_equivalence'),
                        release_input_equivalence(report['source_sha'], release_source_sha, cwd)),
             'Release preview input equivalence proof differs from Git history')
+    maps = report['release_input_equivalence']['input_maps']
+    require(exact_data(report.get('source_inputs'), maps['original']) and
+            exact_data(report.get('release_source_inputs'), maps['current']) and
+            exact_data(report.get('proposal_source_inputs'), maps['proposal']), 'Release preview Debug input map binding differs')
     require(all(type(report.get(key)) is int and 0 < report[key] < 10 ** 20 for key in ('run_id', 'run_attempt')),
             'Original Debug run identity is invalid')
     summary = report.get('debug_test_evidence')
@@ -253,8 +378,8 @@ def verify_debug_evidence(release_source_sha, run_id, attempt, destination, api=
     validate_archive(unsigned_directory / ARCHIVE_FILE, expected_binding, test_summary)
 
     sources, strict = source_hashes(ROOT), input_hashes(ROOT)
-    require(exact_data(signed.get('source_input_hashes'), sources) and
-            exact_data(signed.get('strict_input_hashes'), strict) and
+    validate_source_input_maps(signed.get('source_input_hashes'), sources, equivalence)
+    require(exact_data(signed.get('strict_input_hashes'), strict) and
             all(name in strict for name in required_inputs(ROOT)), 'Debug original inputs differ from release main')
     for name, digest in strict.items():
         require(committed_hash(ROOT, 'android/' + name, source_sha) == digest, 'Debug strict input is not its frozen Git byte')
@@ -288,7 +413,9 @@ def verify_debug_evidence(release_source_sha, run_id, attempt, destination, api=
                                   'sha256': selected['archive_sha256'], 'run_id': run_id, 'run_attempt': attempt},
               'unsigned_artifact': unsigned_provenance, 'build_manifest_sha256': selected['build_manifest_sha256'],
               'unsigned_build_manifest_sha256': sha256(unsigned_directory / 'build-manifest.json'),
-              'source_inputs': input_summary(sources), 'strict_inputs': input_summary(strict),
+              'source_inputs': input_summary(signed['source_input_hashes']),
+              'release_source_inputs': input_summary(sources),
+              'proposal_source_inputs': equivalence['input_maps']['proposal'], 'strict_inputs': input_summary(strict),
               'test_scope': 'full-debug-once', 'debug_test_evidence': test_summary, 'roles': roles,
               'optimized_release_device_acceptance': 'NOT_GRANTED'}
     require(len(json.dumps(report, sort_keys=True, allow_nan=False).encode('utf-8')) <= MAX_REPORT_BYTES,

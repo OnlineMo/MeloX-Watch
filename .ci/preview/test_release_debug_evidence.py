@@ -28,6 +28,9 @@ class GitRepository:
             '.github/actions/setup-build/action.yml', '.github/actions/setup-verify/action.yml',
             'version.properties', '.ci/toolchain.properties', '.ci/upstream-lock.json',
             '.ci/signing-certificates.json', 'scripts/ci/build.py')})
+        proposal = (Path(evidence.__file__).parent / 'proposals/release-preview.yml.txt').read_text(encoding='utf-8')
+        self.original_files[evidence.RELEASE_WORKFLOW] = self.original_files[evidence.RELEASE_PROPOSAL] = proposal
+        self.original_files[evidence.RELEASE_POLICY] = (Path(evidence.__file__).parent / 'release_workflow_policy.py').read_text(encoding='utf-8')
         self.source = self.commit(self.original_files, 'baseline')
 
     def git(self, *args):
@@ -61,11 +64,15 @@ def debug_report(repository, release):
     artifacts = {kind + '_artifact': {'id': artifact, 'name': f'{prefix}-debug-{run}-{attempt}',
                  'sha256': 'a' * 64, 'run_id': run, 'run_attempt': attempt}
                  for kind, prefix, artifact in (('signed', 'watch', 50), ('unsigned', 'unsigned', 51))}
+    proof = repository.proof(release)
     return {'schema_version': 2, 'kind': 'release-preview-debug-evidence', 'source_sha': source,
             'build_sha': source, 'release_source_sha': release, 'run_id': run, 'run_attempt': attempt,
             'jobs': [{'id': index, 'name': name, 'conclusion': 'success'}
                      for index, name in enumerate(evidence.JOBS, 1)],
-            **artifacts, 'release_input_equivalence': repository.proof(release), 'test_scope': 'full-debug-once',
+            **artifacts, 'release_input_equivalence': proof, 'test_scope': 'full-debug-once',
+            'source_inputs': copy.deepcopy(proof['input_maps']['original']),
+            'release_source_inputs': copy.deepcopy(proof['input_maps']['current']),
+            'proposal_source_inputs': copy.deepcopy(proof['input_maps']['proposal']),
             'debug_test_evidence': {'schema_version': 1, 'archive_file': 'debug-tests.zip', 'archive_sha256': 'b' * 64,
                                     'binding': binding, 'test_scope': 'watch-and-phone-debug-once', 'tasks': tasks},
             'optimized_release_device_acceptance': 'NOT_GRANTED'}
@@ -83,9 +90,12 @@ class ReleaseInputEquivalenceTests(unittest.TestCase):
 
     def test_exact_reviewed_tools_and_records_are_allowed(self):
         repository = self.repository
-        release = repository.commit({path: 'reviewed change\n' for path in evidence.REUSE_PATHS})
+        files = {path: 'reviewed change\n' for path in evidence.REUSE_PATHS}
+        files[evidence.RELEASE_POLICY] = repository.original_files[evidence.RELEASE_POLICY] + '\n# Reviewed policy record.\n'
+        files[evidence.RELEASE_PROPOSAL] = files[evidence.RELEASE_WORKFLOW] = repository.original_files[evidence.RELEASE_WORKFLOW] + '\n# Reviewed proposal record.\n'
+        release = repository.commit(files)
         proof = repository.proof(release)
-        self.assertEqual(proof['changed_paths'], sorted(evidence.REUSE_PATHS))
+        self.assertEqual(proof['changed_paths'], sorted(evidence.REUSE_PATHS | {evidence.RELEASE_WORKFLOW}))
         self.assertEqual(proof['intervening_commits'], [release])
         self.assertEqual(proof, repository.proof(release))
 
@@ -173,6 +183,74 @@ class ReleaseInputEquivalenceTests(unittest.TestCase):
             with self.subTest(limit=limit), patch.object(evidence, limit, 0), self.assertRaises(ValueError):
                 self.repository.proof(release)
 
+    def test_unique_reviewed_release_workflow_seals_three_input_maps(self):
+        repository = self.repository
+        reviewed = repository.original_files[evidence.RELEASE_WORKFLOW] + '\n# Reviewed Release reader maintenance.\n'
+        release = repository.commit({evidence.RELEASE_WORKFLOW: reviewed, evidence.RELEASE_PROPOSAL: reviewed})
+        proof = repository.proof(release)
+        self.assertNotEqual(proof['release_workflow']['original_sha256'], proof['release_workflow']['current_sha256'])
+        self.assertEqual(proof['release_workflow']['current_sha256'], proof['release_workflow']['proposal_sha256'])
+        self.assertNotEqual(proof['input_maps']['original'], proof['input_maps']['current'])
+        self.assertEqual(proof['input_maps']['current'], proof['input_maps']['proposal'])
+        original = evidence.git_source_inputs(repository.root, repository.source)
+        current = evidence.git_source_inputs(repository.root, release)
+        original_copy, current_copy = copy.deepcopy(original), copy.deepcopy(current)
+        evidence.validate_source_input_maps(original, current, proof)
+        self.assertEqual((original, current), (original_copy, current_copy))
+        for mutation in ('extra', 'missing', 'another input', 'original workflow'):
+            with self.subTest(mutation=mutation):
+                altered = copy.deepcopy(original)
+                if mutation == 'extra':
+                    altered['.github/workflows/unreviewed.yml'] = 'a' * 64
+                elif mutation == 'missing':
+                    altered.pop('scripts/ci/build.py')
+                elif mutation == 'another input':
+                    altered['scripts/ci/build.py'] = 'a' * 64
+                else:
+                    altered[evidence.RELEASE_WORKFLOW] = current[evidence.RELEASE_WORKFLOW]
+                with self.assertRaises(ValueError):
+                    evidence.validate_source_input_maps(altered, current, proof)
+
+    def test_workflow_must_equal_its_committed_proposal(self):
+        release = self.repository.commit({evidence.RELEASE_WORKFLOW:
+            self.repository.original_files[evidence.RELEASE_WORKFLOW] + '\n# Unreviewed maintenance.\n'})
+        with self.assertRaises(ValueError):
+            self.repository.proof(release)
+
+    def test_committed_proposal_change_without_matching_workflow_is_rejected(self):
+        release = self.repository.commit({evidence.RELEASE_PROPOSAL:
+            self.repository.original_files[evidence.RELEASE_PROPOSAL] + '\n# Pending proposal.\n'})
+        with self.assertRaises(ValueError):
+            self.repository.proof(release)
+
+    def test_matching_invalid_workflow_and_rejecting_policy_are_rejected(self):
+        repository = self.repository
+        invalid = repository.original_files[evidence.RELEASE_WORKFLOW].replace('timeout-minutes: 35', 'timeout-minutes: 999')
+        release = repository.commit({evidence.RELEASE_WORKFLOW: invalid, evidence.RELEASE_PROPOSAL: invalid})
+        with self.assertRaises(ValueError):
+            repository.proof(release)
+        repository = GitRepository(self)
+        release = repository.commit({evidence.RELEASE_POLICY: 'def validate(workflow):\n    return False\n'})
+        with self.assertRaises(ValueError):
+            repository.proof(release)
+
+    def test_unreviewed_workflow_restored_before_final_source_is_rejected(self):
+        repository = self.repository
+        repository.commit({evidence.RELEASE_WORKFLOW: repository.original_files[evidence.RELEASE_WORKFLOW] + '\n# Unreviewed change.\n'})
+        release = repository.commit({evidence.RELEASE_WORKFLOW: repository.original_files[evidence.RELEASE_WORKFLOW]}, 'restore workflow')
+        with self.assertRaises(ValueError):
+            repository.proof(release)
+
+    def test_git_only_consumer_does_not_need_live_workflow_or_android_files(self):
+        repository = self.repository
+        reviewed = repository.original_files[evidence.RELEASE_WORKFLOW] + '\n# Reviewed maintenance.\n'
+        release = repository.commit({evidence.RELEASE_WORKFLOW: reviewed, evidence.RELEASE_PROPOSAL: reviewed})
+        proof = repository.proof(release)
+        (repository.root / evidence.RELEASE_WORKFLOW).unlink()
+        (repository.root / 'android/app/src/main/AndroidManifest.xml').unlink()
+        (repository.root / evidence.RELEASE_POLICY).unlink()
+        self.assertEqual(repository.proof(release), proof)
+
 
 class OriginalDebugBindingTests(unittest.TestCase):
     def setUp(self):
@@ -207,6 +285,20 @@ class OriginalDebugBindingTests(unittest.TestCase):
             with self.subTest(field=field):
                 report = copy.deepcopy(self.report)
                 report[field] = value
+                with self.assertRaises(ValueError):
+                    self.validate(report)
+
+    def test_workflow_and_input_map_report_bindings_cannot_be_rewritten(self):
+        for field in ('source_inputs', 'release_source_inputs', 'proposal_source_inputs'):
+            with self.subTest(field=field):
+                report = copy.deepcopy(self.report)
+                report[field]['sha256'] = '0' * 64
+                with self.assertRaises(ValueError):
+                    self.validate(report)
+        for field in ('original_sha256', 'current_sha256', 'proposal_sha256', 'policy_sha256'):
+            with self.subTest(field=field):
+                report = copy.deepcopy(self.report)
+                report['release_input_equivalence']['release_workflow'][field] = '0' * 64
                 with self.assertRaises(ValueError):
                     self.validate(report)
 
