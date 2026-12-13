@@ -588,20 +588,12 @@ private val watchVolumeWavesGlyphPath = PathParser().parsePathString(
 ).toPath()
 
 private fun DrawScope.drawWatchGlyph(glyph: WatchGlyph, color: Color) {
+    if (drawWatchReferenceGlyph(glyph, color)) return
     val width = size.width
     val height = size.height
     val stroke = 2.dp.toPx()
     fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(color,
         Offset(width * x1, height * y1), Offset(width * x2, height * y2), strokeWidth = stroke)
-    fun triangle(left: Float, right: Float) {
-        val path = Path().apply {
-            moveTo(width * left, height * 0.16f)
-            lineTo(width * right, height * 0.5f)
-            lineTo(width * left, height * 0.84f)
-            close()
-        }
-        drawPath(path, color)
-    }
     when (glyph) {
         WatchGlyph.SEQUENCE -> {
             val path = Path().apply {
@@ -620,62 +612,10 @@ private fun DrawScope.drawWatchGlyph(glyph: WatchGlyph, color: Color) {
             drawRoundRect(color, Offset(width * 8.6f / 24f, height * (y - 1.1f) / 24f),
                 Size(width * 12.6f / 24f, height * 2.2f / 24f), CornerRadius(width * 1.1f / 24f))
         }
-        WatchGlyph.BACK -> {
-            val path = Path().apply {
-                moveTo(width * 0.65f, height * 0.15f)
-                lineTo(width * 0.3f, height * 0.5f)
-                lineTo(width * 0.65f, height * 0.85f)
-            }
-            drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        }
-        WatchGlyph.CHEVRON -> {
-            val path = Path().apply {
-                moveTo(width * 0.35f, height * 0.2f)
-                lineTo(width * 0.65f, height * 0.5f)
-                lineTo(width * 0.35f, height * 0.8f)
-            }
-            drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        }
-        WatchGlyph.MUSIC -> {
-            line(0.35f, 0.2f, 0.8f, 0.12f); line(0.35f, 0.2f, 0.35f, 0.73f); line(0.8f, 0.12f, 0.8f, 0.65f)
-            drawCircle(color, width * 0.13f, Offset(width * 0.23f, height * 0.75f))
-            drawCircle(color, width * 0.13f, Offset(width * 0.68f, height * 0.67f))
-        }
-        WatchGlyph.LIBRARY -> {
-            line(0.15f, 0.15f, 0.15f, 0.85f); line(0.35f, 0.15f, 0.35f, 0.85f)
-            line(0.57f, 0.17f, 0.57f, 0.85f); line(0.7f, 0.19f, 0.86f, 0.83f)
-        }
-        WatchGlyph.ALBUM -> {
-            drawRoundRect(color, Offset(width * 0.12f, height * 0.12f), Size(width * 0.76f, height * 0.76f),
-                CornerRadius(width * 0.12f), style = Stroke(stroke))
-            drawCircle(color, width * 0.21f, style = Stroke(stroke))
-            drawCircle(color, width * 0.045f)
-        }
-        WatchGlyph.ARTIST -> {
-            drawCircle(color, width * 0.18f, Offset(width * 0.5f, height * 0.29f), style = Stroke(stroke))
-            drawArc(color, 180f, 180f, false, Offset(width * 0.17f, height * 0.52f),
-                Size(width * 0.66f, height * 0.6f), style = Stroke(stroke))
-        }
-        WatchGlyph.FOLDER -> {
-            val path = Path().apply {
-                moveTo(width * 0.12f, height * 0.3f); lineTo(width * 0.12f, height * 0.18f)
-                lineTo(width * 0.4f, height * 0.18f); lineTo(width * 0.5f, height * 0.3f)
-                lineTo(width * 0.88f, height * 0.3f); lineTo(width * 0.88f, height * 0.82f)
-                lineTo(width * 0.12f, height * 0.82f); close()
-            }
-            drawPath(path, color, style = Stroke(stroke))
-        }
         WatchGlyph.LYRICS -> {
             withTransform({ scale(width / 24f, height / 24f, pivot = Offset.Zero) }) {
                 drawPath(watchLyricsGlyphPath, color,
                     style = Stroke(2.1f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
-        }
-        WatchGlyph.SETTINGS -> {
-            drawCircle(color, width * 0.24f, style = Stroke(stroke)); drawCircle(color, width * 0.08f, style = Stroke(stroke))
-            for ((x, y) in listOf(0.5f to 0.08f, 0.8f to 0.2f, 0.92f to 0.5f, 0.8f to 0.8f,
-                0.5f to 0.92f, 0.2f to 0.8f, 0.08f to 0.5f, 0.2f to 0.2f)) {
-                line(0.5f + (x - 0.5f) * 0.64f, 0.5f + (y - 0.5f) * 0.64f, x, y)
             }
         }
         WatchGlyph.VOLUME -> {
@@ -711,11 +651,6 @@ private fun DrawScope.drawWatchGlyph(glyph: WatchGlyph, color: Color) {
             }
             drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
-        WatchGlyph.SEARCH -> {
-            drawCircle(color, width * 0.27f, Offset(width * 0.4f, height * 0.4f), style = Stroke(stroke))
-            line(0.61f, 0.61f, 0.88f, 0.88f)
-        }
-        WatchGlyph.MINUS -> line(0.22f, 0.5f, 0.78f, 0.5f)
         WatchGlyph.LOCATE -> {
             val center = Offset(width / 2f, height / 2f)
             drawCircle(color, size.minDimension * 0.27f, center, style = Stroke(stroke))
@@ -727,15 +662,10 @@ private fun DrawScope.drawWatchGlyph(glyph: WatchGlyph, color: Color) {
                     center + Offset(0f, direction * height * 0.46f), strokeWidth = stroke, cap = StrokeCap.Round)
             }
         }
-        WatchGlyph.INFO, WatchGlyph.HELP -> {
+        WatchGlyph.INFO -> {
             drawCircle(color, width * 0.38f, style = Stroke(stroke))
             drawCircle(color, width * 0.045f, Offset(width * 0.5f, height * 0.29f))
             line(0.5f, 0.45f, 0.5f, 0.73f)
-        }
-        WatchGlyph.PLAY -> triangle(0.27f, 0.85f)
-        WatchGlyph.PAUSE -> {
-            drawRect(color, Offset(width * 0.23f, height * 0.17f), Size(width * 0.18f, height * 0.66f))
-            drawRect(color, Offset(width * 0.59f, height * 0.17f), Size(width * 0.18f, height * 0.66f))
         }
         WatchGlyph.PREVIOUS -> withTransform({ scale(width / 24f, height / 24f, pivot = Offset.Zero) }) {
             drawPath(watchPreviousGlyphPath, color)
@@ -745,6 +675,9 @@ private fun DrawScope.drawWatchGlyph(glyph: WatchGlyph, color: Color) {
         }
         WatchGlyph.HEART, WatchGlyph.HEART_FILLED, WatchGlyph.SHUFFLE, WatchGlyph.REPEAT,
         WatchGlyph.REPEAT_ONE, WatchGlyph.MOON, WatchGlyph.OUTPUT, WatchGlyph.RADIO, WatchGlyph.SORT,
-        WatchGlyph.CHECK, WatchGlyph.CLOSE, WatchGlyph.PLUS, WatchGlyph.DOWNLOAD, WatchGlyph.EYE -> Unit
+        WatchGlyph.CHECK, WatchGlyph.CLOSE, WatchGlyph.PLUS, WatchGlyph.DOWNLOAD, WatchGlyph.EYE,
+        WatchGlyph.BACK, WatchGlyph.CHEVRON, WatchGlyph.PLAY, WatchGlyph.PAUSE, WatchGlyph.MUSIC,
+        WatchGlyph.LIBRARY, WatchGlyph.ALBUM, WatchGlyph.ARTIST, WatchGlyph.FOLDER, WatchGlyph.SETTINGS,
+        WatchGlyph.SEARCH, WatchGlyph.HELP, WatchGlyph.MINUS -> Unit
     }
 }
