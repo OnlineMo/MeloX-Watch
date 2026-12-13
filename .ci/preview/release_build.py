@@ -21,6 +21,7 @@ from ci_common import (OWNER, OWNER_EMAIL, OWNER_ID, REPOSITORY, SHA_PATTERN, cl
                        expected_identity, git, no_signing_secrets, properties, require,
                        run_tool, sha256, write_checksums, write_json)
 from package_contract import git_bytes, input_hashes, native_abis, project_plan
+from release_evidence import verify_protections
 from release_debug_evidence import verify_debug_evidence
 from version_policy import next_release
 
@@ -105,6 +106,8 @@ def prepare(version, debug_run_id, debug_attempt, debug_artifact_id=None):
     run_id, attempt = run_identity(client)
     source = os.environ['GITHUB_SHA']
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'main advanced after preview dispatch')
+    # Reject missing promotion or protection evidence before spending either ARM compile budget.
+    verify_protections(client, source, 'preview-' + version)
     require(git('rev-parse', '--is-shallow-repository') == 'false', 'Preview snapshot needs complete history')
     plan = project_plan(ROOT, source)
     evidence_dir = ROOT / 'preview-debug-input'
