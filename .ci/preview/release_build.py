@@ -21,8 +21,8 @@ from ci_common import (OWNER, OWNER_EMAIL, OWNER_ID, REPOSITORY, SHA_PATTERN, cl
                        expected_identity, git, no_signing_secrets, properties, require,
                        run_tool, sha256, write_checksums, write_json)
 from package_contract import git_bytes, input_hashes, native_abis, project_plan
-from release_evidence import verify_protections
-from release_debug_evidence import verify_debug_evidence
+from release_protection_client import ProtectionClient, protection_error_details
+from release_debug_evidence import validate_debug_evidence, verify_debug_evidence
 from version_policy import next_release
 
 WORKFLOW_PATH = '.github/workflows/release-preview.yml'
@@ -89,11 +89,16 @@ def fetch_snapshot(client, artifact_id=None, *, checkout=False):
     descriptor = json.loads((destination / 'snapshot-manifest.json').read_text(encoding='utf-8'))
     require(descriptor.get('kind') == 'release-preview-snapshot' and
             descriptor.get('preview_version') == PREVIEW_VERSION and descriptor['source_sha'] == os.environ['GITHUB_SHA'] and
+            descriptor.get('release_source_sha') == descriptor['source_sha'] and
             descriptor['run_id'] == run_id and descriptor['run_attempt'] == attempt,
             'Preview snapshot source, version or attempt differs')
     require(sha256(destination / 'debug-evidence.json') == descriptor['debug_evidence_sha256'],
             'Preview Debug evidence bytes differ')
     import_snapshot(destination, descriptor)
+    evidence = validate_debug_evidence(json.loads((destination / 'debug-evidence.json').read_text(encoding='utf-8')),
+                                       descriptor['release_source_sha'])
+    require(evidence['source_sha'] == descriptor.get('debug_source_sha') and
+            evidence['build_sha'] == descriptor.get('debug_build_sha'), 'Preview snapshot original Debug binding differs')
     if checkout:
         git('switch', '--detach', descriptor['snapshot_sha'])
     return descriptor, provenance
@@ -103,19 +108,20 @@ def prepare(version, debug_run_id, debug_attempt, debug_artifact_id=None):
     context()
     require(version == PREVIEW_VERSION, 'This authorization covers preview-0.0.2')
     client = GitHub()
+    protection_client = ProtectionClient(client)
     run_id, attempt = run_identity(client)
     source = os.environ['GITHUB_SHA']
     require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'main advanced after preview dispatch')
     # Reject missing promotion or protection evidence before spending either ARM compile budget.
-    verify_protections(client, source, 'preview-' + version)
+    protection_client.verify(source, 'preview-' + version)
     require(git('rev-parse', '--is-shallow-repository') == 'false', 'Preview snapshot needs complete history')
     plan = project_plan(ROOT, source)
     evidence_dir = ROOT / 'preview-debug-input'
     evidence = verify_debug_evidence(source, debug_run_id, debug_attempt, evidence_dir, api=client)
     if debug_artifact_id is not None:
         require(evidence['signed_artifact']['id'] == debug_artifact_id, 'Selected Debug artifact differs')
-    require(evidence['source_sha'] == source and evidence['test_scope'] == 'full-debug-once',
-            'Release preview requires the same frozen source full Debug evidence')
+    require(evidence['release_source_sha'] == source and evidence['test_scope'] == 'full-debug-once',
+            'Release preview requires verified original Debug evidence for its release source')
     evidence_file = evidence_dir / 'debug-evidence.json'
     require(evidence_file.is_file(), 'Verified Debug evidence report is missing')
     history, tags = release_history(client)
@@ -133,7 +139,9 @@ def prepare(version, debug_run_id, debug_attempt, debug_artifact_id=None):
                     GIT_COMMITTER_NAME=OWNER, GIT_COMMITTER_EMAIL=OWNER_EMAIL)
     git('-c', 'commit.gpgsign=false', 'commit', '-m', 'chore(release): v' + version, env=identity)
     descriptor = {'schema_version': 2, 'kind': 'release-preview-snapshot', 'repository': REPOSITORY,
-                  'preview_version': version, 'source_sha': source, **plan, 'snapshot_sha': git('rev-parse', 'HEAD'),
+                  'preview_version': version, 'source_sha': source, 'release_source_sha': source,
+                  'debug_source_sha': evidence['source_sha'], 'debug_build_sha': evidence['build_sha'],
+                  **plan, 'snapshot_sha': git('rev-parse', 'HEAD'),
                   'main_commit_count': count, 'previous_max_code': max((value for _, value in history), default=0),
                   'version': {'versionName': version, 'versionCode': str(code)}, 'prerelease': True,
                   'run_id': run_id, 'run_attempt': attempt, 'debug_evidence_sha256': sha256(evidence_file),
@@ -151,15 +159,19 @@ def prepare(version, debug_run_id, debug_attempt, debug_artifact_id=None):
 
 def validate_build_manifest(manifest, abi, snapshot_descriptor, signing='stable'):
     require(abi in ABIS and signing in ('unsigned', 'stable'), 'Invalid preview ABI or signing state')
+    require(snapshot_descriptor.get('release_source_sha') == snapshot_descriptor['source_sha'],
+            'Release preview snapshot source alias differs')
     expected = {'schema_version': 1, 'kind': 'release-preview-build', 'repository': REPOSITORY,
                 'preview_version': PREVIEW_VERSION, 'mode': 'release', 'abi': abi, 'signing': signing,
-                **{key: snapshot_descriptor[key] for key in ('source_sha', 'snapshot_sha', 'version', 'run_id', 'run_attempt')},
+                **{key: snapshot_descriptor[key] for key in ('source_sha', 'release_source_sha', 'debug_source_sha',
+                    'debug_build_sha', 'snapshot_sha', 'version', 'run_id', 'run_attempt')},
                 'debug_evidence_sha256': snapshot_descriptor['debug_evidence_sha256'], 'device_validation': 'NOT RUN'}
     require(all(type(manifest.get(key)) is type(value) and manifest[key] == value for key, value in expected.items()),
             'Release preview build provenance differs')
     evidence = manifest.get('debug_evidence')
-    require(type(evidence) is dict and evidence.get('source_sha') == snapshot_descriptor['source_sha'] and
-            evidence.get('test_scope') == 'full-debug-once', 'Release preview Debug binding differs')
+    validate_debug_evidence(evidence, snapshot_descriptor['release_source_sha'])
+    require(evidence['source_sha'] == snapshot_descriptor['debug_source_sha'] and
+            evidence['build_sha'] == snapshot_descriptor['debug_build_sha'], 'Release preview original Debug binding differs')
     apk = manifest.get('apk')
     require(type(apk) is dict and apk.get('file') == f'watch-release-{abi}.apk' and apk.get('abis') == [abi] and
             all(type(apk.get(key)) is type(value) and apk[key] == value for key, value in
@@ -269,7 +281,8 @@ def compile_apk(abi, snapshot_artifact_id=None):
     evidence_file = ROOT / 'snapshot-input/debug-evidence.json'
     manifest = {'schema_version': 1, 'kind': 'release-preview-build', 'repository': REPOSITORY,
                 'preview_version': PREVIEW_VERSION, 'mode': 'release', 'abi': abi, 'signing': 'unsigned',
-                **{key: descriptor[key] for key in ('source_sha', 'snapshot_sha', 'version', 'run_id', 'run_attempt')},
+                **{key: descriptor[key] for key in ('source_sha', 'release_source_sha', 'debug_source_sha', 'debug_build_sha',
+                    'snapshot_sha', 'version', 'run_id', 'run_attempt')},
                 'snapshot_artifact': provenance, 'debug_evidence_sha256': sha256(evidence_file),
                 'debug_evidence': json.loads(evidence_file.read_text(encoding='utf-8')),
                 'source_inputs': digest_inputs(source_inputs), 'strict_inputs': digest_inputs(strict_inputs),
@@ -403,5 +416,6 @@ if __name__ == '__main__':
         main()
     except Exception as error:
         # Parser and tools can carry local paths; publish only a fixed failure and exception class.
-        print(json.dumps({'status': 'failed', 'error': 'release_preview_build_failed', 'type': type(error).__name__}))
+        print(json.dumps({'status': 'failed', 'error': 'release_preview_build_failed',
+                          'type': type(error).__name__, **protection_error_details(error)}))
         raise SystemExit(1) from None
