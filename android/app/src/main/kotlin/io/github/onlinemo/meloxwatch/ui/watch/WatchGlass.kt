@@ -17,7 +17,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
@@ -27,23 +30,31 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.LocalReduceMotion
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
+import io.github.onlinemo.meloxwatch.data.themes.BackgroundViewport
 
-/** 透明材质透出既有背景和页头缓存；控件不再启动采样、解码或独立模糊任务。 */
+/** 控件只绘制共享背景派生图；不启动采样、解码或独立模糊任务。 */
 @Composable
 internal fun Modifier.watchGlassSurface(
     pressed: Boolean,
@@ -65,9 +76,18 @@ internal fun Modifier.watchGlassSurface(
         label = "watch-glass-press")
     val fill = animateFloatAsState(if (pressed) 0.26f else idleAlpha,
         tween(if (reduced) 0 else 150), label = "watch-glass-fill")
+    val backdrop = LocalWatchGlassBackdrop.current
+    val dim = LocalWatchGlassDim.current
+    val motion = LocalWatchGlassMotion.current
+    var placement by remember { mutableStateOf<WatchGlassPlacement?>(null) }
+    val recordedTransform = remember { WatchGlassTransform() }
     return watchHeaderBackdropChanges().graphicsLayer {
         scaleX = scale.value
         scaleY = scale.value
+    }.onGloballyPositioned { coordinates ->
+        val next = WatchGlassPlacement(coordinates, coordinates.localToWindow(Offset.Zero),
+            coordinates.localToWindow(Offset(1f, 0f)), coordinates.localToWindow(Offset(0f, 1f)))
+        if (placement != next) placement = next
     }.drawWithCache {
         val rimWidth = 0.75.dp.toPx()
         if (size.minDimension <= rimWidth * 2f) return@drawWithCache onDrawWithContent { drawContent() }
@@ -100,12 +120,51 @@ internal fun Modifier.watchGlassSurface(
             strokeWidth = 0.5.dp.toPx()
             setShadowLayer(0.5.dp.toPx(), 0f, 0.5.dp.toPx(), color)
         }
+        val drawing = backdrop?.drawing
+        val colorFilter = drawing?.let { ColorFilter.colorMatrix(watchGlassColorMatrix(it.scene.mask, dim)) }
+        val physicalClip = drawing?.scene?.viewport?.roundClip?.let { circle -> Path().apply {
+            addOval(Rect(circle.centerX - circle.radius, circle.centerY - circle.radius,
+                circle.centerX + circle.radius, circle.centerY + circle.radius))
+        } }
         onDrawWithContent {
             val contentScope = this
             clipPath(outline, clipOp = ClipOp.Difference) {
                 drawIntoCanvas { it.nativeCanvas.drawPath(nativeOutline, shadow) }
             }
             clipPath(outline) {
+                val coordinates = placement?.coordinates
+                val surface = drawing?.scene?.coordinates
+                var painted = false
+                // 直接订阅现有按压/Pager 状态；父层重放不能把背景纹理一起拉伸。
+                if (scale.value.isFinite() && motion().isFinite() && drawing != null &&
+                    (drawing.scene.image == null || drawing.frame != null) &&
+                    drawing.frame?.lease?.bitmap?.isRecycled != true) {
+                    if (coordinates?.isAttached == true && surface?.isAttached == true) {
+                        recordedTransform.matrix.reset()
+                        coordinates.transformFrom(surface, recordedTransform.matrix)
+                        recordedTransform.viewport = drawing.scene.viewport
+                        recordedTransform.key = drawing.frame?.key
+                        recordedTransform.valid = recordedTransform.matrix.values.all { it.isFinite() }
+                    }
+                    // EdgeBack 的已 pin 原图允许 HWUI 重画已退休树；只复用该帧实际画过的坐标。
+                    val canTransform = recordedTransform.valid && recordedTransform.viewport == drawing.scene.viewport &&
+                        recordedTransform.key == drawing.frame?.key &&
+                        (coordinates?.isAttached == true && surface?.isAttached == true || drawing.retained)
+                    if (canTransform) withTransform({ transform(recordedTransform.matrix) }) {
+                        fun androidx.compose.ui.graphics.drawscope.DrawScope.paintBackground() {
+                            val viewport = drawing.scene.viewport
+                            val image = drawing.frame?.image
+                            if (image == null) drawRect(Color(drawing.scene.baseColor),
+                                size = androidx.compose.ui.geometry.Size(viewport.widthPx.toFloat(), viewport.heightPx.toFloat()),
+                                colorFilter = colorFilter)
+                            else drawImage(image, dstSize = IntSize(viewport.widthPx, viewport.heightPx),
+                                filterQuality = FilterQuality.Low, colorFilter = colorFilter)
+                        }
+                        if (physicalClip == null) paintBackground() else clipPath(physicalClip) { paintBackground() }
+                        painted = true
+                    }
+                }
+                if (painted && drawing != null) backdrop?.didDraw(drawing)
                 drawPath(outline, Color.White.copy(alpha = fill.value))
                 drawIntoCanvas { it.nativeCanvas.drawPath(nativeOutline, innerLight) }
                 drawPath(rim, rimBrush, style = Stroke(rimWidth))
@@ -113,6 +172,16 @@ internal fun Modifier.watchGlassSurface(
             }
         }
     }
+}
+
+private data class WatchGlassPlacement(val coordinates: LayoutCoordinates, val origin: Offset,
+    val horizontal: Offset, val vertical: Offset)
+
+private class WatchGlassTransform {
+    val matrix = Matrix()
+    var viewport: BackgroundViewport? = null
+    var key: String? = null
+    var valid = false
 }
 
 /** 显式玻璃动作保留普通行的尺寸、文字和单一命令门禁。 */

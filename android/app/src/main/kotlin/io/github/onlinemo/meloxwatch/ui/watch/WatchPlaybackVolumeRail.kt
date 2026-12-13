@@ -29,12 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -78,7 +75,7 @@ internal fun watchVolumeAccent(accent: Color, text: Color, background: Color): C
 
 /**
  * The glass capsule preserves each shape's original volume-button disc and origin. Its button
- * and visible thumb/slider own separate 48dp-wide targets; height protects transport controls. The host
+ * and visible slider own separate 48dp-wide targets; height protects transport controls. The host
  * supplies the existing route-bound draft and exact callbacks, including disposal cancellation.
  */
 @Composable
@@ -145,7 +142,7 @@ internal fun WatchPlaybackVolumeRail(
                 enabled = toggleEnabled && (open || showButton),
                 onClick = onToggle), contentAlignment = Alignment.Center) {
             Box(Modifier.absoluteOffset(if (round) 3.5.dp else 0.dp, if (round) 6.5.dp else 0.dp).size(16.dp)) {
-                if (round) WatchSymbol(WatchGlyph.VOLUME, tint, Modifier.size(16.dp)) else WatchVolumeRailGlyph(tint)
+                WatchSymbol(WatchGlyph.VOLUME, tint, Modifier.size(16.dp))
             }
         }
         if (expanded || sliderOpacity > 0f) Canvas(Modifier.absoluteOffset(y = sliderTop).width(48.dp)
@@ -203,37 +200,19 @@ internal fun WatchPlaybackVolumeRail(
                     }
                 }
             }) {
-            // The thumb stays fully inside its slider target; the toggle keeps its own 48dp region.
+            // 轨道端点保留在独立输入区域内；音量按钮维持自己的 48dp 触区。
             val top = 6.dp.toPx()
             val bottom = size.height - top
             val center = size.width / 2f + if (round) 3.5.dp.toPx() else 0f
             val stroke = 6.dp.toPx()
-            drawLine(colors.focus, Offset(center, top), Offset(center, bottom),
+            drawLine(Color.White.copy(alpha = 0.22f), Offset(center, top), Offset(center, bottom),
                 strokeWidth = stroke, cap = StrokeCap.Round)
             displayed?.let { current ->
                 val end = Offset(center, bottom - (bottom - top) * current.toFloat())
                 val fill = if (drawEnabled || commitPending) colors.text else colors.disabled
                 if (current > 0.0) drawLine(fill, Offset(center, bottom), end, strokeWidth = stroke, cap = StrokeCap.Round)
-                drawCircle(colors.background, 5.5.dp.toPx(), end)
-                drawCircle(fill, 4.dp.toPx(), end)
             }
         }
-    }
-}
-
-@Composable
-private fun WatchVolumeRailGlyph(color: Color) {
-    Canvas(Modifier.size(16.dp)) {
-        val width = size.width
-        val height = size.height
-        val path = Path().apply {
-            moveTo(width * 0.12f, height * 0.36f); lineTo(width * 0.3f, height * 0.36f)
-            lineTo(width * 0.52f, height * 0.18f); lineTo(width * 0.52f, height * 0.82f)
-            lineTo(width * 0.3f, height * 0.64f); lineTo(width * 0.12f, height * 0.64f); close()
-        }
-        drawPath(path, color, style = Stroke(2.dp.toPx()))
-        drawArc(color, -60f, 120f, false, Offset(width * 0.47f, height * 0.19f),
-            Size(width * 0.4f, height * 0.62f), style = Stroke(2.dp.toPx()))
     }
 }
 

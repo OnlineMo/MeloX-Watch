@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
@@ -143,7 +144,7 @@ private fun WatchSettingSliderControl(title: String, text: String, value: Float,
             val start = Offset(radius, size.height / 2f)
             val end = Offset((size.width - radius).coerceAtLeast(radius), start.y)
             val fraction = (bounded - range.start) / (range.endInclusive - range.start)
-            drawLine(colors.focus, start, end, 5.dp.toPx(), StrokeCap.Round)
+            drawLine(Color.White.copy(alpha = 0.22f), start, end, 5.dp.toPx(), StrokeCap.Round)
             if (fraction > 0f) drawLine(if (mayUse) colors.accent else colors.disabled, start,
                 Offset(start.x + (end.x - start.x) * fraction, start.y), 5.dp.toPx(), StrokeCap.Round)
         }
