@@ -294,8 +294,12 @@ internal fun WatchPlaybackPages(
             // Conditional drawing can retire a child before its pager key moves. Preserve only
             // its saveable UI values under the semantic route; hidden owners remain disposed.
             pageStates.SaveableStateProvider(current.name) {
+                val glassMotion = remember(pager, index) {
+                    { index - pager.currentPage - pager.currentPageOffsetFraction }
+                }
                 CompositionLocalProvider(LocalWatchPlaybackDrawing provides
-                    (LocalWatchPlaybackDrawing.current || !active)) { content(current, active) }
+                    (LocalWatchPlaybackDrawing.current || !active),
+                    LocalWatchGlassMotion provides glassMotion) { content(current, active) }
             }
         } else Box(Modifier.fillMaxSize().clearAndSetSemantics { })
     }

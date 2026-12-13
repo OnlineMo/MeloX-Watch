@@ -4,17 +4,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.onlinemo.meloxwatch.data.local.DirectPlaybackMetadata
 import io.github.onlinemo.meloxwatch.data.library.LibraryTrack
@@ -25,8 +32,12 @@ import io.github.onlinemo.meloxwatch.data.themes.PlaybackBackgroundOptions
 import io.github.onlinemo.meloxwatch.data.themes.ThemeBackgroundMode
 import io.github.onlinemo.meloxwatch.data.themes.ThemeSnapshot
 import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
+import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.ui.ProbePageRuntime
 import io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackVisualMemory
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlassBackdrop
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchGlassBackdrop
+import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPowerSnapshot
 
 /** The actual Page/Window identity owns work; this surface has no independent lifecycle owner. */
 @Composable
@@ -49,6 +60,23 @@ internal fun PlaybackBackgroundSurface(
     val actualRound = LocalConfiguration.current.isScreenRound
     val readingMask = remember(snapshot.effectiveManifest.palette) { readingMaskForPalette(snapshot.effectiveManifest.palette) }
     var position by remember { mutableStateOf<PlaybackSurfacePosition?>(null) }
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val app = LocalContext.current.applicationContext as? MeloXApplication
+    val parentScope = rememberCoroutineScope()
+    val glass = remember(app, model, visualMemory) {
+        if (app == null || visualMemory == null) null else
+            WatchGlassBackdrop(app.localProviderIo, app.themeBitmaps, parentScope, visualMemory::canDraw)
+    }
+    val glassEnabled = LocalWatchAppearance.current.dynamicBlurEnabled && LocalWatchPowerSnapshot.current.powerSaveMode != true
+    val glassSigma = with(LocalDensity.current) { 10.dp.toPx() }
+    SideEffect {
+        glass?.setEnabled(glassEnabled)
+        if (visualMemory?.canDraw() == false) glass?.hide()
+    }
+    DisposableEffect(glass, visualMemory) {
+        glass?.let { visualMemory?.attachGlass(it) }
+        onDispose { glass?.close(); glass?.let { visualMemory?.detachGlass(it) } }
+    }
     val composedPosition = position
     val viewport = composedPosition?.let { playbackBackgroundViewport(it.width, it.height, it.originX, it.originY,
         actualRound, physicalRoundClipInWindow) }
@@ -88,20 +116,23 @@ internal fun PlaybackBackgroundSurface(
     val needsCover = mode == ThemeBackgroundMode.COVER_BLUR || mode == ThemeBackgroundMode.FLUID
     val resolvingCover = needsCover &&
         shown.request?.image == null && resolutionIssue == null && !coverSourceFailed
-    Box(modifier.fillMaxSize().onGloballyPositioned { coordinates ->
-        val size = coordinates.size
-        val origin = coordinates.positionInWindow()
+    Box(modifier.fillMaxSize().onGloballyPositioned { placed ->
+        coordinates = placed
+        val size = placed.size
+        val origin = placed.positionInWindow()
         val measured = PlaybackSurfacePosition(size.width, size.height, origin.x, origin.y)
         if (measured != position) position = measured
     }) {
         WatchPlaybackBackground(shown, Modifier.matchParentSize().drawWithContent {
             if (visualMemory != null && !visualMemory.canDraw()) {
                 drawWatchPlaybackBackground(base, readingMask)
+                glass?.hide()
                 return@drawWithContent
             }
             if (coverSourceFailed && needsCover) {
                 visualMemory?.clearBackground()
                 drawWatchPlaybackBackground(base, readingMask)
+                glass?.noteBackground(base, readingMask, coordinates, glassSigma)
                 return@drawWithContent
             }
             // Retired work still cancels; the same visual scope keeps only its already drawn pixels.
@@ -112,12 +143,20 @@ internal fun PlaybackBackgroundSurface(
             if (previous != null && retained == null) visualMemory?.clearBackground()
             if (current && shown.canReplaceBackground(resolvingCover)) {
                 drawContent()
+                glass?.noteBackground(shown, readingMask, coordinates, glassSigma)
                 if (shown.issue == null) visualMemory?.noteBackground(shown) else visualMemory?.clearBackground()
-            } else if (retained != null) drawWatchPlaybackBackground(retained, readingMask)
-            else if (shown === base || current) drawContent()
-            else drawWatchPlaybackBackground(base, readingMask)
+            } else if (retained != null) {
+                drawWatchPlaybackBackground(retained, readingMask)
+                glass?.noteBackground(retained, readingMask, coordinates, glassSigma)
+            } else if (shown === base || current) {
+                drawContent()
+                glass?.noteBackground(shown, readingMask, coordinates, glassSigma)
+            } else {
+                drawWatchPlaybackBackground(base, readingMask)
+                glass?.noteBackground(base, readingMask, coordinates, glassSigma)
+            }
         }, minimumReadingMask = readingMask, content = {})
-        content()
+        CompositionLocalProvider(LocalWatchGlassBackdrop provides glass) { content() }
     }
 }
 

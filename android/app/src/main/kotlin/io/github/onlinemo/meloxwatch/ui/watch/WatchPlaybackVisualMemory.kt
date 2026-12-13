@@ -43,6 +43,10 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     private val icons = mutableMapOf<ThemeIconRole, ThemeIconImage>()
     private val replacingIcons = mutableSetOf<ThemeIconRole>()
     private var edgeHold: EdgeHold? = null
+    private var glass: WatchGlassBackdrop? = null
+
+    fun attachGlass(drawing: WatchGlassBackdrop) { glass = drawing; if (moving) drawing.freeze() }
+    fun detachGlass(drawing: WatchGlassBackdrop) { if (glass === drawing) glass = null }
 
     fun attachLyrics(drawing: WatchLyricsMotionDrawing) { lyrics = drawing }
     fun detachLyrics(drawing: WatchLyricsMotionDrawing) { if (lyrics === drawing) lyrics = null }
@@ -93,6 +97,7 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
     fun beginMotion() {
         if (current()) {
             lyrics?.beginMotion(); moving = true
+            glass?.freeze()
             awaitingFonts = fonts != null; awaitingIcons = icons.isNotEmpty()
         }
     }
@@ -104,6 +109,7 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
             moving = false
             awaitingBackground = background != null
             awaitingArtwork = page == ProbePage.PLAYBACK && artwork != null
+            glass?.resume()
         }
     }
 
@@ -163,8 +169,11 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
         val recordedLyrics = lyrics?.hasRecordedFrameForEdgeBack == true
         val lyricsHold = lyrics?.pinForEdgeBack()
         if (recordedLyrics && lyricsHold == null) return null
+        val glassOwner = glass
+        val glassHold = glassOwner?.pin()
         val hold = EdgeHold(background, backgroundPin, artwork, artworkIdentity, artworkPin, fonts,
-            fontScope, iconScope, icons.toMap(), awaitingBackground, awaitingArtwork, awaitingFonts, awaitingIcons, lyricsHold)
+            fontScope, iconScope, icons.toMap(), awaitingBackground, awaitingArtwork, awaitingFonts, awaitingIcons,
+            lyricsHold, glassOwner, glassHold)
         background = null; backgroundPin = null; artwork = null; artworkIdentity = null; artworkPin = null
         fonts = null; fontScope = null; iconScope = null; icons.clear(); replacingIcons.clear()
         awaitingBackground = false; awaitingArtwork = false; awaitingFonts = false; awaitingIcons = false
@@ -180,16 +189,18 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
         private val savedAwaitingBackground: Boolean, private val savedAwaitingArtwork: Boolean,
         private val savedAwaitingFonts: Boolean, private val savedAwaitingIcons: Boolean,
         private var savedLyrics: ProbeEdgeBackRecordedHold?,
+        private val savedGlassOwner: WatchGlassBackdrop?, private var savedGlass: WatchGlassBackdrop.Hold?,
     ) : ProbeEdgeBackRecordedHold {
         private var open = true
         private var restored = false
         override val valid: Boolean get() = open && !closed && edgeHold === this &&
             savedArtwork?.isRecycled != true && savedBackground?.frame?.image?.bitmap?.isRecycled != true &&
-            savedIcons.values.none { it.bitmap.isRecycled } && savedLyrics?.valid != false
+            savedIcons.values.none { it.bitmap.isRecycled } && savedLyrics?.valid != false && savedGlass?.valid != false
 
         override fun releaseUnadmitted() {
             if (!open || restored || closed || edgeHold !== this || !canPresent()) return
             savedLyrics?.releaseUnadmitted()
+            savedGlass?.releaseUnadmitted(); savedGlassOwner?.resume()
             background = savedBackground; backgroundPin = savedBackgroundPin; savedBackgroundPin = null
             artwork = savedArtwork; artworkIdentity = savedArtworkIdentity; artworkPin = savedArtworkPin; savedArtworkPin = null
             fonts = savedFonts; savedFonts = null; icons.putAll(savedIcons)
@@ -218,6 +229,7 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
             release(savedLyrics); savedLyrics = null
             release(savedBackgroundPin); savedBackgroundPin = null
             release(savedArtworkPin); savedArtworkPin = null
+            release(savedGlass); savedGlass = null
             if (!restored) savedIcons.values.forEach(::release)
             savedFonts = null
             failure?.let { throw it }
@@ -232,6 +244,7 @@ internal class WatchPlaybackVisualMemory(private val canPresent: () -> Boolean) 
 
     fun hide() {
         lyrics?.clear()
+        glass?.hide()
         moving = false; awaitingBackground = false; awaitingArtwork = false; awaitingFonts = false; awaitingIcons = false
         fonts = null; fontScope = null; iconScope = null
         icons.values.forEach { it.close() }
