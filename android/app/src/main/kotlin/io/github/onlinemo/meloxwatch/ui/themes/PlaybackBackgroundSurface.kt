@@ -70,7 +70,7 @@ internal fun PlaybackBackgroundSurface(
     val glassEnabled = LocalWatchAppearance.current.dynamicBlurEnabled && LocalWatchPowerSnapshot.current.powerSaveMode != true
     val glassSigma = with(LocalDensity.current) { 10.dp.toPx() }
     SideEffect {
-        glass?.setEnabled(glassEnabled)
+        glass?.updateEnabled(glassEnabled)
         if (visualMemory?.canDraw() == false) glass?.hide()
     }
     DisposableEffect(glass, visualMemory) {

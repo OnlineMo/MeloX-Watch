@@ -108,7 +108,7 @@ internal class WatchGlassBackdrop(
         previous?.close()
     }
 
-    fun setEnabled(value: Boolean) {
+    fun updateEnabled(value: Boolean) {
         if (closed || enabled == value) return
         enabled = value
         if (!value) {
