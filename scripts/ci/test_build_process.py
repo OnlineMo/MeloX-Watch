@@ -285,12 +285,20 @@ class NativeCrashFilesTests(unittest.TestCase):
         self.assertEqual(result['omitted']['directory_changed'], 1)
         self.snapshot = monitor.snapshot_native_crashes(self.root, self.phase)
         candidate = self.new_crash(name='hs_err_pid124.log')
+        # 按文件系统实际记录的时间界定夹具窗口，避免时间精度差异提前过滤候选。
+        candidate_stat = candidate.stat()
+        started_ns = min(candidate_stat.st_mtime_ns, candidate_stat.st_ctime_ns) - 1
+        ended_ns = max(candidate_stat.st_mtime_ns, candidate_stat.st_ctime_ns) + 1
+        self.snapshot = monitor._NativeCrashSnapshot(self.snapshot.phase, started_ns, self.snapshot.roots)
         original = monitor._read_native_crash
         def changing(descriptor, name, initial, deadline):
             candidate.write_bytes(candidate.read_bytes() + b'changed\n')
             return original(descriptor, name, initial, deadline)
-        with patch.object(monitor, '_read_native_crash', side_effect=changing):
+        with patch.object(monitor.time, 'time_ns', return_value=ended_ns), \
+                patch.object(monitor, '_read_native_crash', side_effect=changing) as read:
             result = self.capture()
+        self.assertEqual(read.call_count, 1, result['omitted'])
+        self.assertEqual(read.call_args.args[1], candidate.name)
         self.assertEqual(result['files'], [])
         self.assertEqual(result['omitted']['file_changed'], 1)
 
