@@ -198,8 +198,7 @@ class LibraryViewModel internal constructor(
     constructor(application: Application, saved: SavedStateHandle) : this(application, saved, (application as MeloXApplication).library)
 
     private val app = application as MeloXApplication
-    private val mutableState = MutableStateFlow(restoredState().copy(coverRefreshScope = CoverRefreshScope.entries
-        .firstOrNull { it.name == saved.get<String>("library.artwork.scope") } ?: CoverRefreshScope.CURRENT))
+    private val mutableState = MutableStateFlow(restoredState())
     val uiState = mutableState.asStateFlow()
     private val mutableNavigation = MutableStateFlow(LibraryNavigationOwner())
     internal val navigation = mutableNavigation.asStateFlow()
@@ -218,6 +217,7 @@ class LibraryViewModel internal constructor(
     private var initializationComplete = false
     private var sortJob: Job? = null
     private var artworkJob: Job? = null
+    private var coverScopeJob: Job? = null
     private var playJob: Job? = null
     private var displayNameJob: Job? = null
     private var detailFactsJob: Job? = null
@@ -269,6 +269,7 @@ class LibraryViewModel internal constructor(
                 if (!isVisible(visibilityToken)) return@launch
                 initializationComplete = true
                 mutableState.update { it.copy(preferences = initialPreferences ?: it.preferences,
+                    coverRefreshScope = initialPreferences?.coverRefreshScope ?: it.coverRefreshScope,
                     preferencesWritable = initial is PreferencesState.Ready && initial.canWrite) }
                 launch {
                     observeVisible(visibilityToken) { refresh.state.collect { result ->
@@ -293,6 +294,7 @@ class LibraryViewModel internal constructor(
                         }
                         mutableState.update { state -> state.copy(
                             preferences = confirmed ?: state.preferences,
+                            coverRefreshScope = confirmed?.coverRefreshScope ?: state.coverRefreshScope,
                             preferencesWritable = preferences is PreferencesState.Ready && preferences.canWrite,
                             sortConflict = state.sortEdit?.let { confirmed == null || it.base.revision != confirmed.revision } == true,
                         ) }
@@ -1003,7 +1005,22 @@ class LibraryViewModel internal constructor(
         artworkSettingsVisible = true
         refresh.onForeground()
         artworkSettingsObserver = viewModelScope.launch {
-            refresh.state.collect { if (artworkSettingsVisible && artworkSettingsOwner === owner) acceptArtworkResult(it) }
+            launch {
+                refresh.state.collect { if (artworkSettingsVisible && artworkSettingsOwner === owner) acceptArtworkResult(it) }
+            }
+            app.preferences.state.collect { stored ->
+                if (!artworkSettingsVisible || artworkSettingsOwner !== owner) return@collect
+                val confirmed = when (stored) {
+                    is PreferencesState.Ready -> stored.preferences
+                    is PreferencesState.Unavailable -> stored.lastKnown
+                    PreferencesState.Loading -> null
+                }
+                mutableState.update { state -> state.copy(
+                    preferences = confirmed ?: state.preferences,
+                    coverRefreshScope = confirmed?.coverRefreshScope ?: state.coverRefreshScope,
+                    preferencesWritable = stored is PreferencesState.Ready && stored.canWrite,
+                ) }
+            }
         }
     }
 
@@ -1012,30 +1029,60 @@ class LibraryViewModel internal constructor(
         artworkSettingsOwner = null
         artworkSettingsVisible = false
         artworkSettingsObserver?.cancel(); artworkSettingsObserver = null
+        coverScopeJob?.cancel()
         if (!visible) {
             cancelArtworkPreview()
             refresh.onBackground()
         }
     }
 
-    /** Only the scope survives Activity recreation; confirmation and work never replay. */
+    /** The shared preference owner commits the selection; confirmation and work never replay. */
     fun chooseCoverRefreshScope(value: CoverRefreshScope) {
-        if (!artworkSettingsVisible || mutableState.value.artworkPreparing || mutableState.value.artworkRefreshPreview != null ||
+        if (!artworkSettingsVisible || coverScopeJob?.isCompleted == false || mutableState.value.artworkPreparing || mutableState.value.artworkRefreshPreview != null ||
             mutableState.value.artworkRefresh?.phase in setOf(ArtworkRefreshPhase.RUNNING, ArtworkRefreshPhase.STOPPING)) return
-        saved["library.artwork.scope"] = value.name
-        mutableState.update { it.copy(coverRefreshScope = value) }
+        val stored = (app.preferences.state.value as? PreferencesState.Ready)?.takeIf { it.canWrite }
+        if (stored == null) {
+            mutableState.update { it.copy(issue = LibraryIssue.STORAGE_UNAVAILABLE) }
+            return
+        }
+        val owner = artworkSettingsOwner
+        coverScopeJob = viewModelScope.launch {
+            try {
+                val result = app.preferences.save(stored.preferences.revision,
+                    stored.preferences.asDraft().copy(coverRefreshScope = value))
+                if (!artworkSettingsVisible || artworkSettingsOwner !== owner) return@launch
+                when (result) {
+                    is PreferencesWriteResult.Saved -> mutableState.update { it.copy(preferences = result.preferences,
+                        coverRefreshScope = result.preferences.coverRefreshScope, issue = null) }
+                    is PreferencesWriteResult.Unchanged -> mutableState.update { it.copy(preferences = result.preferences,
+                        coverRefreshScope = result.preferences.coverRefreshScope, issue = null) }
+                    is PreferencesWriteResult.Conflict -> mutableState.update { it.copy(preferences = result.current,
+                        coverRefreshScope = result.current.coverRefreshScope, issue = LibraryIssue.CONFLICT) }
+                    is PreferencesWriteResult.Failed -> mutableState.update { it.copy(issue = LibraryIssue.STORAGE_UNAVAILABLE) }
+                    is PreferencesWriteResult.Cancelled -> Unit
+                }
+            } catch (error: CancellationException) { throw error }
+            catch (error: Exception) { if (artworkSettingsVisible && artworkSettingsOwner === owner) fail(error) }
+        }
     }
 
     fun prepareArtworkRange() {
-        if ((!visible && !artworkSettingsVisible) || artworkJob?.isCompleted == false ||
+        if ((!visible && !artworkSettingsVisible) || coverScopeJob?.isCompleted == false || artworkJob?.isCompleted == false ||
             mutableState.value.artworkRefreshPreview != null) return
         val state = mutableState.value
-        if (state.coverRefreshScope == CoverRefreshScope.CURRENT && state.searchIdle) {
+        val preferences = (app.preferences.state.value as? PreferencesState.Ready)?.takeIf { it.canWrite }?.preferences
+        if (preferences == null) {
+            mutableState.update { it.copy(issue = LibraryIssue.STORAGE_UNAVAILABLE) }
+            return
+        }
+        // Freeze the confirmed selection, including a cold start before the visible projection emits.
+        val scope = preferences.coverRefreshScope
+        if (scope == CoverRefreshScope.CURRENT && state.searchIdle) {
             mutableState.update { it.copy(issue = LibraryIssue.INVALID_INPUT) }
             return
         }
         val token = generation
-        val query = if (state.coverRefreshScope == CoverRefreshScope.ALL) LibraryQuery() else state.query
+        val query = if (scope == CoverRefreshScope.ALL) LibraryQuery() else state.query
         mutableState.update { it.copy(artworkPreparing = true, issue = null, artworkSourceIssue = null) }
         artworkJob = viewModelScope.launch {
             var prepared: ArtworkRefreshRequest? = null
@@ -1048,7 +1095,7 @@ class LibraryViewModel internal constructor(
                     is PreferencesState.Unavailable -> stored.lastKnown ?: state.preferences
                     PreferencesState.Loading -> state.preferences
                 }
-                prepared = refresh.prepareRange(query, current.librarySorts.getValue(state.context), state.coverRefreshScope,
+                prepared = refresh.prepareRange(query, current.librarySorts.getValue(state.context), scope,
                     current.artworkReadPath)
                 currentCoroutineContext().ensureActive()
                 if ((visible || artworkSettingsVisible) && token == generation) {

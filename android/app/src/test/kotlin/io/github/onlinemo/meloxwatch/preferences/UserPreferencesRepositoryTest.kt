@@ -16,6 +16,7 @@ import io.github.onlinemo.meloxwatch.data.preferences.PreferencesWriteResult
 import io.github.onlinemo.meloxwatch.data.preferences.ResetConfirmation
 import io.github.onlinemo.meloxwatch.data.preferences.createUserPreferencesDataStore
 import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
+import io.github.onlinemo.meloxwatch.model.CoverRefreshScope
 import io.github.onlinemo.meloxwatch.model.HelpPreferenceLimits
 import io.github.onlinemo.meloxwatch.model.HelpPreferences
 import io.github.onlinemo.meloxwatch.model.PrivacyNoticeChoice
@@ -444,6 +445,7 @@ class UserPreferencesRepositoryTest {
             libraryLayout = LibraryLayout.GRID,
             artworkReadPath = ArtworkReadPath.LOCAL_EXTRACT,
             librarySorts = sorts,
+            coverRefreshScope = CoverRefreshScope.ALL,
         )
         val saved = (first.repository.save(0L, draft) as PreferencesWriteResult.Saved).preferences
         val committedBytes = file.readBytes()
@@ -466,6 +468,7 @@ class UserPreferencesRepositoryTest {
             playbackBackend = PlaybackBackendKind.SYSTEM_MEDIA_PLAYER,
             playbackSpeedTenths = 17,
             gaplessPlayback = false,
+            coverRefreshScope = CoverRefreshScope.ALL,
         )
         val saved = (first.repository.save(0L, draft) as PreferencesWriteResult.Saved).preferences
         val bytes = file.readBytes()
@@ -513,6 +516,31 @@ class UserPreferencesRepositoryTest {
         val reopened = open(file)
         assertEquals(saved.preferences, reopened.ready().preferences)
         assertTrue(reopened.repository.save(10L, saved.preferences.asDraft()) is PreferencesWriteResult.Unchanged)
+        reopened.close()
+        // Schema 9 is the last native file without a durable artwork range.
+        run {
+            writeFixture(file, completeFixture(schema = 9, revision = 14L).toMutablePreferences().apply {
+                this[booleanPreferencesKey("has_crown")] = false
+            })
+            val originalBytes = file.readBytes()
+            val first = open(file)
+            val loaded = first.ready()
+            assertNull(loaded.recovery)
+            assertEquals(CoverRefreshScope.CURRENT, loaded.preferences.coverRefreshScope)
+            assertEquals(false, loaded.preferences.hasCrown)
+            assertEquals(ArtworkReadPath.LOCAL_EXTRACT, loaded.preferences.artworkReadPath)
+            assertArrayEquals(originalBytes, file.readBytes())
+            val saved = first.repository.save(14L,
+                loaded.preferences.asDraft().copy(coverRefreshScope = CoverRefreshScope.ALL)) as PreferencesWriteResult.Saved
+            assertEquals(15L, saved.preferences.revision)
+            assertEquals(false, saved.preferences.hasCrown)
+            first.close()
+            val reopened = open(file)
+            assertEquals(saved.preferences, reopened.ready().preferences)
+            val committedBytes = file.readBytes()
+            assertTrue(reopened.repository.save(15L, saved.preferences.asDraft()) is PreferencesWriteResult.Unchanged)
+            assertArrayEquals(committedBytes, file.readBytes())
+        }
     }
 
     @Test(timeout = 30000L)
@@ -544,6 +572,27 @@ class UserPreferencesRepositoryTest {
         assertEquals(LibraryLayout.GRID, loaded.preferences.libraryLayout)
         assertEquals(ArtworkReadPath.LOCAL_EXTRACT, loaded.preferences.artworkReadPath)
         assertArrayEquals(bytes, file.readBytes())
+        val validScope = completeFixture(schema = UserPreferences.CURRENT_SCHEMA_VERSION, revision = 6L)
+        val malformedScopes = listOf(
+            validScope.toMutablePreferences().apply { remove(stringPreferencesKey("cover_refresh_scope")) },
+            validScope.toMutablePreferences().apply { this[booleanPreferencesKey("cover_refresh_scope")] = true },
+            validScope.toMutablePreferences().apply { this[stringPreferencesKey("cover_refresh_scope")] = "VISIBLE" },
+        )
+        for ((index, badScope) in malformedScopes.withIndex()) {
+            val scopeFile = File(temporaryFolder.root, "scope-$index.preferences_pb")
+            writeFixture(scopeFile, badScope)
+            val originalBytes = scopeFile.readBytes()
+            val session = open(scopeFile)
+            val recovered = session.ready()
+            assertEquals(setOf(PreferencesField.COVER_REFRESH_SCOPE), recovered.recovery?.fields)
+            assertEquals(CoverRefreshScope.CURRENT, recovered.preferences.coverRefreshScope)
+            assertEquals(ArtworkReadPath.LOCAL_EXTRACT, recovered.preferences.artworkReadPath)
+            assertEquals(LibraryLayout.GRID, recovered.preferences.libraryLayout)
+            assertFalse(recovered.preferences.bluetoothLyricsEnabled)
+            assertFalse(recovered.preferences.metadataLookupEnabled)
+            assertArrayEquals(originalBytes, scopeFile.readBytes())
+            session.close()
+        }
     }
 
     @Test(timeout = 30000L)
@@ -833,6 +882,7 @@ class UserPreferencesRepositoryTest {
         }
         if (schema >= 6) this[booleanPreferencesKey("bluetooth_lyrics_enabled")] = false
         if (schema >= 7) this[booleanPreferencesKey("metadata_lookup_enabled")] = false
+        if (schema >= 10) this[stringPreferencesKey("cover_refresh_scope")] = CoverRefreshScope.CURRENT.name
         sorts.forEach { (context, sort) ->
             val suffix = context.name.lowercase(java.util.Locale.ROOT)
             this[stringPreferencesKey("library_sort_" + suffix)] = sort.field.name

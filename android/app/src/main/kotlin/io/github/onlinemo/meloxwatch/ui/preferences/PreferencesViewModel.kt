@@ -412,6 +412,11 @@ class PreferencesViewModel(
             }
             return
         }
+        val coverScope = when (latest) {
+            is PreferencesState.Ready -> latest.preferences.coverRefreshScope
+            is PreferencesState.Unavailable -> latest.lastKnown?.coverRefreshScope
+            PreferencesState.Loading -> null
+        } ?: draft.coverRefreshScope
         updateEditor { current ->
             current.copy(
                 storage = latest,
@@ -427,7 +432,9 @@ class PreferencesViewModel(
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val result = when (operation) {
-                    PreferencesEditOperation.SAVE -> repository.save(revision, draft)
+                    // The artwork page owns this selection; a restored general editor cannot reset it.
+                    PreferencesEditOperation.SAVE -> repository.save(revision, draft.copy(
+                        coverRefreshScope = coverScope))
                     PreferencesEditOperation.RESET -> repository.reset(revision, ResetConfirmation.CONFIRMED)
                 }
                 if (generation === editorGeneration && _uiState.value.isEditing) applyResult(result, operation)
@@ -526,7 +533,7 @@ class PreferencesViewModel(
         val legacyHelp = legacyControls || editorSchema == 4
         val legacyBluetooth = legacyHelp || editorSchema == 5
         val help = restoredHelp(legacyHelp)
-        val hasCrown = if (editorSchema == UserPreferences.CURRENT_SCHEMA_VERSION) {
+        val hasCrown = if (editorSchema == 9 || editorSchema == UserPreferences.CURRENT_SCHEMA_VERSION) {
             savedStateHandle.get<Any>(KEY_HAS_CROWN) as? Boolean
         } else null
         val bluetoothLyrics = if (legacyBluetooth) false else {
@@ -572,7 +579,8 @@ class PreferencesViewModel(
             mediaButtons != null && audioFocus != null && gapless != null &&
             rotaryEnabled != null && rotaryAction != null && rotaryOrientation != null && rotaryHaptics != null &&
             mainProgress != null && progressGesture != null && sleepSummary != null &&
-            help != null && bluetoothLyrics != null && (legacyBluetooth || editorSchema == 7 || editorSchema == 8 || editorSchema == UserPreferences.CURRENT_SCHEMA_VERSION)
+            help != null && bluetoothLyrics != null && (legacyBluetooth || editorSchema == 7 || editorSchema == 8 || editorSchema == 9 ||
+                editorSchema == UserPreferences.CURRENT_SCHEMA_VERSION)
         ) {
             UserPreferencesDraft(
                 restorePosition = restore,

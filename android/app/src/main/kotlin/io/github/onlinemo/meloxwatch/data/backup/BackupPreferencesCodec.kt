@@ -19,6 +19,7 @@ import io.github.onlinemo.meloxwatch.data.themes.ThemeBackgroundMode
 import io.github.onlinemo.meloxwatch.data.themes.ThemeChoice
 import io.github.onlinemo.meloxwatch.data.themes.ThemeRef
 import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
+import io.github.onlinemo.meloxwatch.model.CoverRefreshScope
 import io.github.onlinemo.meloxwatch.model.LibraryLayout
 import io.github.onlinemo.meloxwatch.model.LibraryListContext
 import io.github.onlinemo.meloxwatch.model.LibrarySort
@@ -53,6 +54,7 @@ internal object BackupPreferencesCodec {
         "rotaryEnabled", "rotaryAction", "rotaryOrientation", "rotaryHaptics", "showMainProgress", "progressGesture", "sleepTimerSummary",
         "onboardingCompletedVersion", "onboardingDismissedVersion", "onboardingStep", "showTips", "privacyNoticeVersion", "privacyNoticeChoice") +
         LibraryListContext.entries.flatMap { listOf("sort" + it.name + "Field", "sort" + it.name + "Descending") }
+    private val playerV2Fields = playerFields + setOf("playerVersion", "coverRefreshScope")
     private val appearanceFields = setOf("scalePercent", "horizontalMarginDp", "verticalMarginDp", "compactPlaybackTitle", "lyricsKeepBright", "language")
     private val appearanceV2Fields = appearanceFields + setOf("appearanceVersion", "shrinkPaused", "showArtist")
     private val appearanceV3Fields = appearanceV2Fields + "showVolumeButton"
@@ -84,7 +86,7 @@ internal object BackupPreferencesCodec {
     fun validate(record: BackupRecord) {
         if (record.kind != BackupRecordKind.PREFERENCE || record.key !in KEYS) reject()
         val expected = when (record.key) {
-            "player" -> playerFields; "appearance" -> appearanceEnvelopeFields(record); "lyrics-display" -> displayEnvelopeFields(record)
+            "player" -> playerEnvelopeFields(record); "appearance" -> appearanceEnvelopeFields(record); "lyrics-display" -> displayEnvelopeFields(record)
             "lyrics-fonts" -> fontFields; "background" -> backgroundEnvelopeFields(record); "theme" -> themeFields; "dsp" -> dspFields
             else -> reject()
         }
@@ -121,30 +123,51 @@ internal object BackupPreferencesCodec {
         "onboardingStep" to BackupCell.Integer(value.help.onboardingStep.toLong()),
         "showTips" to BackupCell.Flag(value.help.showTips), "privacyNoticeVersion" to BackupCell.Integer(value.help.privacyNoticeVersion.toLong()),
         "privacyNoticeChoice" to BackupCell.Text(value.help.privacyNoticeChoice.name),
-    ).apply { for (context in LibraryListContext.entries) {
-        val sort = checkNotNull(value.librarySorts[context])
-        put("sort" + context.name + "Field", BackupCell.Text(sort.field.name))
-        put("sort" + context.name + "Descending", BackupCell.Flag(sort.descending))
-    } })
+    ).apply {
+        for (context in LibraryListContext.entries) {
+            val sort = checkNotNull(value.librarySorts[context])
+            put("sort" + context.name + "Field", BackupCell.Text(sort.field.name))
+            put("sort" + context.name + "Descending", BackupCell.Flag(sort.descending))
+        }
+        // Neutral scope retains the original envelope for existing archive and journal comparisons.
+        if (value.coverRefreshScope != CoverRefreshScope.CURRENT) {
+            put("playerVersion", BackupCell.Integer(2L))
+            put("coverRefreshScope", BackupCell.Text(value.coverRefreshScope.name))
+        }
+    })
 
-    fun player(record: BackupRecord): UserPreferences = UserPreferences(
-        // A portable restore cannot re-enable disclosure to an old or different device.
-        bluetoothLyricsEnabled = false,
-        metadataLookupEnabled = false,
-        restorePosition = record.flag("restorePosition"), screenShape = enum(record.text("screenShape")),
-        libraryLayout = enum<LibraryLayout>(record.text("libraryLayout")), artworkReadPath = enum<ArtworkReadPath>(record.text("artworkReadPath")),
-        librarySorts = LibraryListContext.entries.associateWith { LibrarySort(enum<LibrarySortField>(record.text("sort" + it.name + "Field")), record.flag("sort" + it.name + "Descending")) },
-        songTapPolicy = enum<SongTapPolicy>(record.text("songTapPolicy")), mediaButtonsEnabled = record.flag("mediaButtonsEnabled"),
-        audioFocusManagement = record.flag("audioFocusManagement"), playbackBackend = enum<PlaybackBackendKind>(record.text("playbackBackend")),
-        playbackSpeedTenths = record.int("playbackSpeedTenths"), gaplessPlayback = record.flag("gaplessPlayback"),
-        controls = PlaybackControlsPreferences(record.flag("rotaryEnabled"), enum<RotaryAction>(record.text("rotaryAction")),
-            enum<RotaryOrientation>(record.text("rotaryOrientation")), record.flag("rotaryHaptics"), record.flag("showMainProgress"),
-            enum<ProgressGestureMode>(record.text("progressGesture")), record.flag("sleepTimerSummary")),
-        help = HelpPreferences(onboardingCompletedVersion = record.int("onboardingCompletedVersion"),
-            onboardingDismissedVersion = record.int("onboardingDismissedVersion"), onboardingStep = record.int("onboardingStep"),
-            showTips = record.flag("showTips"), privacyNoticeVersion = record.int("privacyNoticeVersion"),
-            privacyNoticeChoice = enum<PrivacyNoticeChoice>(record.text("privacyNoticeChoice"))),
-    )
+    private fun playerEnvelopeFields(record: BackupRecord): Set<String> {
+        val version = record.values["playerVersion"] ?: return playerFields
+        if (version !is BackupCell.Integer) reject()
+        if (version.value != 2L) throw BackupException(BackupIssue.UNSUPPORTED_VERSION)
+        return playerV2Fields
+    }
+
+    fun player(record: BackupRecord): UserPreferences {
+        val fields = playerEnvelopeFields(record)
+        if (record.values.keys != fields) reject()
+        val scope = if (fields == playerFields) CoverRefreshScope.CURRENT else enum<CoverRefreshScope>(record.text("coverRefreshScope"))
+        if (fields == playerV2Fields && scope == CoverRefreshScope.CURRENT) reject()
+        return UserPreferences(
+            // A portable restore cannot re-enable disclosure to an old or different device.
+            bluetoothLyricsEnabled = false,
+            metadataLookupEnabled = false,
+            coverRefreshScope = scope,
+            restorePosition = record.flag("restorePosition"), screenShape = enum(record.text("screenShape")),
+            libraryLayout = enum<LibraryLayout>(record.text("libraryLayout")), artworkReadPath = enum<ArtworkReadPath>(record.text("artworkReadPath")),
+            librarySorts = LibraryListContext.entries.associateWith { LibrarySort(enum<LibrarySortField>(record.text("sort" + it.name + "Field")), record.flag("sort" + it.name + "Descending")) },
+            songTapPolicy = enum<SongTapPolicy>(record.text("songTapPolicy")), mediaButtonsEnabled = record.flag("mediaButtonsEnabled"),
+            audioFocusManagement = record.flag("audioFocusManagement"), playbackBackend = enum<PlaybackBackendKind>(record.text("playbackBackend")),
+            playbackSpeedTenths = record.int("playbackSpeedTenths"), gaplessPlayback = record.flag("gaplessPlayback"),
+            controls = PlaybackControlsPreferences(record.flag("rotaryEnabled"), enum<RotaryAction>(record.text("rotaryAction")),
+                enum<RotaryOrientation>(record.text("rotaryOrientation")), record.flag("rotaryHaptics"), record.flag("showMainProgress"),
+                enum<ProgressGestureMode>(record.text("progressGesture")), record.flag("sleepTimerSummary")),
+            help = HelpPreferences(onboardingCompletedVersion = record.int("onboardingCompletedVersion"),
+                onboardingDismissedVersion = record.int("onboardingDismissedVersion"), onboardingStep = record.int("onboardingStep"),
+                showTips = record.flag("showTips"), privacyNoticeVersion = record.int("privacyNoticeVersion"),
+                privacyNoticeChoice = enum<PrivacyNoticeChoice>(record.text("privacyNoticeChoice"))),
+        )
+    }
 
     fun appearance(value: AppearanceOptions): BackupRecord {
         val legacy = mapOf(
