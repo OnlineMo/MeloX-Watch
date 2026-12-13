@@ -45,7 +45,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -473,20 +472,22 @@ fun WatchCircleButton(
     val focused = if (drawingOnly) false else interaction.collectIsFocusedAsState().value
     val diameter = visualSize ?: watchSpacing(if (emphasized) 46.dp else
         if (glyph == WatchGlyph.PREVIOUS || glyph == WatchGlyph.NEXT || !LocalConfiguration.current.isScreenRound) 34.dp else 32.dp)
-    val surface = if (pressed) colors.pressed else if (emphasized) colors.raised else colors.surface
-    val requestedIcon = (if (enabled) iconColor ?: colors.text else colors.disabled).compositeOver(surface)
-    val foreground = if (themeContrast(requestedIcon.toArgb(), surface.toArgb()) >= 3.0) requestedIcon else colors.text
+    val contrastSurface = if (pressed) colors.pressed else if (emphasized) colors.raised else colors.surface
+    val requestedIcon = if (enabled) iconColor ?: colors.text else colors.disabled
+    val foreground = if (themeContrast(requestedIcon.toArgb(), contrastSurface.toArgb()) >= 3.0) requestedIcon else colors.text
     // The reference's visible discs sit inside independent, accessible touch areas.
     Box(
-        modifier.size(maxOf(48.dp, size, diameter)).clip(CircleShape)
-            .semantics { contentDescription = label }
-            .then(if (drawingOnly) Modifier else Modifier.clickable(interactionSource = interaction, indication = null,
-                enabled = enabled && itemInteraction?.enabled != false, role = Role.Button,
-                onClick = { if (enabled && itemInteraction?.allowsInput() != false) { actionFeedback(WatchActionFeedbackKind.CLICK); onClick() } })),
+        modifier.size(maxOf(48.dp, size, diameter)),
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.absoluteOffset(visualOffset.x, visualOffset.y).size(diameter).clip(CircleShape)
-            .background(surface)
+        // 圆形裁切只约束固定输入层；玻璃盘的按下态和外阴影仍可完整绘制。
+        Box(Modifier.matchParentSize().clip(CircleShape).semantics { contentDescription = label }
+            .then(if (drawingOnly) Modifier else Modifier.clickable(interactionSource = interaction, indication = null,
+                enabled = enabled && itemInteraction?.enabled != false, role = Role.Button,
+                onClick = { if (enabled && itemInteraction?.allowsInput() != false) { actionFeedback(WatchActionFeedbackKind.CLICK); onClick() } })))
+        Box(Modifier.absoluteOffset(visualOffset.x, visualOffset.y).size(diameter)
+            .watchGlassSurface(pressed, diameter / 2f,
+                primaryLowPower = emphasized && (glyph == WatchGlyph.PLAY || glyph == WatchGlyph.PAUSE))
             .then(if (focused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier),
             contentAlignment = Alignment.Center) {
             WatchSymbol(glyph, foreground,
