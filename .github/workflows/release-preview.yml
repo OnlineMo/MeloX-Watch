@@ -1,0 +1,217 @@
+name: Owner Release preview
+'on':
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release preview version
+        type: string
+        default: '0.0.2'
+        required: true
+      debug_run:
+        description: Exact successful main Cloud build run
+        type: string
+        required: true
+      debug_attempt:
+        description: Exact successful Cloud build attempt
+        type: string
+        default: '1'
+        required: true
+      debug_artifact:
+        description: Exact original stable signed Debug artifact
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: owner-release
+  cancel-in-progress: false
+jobs:
+  prepare:
+    name: prepare-preview
+    if: github.repository == 'OnlineMo/MeloX-Watch' && github.repository_owner == 'OnlineMo' && github.repository_owner_id == '143324986' && github.actor == 'OnlineMo' && github.actor_id == '143324986' && github.triggering_actor == 'OnlineMo' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - run: python3 scripts/ci/check.py
+    - run: 'python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --target "$RUNNER_TEMP/ci-python" -r .ci/policy-requirements.txt'
+    - run: python3 scripts/ci/workflow_policy.py && python3 .ci/preview/release_workflow_policy.py
+      env:
+        PYTHONPATH: ${{ runner.temp }}/ci-python
+    - uses: ./.github/actions/setup-verify
+    - name: Freeze source and reuse original complete Debug evidence
+      run: python3 .ci/preview/release_build.py prepare --version "$VERSION" --debug-run-id "$DEBUG_RUN" --debug-attempt "$DEBUG_ATTEMPT" --debug-artifact-id "$DEBUG_ARTIFACT"
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+        DEBUG_RUN: ${{ inputs.debug_run }}
+        DEBUG_ATTEMPT: ${{ inputs.debug_attempt }}
+        DEBUG_ARTIFACT: ${{ inputs.debug_artifact }}
+    - id: archive
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: snapshot-preview-${{ github.run_id }}-${{ github.run_attempt }}
+        path: snapshot-artifacts/
+        if-no-files-found: error
+        retention-days: 90
+    outputs:
+      artifact-id: ${{ steps.archive.outputs.artifact-id }}
+  compile:
+    name: compile-${{ matrix.abi }}
+    if: github.repository == 'OnlineMo/MeloX-Watch' && github.repository_owner == 'OnlineMo' && github.repository_owner_id == '143324986' && github.actor == 'OnlineMo' && github.actor_id == '143324986' && github.triggering_actor == 'OnlineMo' && github.ref == 'refs/heads/main'
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a]
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - uses: ./.github/actions/setup-build
+      with:
+        policy-checked: 'true'
+    - name: Build one optimized ARM APK without signing secrets
+      run: python3 .ci/preview/release_build.py compile --abi "$ABI" --snapshot-artifact-id "$SNAPSHOT_ID"
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ABI: ${{ matrix.abi }}
+        SNAPSHOT_ID: ${{ needs.prepare.outputs.artifact-id }}
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: unsigned-preview-${{ matrix.abi }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: unsigned-preview/${{ matrix.abi }}/
+        if-no-files-found: error
+        retention-days: 90
+    - if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: reports-release-preview-${{ matrix.abi }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: |
+          android/app/build/reports/lint-results-watchAndroidRelease*
+          android/app/build/outputs/mapping/watchAndroidRelease/
+        if-no-files-found: ignore
+        retention-days: 30
+  sign:
+    name: sign-${{ matrix.abi }}
+    if: github.repository == 'OnlineMo/MeloX-Watch' && github.repository_owner == 'OnlineMo' && github.repository_owner_id == '143324986' && github.actor == 'OnlineMo' && github.actor_id == '143324986' && github.triggering_actor == 'OnlineMo' && github.ref == 'refs/heads/main'
+    needs: [prepare, compile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a]
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+        sparse-checkout: |
+          .ci
+          scripts/ci
+          .github/actions/setup-verify
+          version.properties
+        sparse-checkout-cone-mode: false
+    - uses: ./.github/actions/setup-verify
+    - name: Verify the original unsigned ARM artifact without secrets
+      run: python3 .ci/preview/release_build.py verify-sign --abi "$ABI" --snapshot-artifact-id "$SNAPSHOT_ID"
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ABI: ${{ matrix.abi }}
+        SNAPSHOT_ID: ${{ needs.prepare.outputs.artifact-id }}
+    - name: Sign the verified original Release APK
+      run: python3 .ci/preview/release_build.py sign --abi "$ABI"
+      env:
+        ABI: ${{ matrix.abi }}
+        SIGNING_KEY_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+        SIGNING_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: signed-preview-${{ matrix.abi }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: signed-preview/${{ matrix.abi }}/
+        if-no-files-found: error
+        retention-days: 90
+  verify:
+    name: verify-release
+    if: github.repository == 'OnlineMo/MeloX-Watch' && github.repository_owner == 'OnlineMo' && github.repository_owner_id == '143324986' && github.actor == 'OnlineMo' && github.actor_id == '143324986' && github.triggering_actor == 'OnlineMo' && github.ref == 'refs/heads/main'
+    needs: [prepare, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+        sparse-checkout: |
+          .ci
+          scripts/ci
+          .github/actions/setup-verify
+          version.properties
+        sparse-checkout-cone-mode: false
+    - uses: ./.github/actions/setup-verify
+    - name: Verify both signed originals and seal publication inputs
+      run: python3 .ci/preview/release_publish.py verify --snapshot-artifact-id "$SNAPSHOT_ID"
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SNAPSHOT_ID: ${{ needs.prepare.outputs.artifact-id }}
+    - id: archive
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: verified-preview-${{ github.run_id }}-${{ github.run_attempt }}
+        path: verified-preview/
+        if-no-files-found: error
+        retention-days: 90
+    outputs:
+      artifact-id: ${{ steps.archive.outputs.artifact-id }}
+  publish:
+    name: publish-preview
+    if: github.repository == 'OnlineMo/MeloX-Watch' && github.repository_owner == 'OnlineMo' && github.repository_owner_id == '143324986' && github.actor == 'OnlineMo' && github.actor_id == '143324986' && github.triggering_actor == 'OnlineMo' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+        sparse-checkout: |
+          .ci
+          scripts/ci
+          .github/actions/setup-verify
+          version.properties
+        sparse-checkout-cone-mode: false
+    - uses: ./.github/actions/setup-verify
+    - name: Publish the exact verified Release preview without rebuilding
+      run: python3 .ci/preview/release_publish.py publish --artifact-id "$ARTIFACT_ID"
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_ID: ${{ needs.verify.outputs.artifact-id }}
+    - if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: publication-release-preview-${{ github.run_id }}-${{ github.run_attempt }}
+        path: release-preview-publication.json
+        if-no-files-found: ignore
+        retention-days: 90
