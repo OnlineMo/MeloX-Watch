@@ -615,7 +615,8 @@ internal fun WatchNowPlayingPage(
                     val topLabel = stringResource(R.string.watch_scroll_to_top)
                     WatchReferenceHeader(null, round, visible, menuLabel, leftGlyph = WatchGlyph.QUEUE,
                         onLeft = onMenu, clockDescription = { "$it, $topLabel" },
-                        onScrollToTop = { if (isPresentedNow()) listState.requestScrollToItem(0) }, centeredClock = true)
+                        onScrollToTop = { if (isPresentedNow()) listState.requestScrollToItem(0) },
+                        centeredClock = showVolumeButton || volumeMode)
                     // Both shapes retain the original volume-button origin; only the capsule extends down.
                     volumeRail(
                         Modifier.absoluteOffset((pageWidth.value - reference.menuLeft - 48f).dp, reference.menuTop.dp),
