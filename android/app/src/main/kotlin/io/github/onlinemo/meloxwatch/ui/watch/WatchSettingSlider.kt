@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -38,6 +39,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -94,6 +96,7 @@ private fun WatchSettingSliderControl(title: String, text: String, value: Float,
     val colors = LocalWatchThemeColors.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    val visibleFocus = focused && LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val radius = with(LocalDensity.current) { 2.dp.toPx() }
     var width by remember { mutableFloatStateOf(0f) }
     val updateValue: (Float) -> Unit = { candidate ->
@@ -115,7 +118,7 @@ private fun WatchSettingSliderControl(title: String, text: String, value: Float,
     val rangeSteps = (((range.endInclusive - range.start) / step).roundToInt() - 1).coerceAtLeast(0)
     val track: @Composable (Modifier) -> Unit = { modifier ->
         Canvas(modifier.heightIn(min = 48.dp).onSizeChanged { width = it.width.toFloat() }
-            .then(if (focused) Modifier.border(1.5.dp, colors.focus, RoundedCornerShape(8.dp)) else Modifier)
+            .then(if (visibleFocus) Modifier.border(1.5.dp, colors.focus, RoundedCornerShape(8.dp)) else Modifier)
             .semantics {
                 contentDescription = title
                 stateDescription = text
@@ -171,8 +174,9 @@ private fun WatchSliderStep(label: String, glyph: WatchGlyph, enabled: Boolean, 
     val colors = LocalWatchThemeColors.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    val visibleFocus = focused && LocalInputModeManager.current.inputMode == InputMode.Keyboard
     Box(Modifier.size(48.dp).semantics { contentDescription = label }
-        .then(if (focused) Modifier.border(1.5.dp, colors.focus, RoundedCornerShape(8.dp)) else Modifier)
+        .then(if (visibleFocus) Modifier.border(1.5.dp, colors.focus, RoundedCornerShape(8.dp)) else Modifier)
         .clickable(enabled = enabled, role = Role.Button, interactionSource = interaction, indication = null,
             onClick = onClick), contentAlignment = Alignment.Center) {
         WatchSymbol(glyph, if (enabled) colors.text else colors.disabled, Modifier.size(watchIconSize(15.dp)))

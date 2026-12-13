@@ -1,6 +1,5 @@
 package io.github.onlinemo.meloxwatch.ui.watch
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -14,16 +13,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -44,34 +41,26 @@ internal fun WatchActionCapsule(label: String, glyph: WatchGlyph?, onClick: (() 
     val fonts = LocalWatchThemeFonts.current
     val item = LocalWatchItemInteraction.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val focused by interaction.collectIsFocusedAsState()
-    val powerSave = LocalWatchPowerSnapshot.current.powerSaveMode == true
+    val drawingOnly = LocalWatchBackSceneDrawing.current
+    val pressed = if (drawingOnly) false else interaction.collectIsPressedAsState().value
+    val focused = if (drawingOnly) false else interaction.collectIsFocusedAsState().value
+    val visibleFocus = focused && LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val foreground = if (!enabled) colors.disabled else if (maxOf(
         themeContrast(colors.accent.toArgb(), colors.surface.toArgb()),
         themeContrast(colors.accent.toArgb(), colors.background.toArgb())) >= 4.5) colors.accent else colors.text
-    val surface = remember(colors, foreground, pressed, powerSave) {
-        val desired = colors.text.copy(alpha = if (powerSave) 0.1f else if (pressed) 0.26f else 0.11f).compositeOver(colors.background)
-        // Glow is decorative; both the label and its inner edge must remain readable.
-        listOf(desired, colors.surface, colors.background).first {
-            themeContrast(foreground.toArgb(), it.toArgb()) >= 4.5 && themeContrast(colors.focus.toArgb(), it.toArgb()) >= 3.0
-        }
-    }
     val shape = RoundedCornerShape(watchSpacing(18.dp))
     Box(modifier.heightIn(min = 48.dp).then(if (onClick != null) Modifier.semantics { this.selected = selected } else Modifier)
-        .then(if (onClick != null) Modifier.clickable(interactionSource = interaction, indication = null,
+        .then(if (onClick != null && !drawingOnly) Modifier.clickable(interactionSource = interaction, indication = null,
             enabled = enabled && item?.enabled != false, role = Role.Button, onClickLabel = actionLabel,
             onClick = { if (item?.allowsInput() != false) onClick() }) else Modifier),
         contentAlignment = Alignment.Center) {
-        Row(Modifier.fillMaxWidth().height(watchSpacing(36.dp)).graphicsLayer {
-            scaleX = if (pressed) 1.04f else 1f
-            scaleY = scaleX
-        }.watchHeaderBackdropChanges().clip(shape).background(surface)
-            .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier),
+        Row(Modifier.fillMaxWidth().height(watchSpacing(36.dp))
+            .watchGlassSurface(pressed, watchSpacing(18.dp), pressedScale = 1.04f)
+            .then(if (visibleFocus) Modifier.border(2.dp, colors.focus, shape) else Modifier),
             horizontalArrangement = Arrangement.spacedBy(watchSpacing(5.dp), Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {
             if (glyph != null) WatchSymbol(glyph, foreground, Modifier.size(watchSpacing(if (glyph == WatchGlyph.PLAY) 13.dp else 14.dp)))
-            Text(label, color = foreground, style = TextStyle(
+            BasicText(label, style = TextStyle(color = foreground,
                 fontFamily = fonts.originalFamily, fontWeight = FontWeight.SemiBold, fontSynthesis = FontSynthesis.None,
                 fontSize = 14.sp, lineHeight = 16.8.sp, letterSpacing = 0.1.sp), maxLines = 1)
         }

@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -37,8 +36,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -130,15 +131,15 @@ internal fun WatchPlaybackVolumeRail(
     val buttonFocused by buttonInteraction.collectIsFocusedAsState()
     val sliderInteraction = remember { MutableInteractionSource() }
     val sliderFocused by sliderInteraction.collectIsFocusedAsState()
+    val visibleFocus = LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val callbacks by rememberUpdatedState(VolumeRailCallbacks(onBegin, onDrag, onRelease, onCancel, onSetProgress))
-    val shape = RoundedCornerShape(disc / 2f)
     // Only the capsule changes height. Closing withdraws input immediately while its drawing fades.
     Box(modifier.width(48.dp).height(maxOf(48.dp, actualHeight + visualTop))
         .graphicsLayer { alpha = opacity }) {
-        Box(Modifier.absoluteOffset(visualLeft, visualTop).width(disc).height(actualHeight).clip(shape)
-            .background(if (pressed) colors.pressed else colors.surface))
+        Box(Modifier.absoluteOffset(visualLeft, visualTop).width(disc).height(actualHeight)
+            .watchGlassSurface(pressed, disc / 2f, pressedScale = 1f))
         Box(Modifier.size(48.dp).clip(CircleShape)
-            .then(if (buttonFocused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier)
+            .then(if (buttonFocused && visibleFocus) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier)
             .semantics { contentDescription = toggleLabel }
             .clickable(interactionSource = buttonInteraction, indication = null, role = Role.Button,
                 enabled = toggleEnabled && (open || showButton),
@@ -150,7 +151,7 @@ internal fun WatchPlaybackVolumeRail(
         if (expanded || sliderOpacity > 0f) Canvas(Modifier.absoluteOffset(y = sliderTop).width(48.dp)
             .height((visualTop + actualHeight - 11.dp - sliderTop).coerceAtLeast(0.dp))
             .graphicsLayer { alpha = sliderOpacity }
-            .then(if (sliderFocused) Modifier.border(1.5.dp, colors.text, RoundedCornerShape(8.dp)) else Modifier)
+            .then(if (sliderFocused && visibleFocus) Modifier.border(1.5.dp, colors.text, RoundedCornerShape(8.dp)) else Modifier)
             .semantics {
                 contentDescription = description
                 progressBarRangeInfo = displayed?.let { ProgressBarRangeInfo(it.toFloat(), 0f..1f) }

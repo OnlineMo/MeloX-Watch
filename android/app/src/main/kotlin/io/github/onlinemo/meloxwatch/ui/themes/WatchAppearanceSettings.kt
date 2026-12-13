@@ -30,6 +30,7 @@ import io.github.onlinemo.meloxwatch.data.themes.ThemeChoice
 import io.github.onlinemo.meloxwatch.data.themes.ThemeIssue
 import io.github.onlinemo.meloxwatch.data.themes.ThemePreview
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlassAction
 import io.github.onlinemo.meloxwatch.ui.watch.WatchCheckRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
@@ -88,6 +89,10 @@ private class AppearanceRows(private val prefix: String) {
 
     fun action(key: String, label: String, enabled: Boolean = true, primary: Boolean = false, onClick: () -> Unit) {
         control(key) { WatchActionRow(label, enabled, primary, onClick = onClick) }
+    }
+
+    fun glassAction(key: String, label: String, enabled: Boolean, onClick: () -> Unit) {
+        control(key) { WatchGlassAction(label, enabled, onClick) }
     }
 
     fun switch(key: String, label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
@@ -475,8 +480,8 @@ private fun AppearanceRows.BackgroundSettings(state: AppearanceEditorState, mode
         text("background-conflict", stringResource(R.string.appearance_background_conflict_help), error = true)
         action("background-review", stringResource(R.string.appearance_review_changes), state.editable) { model.reviewBackgroundDraft() }
     }
-    action("background-defaults", stringResource(R.string.appearance_background_defaults), state.editable) { model.resetBackgroundDraft() }
-    action("save-background", stringResource(R.string.appearance_save_background), state.canSaveBackground, primary = true) { model.saveBackground() }
+    glassAction("background-defaults", stringResource(R.string.appearance_background_defaults), state.editable) { model.resetBackgroundDraft() }
+    glassAction("save-background", stringResource(R.string.appearance_save_background), state.canSaveBackground) { model.saveBackground() }
     section("cover-information", stringResource(R.string.appearance_cover_information))
     val appearance = state.draftAppearance
     switch("shrink-paused", stringResource(R.string.appearance_shrink_paused), appearance.shrinkPaused, state.editable,

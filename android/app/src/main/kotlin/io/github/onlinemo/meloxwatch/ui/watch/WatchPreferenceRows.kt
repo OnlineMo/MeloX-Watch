@@ -34,7 +34,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontSynthesis
@@ -56,6 +58,9 @@ internal fun WatchPreferenceRow(label: String, checked: Boolean, enabled: Boolea
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
+    val inputMode = LocalInputModeManager.current
+    // 触控模式的程序焦点仍接收输入；可见边框只标识键盘或旋转导航焦点。
+    val visibleFocus = focused && inputMode.inputMode == InputMode.Keyboard
     val mayUse = enabled && owner?.enabled != false
     val radius = watchSpacing(19.dp)
     val shape = RoundedCornerShape(radius)
@@ -68,7 +73,7 @@ internal fun WatchPreferenceRow(label: String, checked: Boolean, enabled: Boolea
         onClick = { if (enabled && owner?.allowsInput() != false) { actionFeedback(WatchActionFeedbackKind.CLICK); onChange(true) } })
     BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
         .watchHeaderBackdropChanges().background(if (pressed) colors.pressed else colors.surface)
-        .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier).then(action)) {
+        .then(if (visibleFocus) Modifier.border(2.dp, colors.focus, shape) else Modifier).then(action)) {
         val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
         val gap = watchSpacing(9.dp)
         val indicatorWidth = watchIconSize(if (switch) 36.dp else 16.dp)
