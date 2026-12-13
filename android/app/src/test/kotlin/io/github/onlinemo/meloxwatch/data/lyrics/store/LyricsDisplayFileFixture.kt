@@ -47,9 +47,10 @@ internal open class LyricsDisplayFileFixture {
         val fileJob = SupervisorJob()
         val observerJob = SupervisorJob()
         val backing = createLyricsDisplayDataStore(CoroutineScope(fileJob + Dispatchers.IO)) { file }
+        val fileRetired = fileJob.displayFileRetirement()
         val dataStore = wrap(backing)
         return LyricsDisplayTestSession(DataStoreLyricsDisplayStore(dataStore, CoroutineScope(observerJob + Dispatchers.IO)),
-            observerJob, backing, fileJob).also { sessions.add(it) }
+            observerJob, backing, fileJob, fileRetired).also { sessions.add(it) }
     }
 
     protected fun openPhysicalDisplay(
@@ -60,16 +61,27 @@ internal open class LyricsDisplayFileFixture {
         val observerJob = SupervisorJob()
         val backing = DataStoreFactory.create(storage = storage, corruptionHandler = null,
             migrations = emptyList(), scope = CoroutineScope(fileJob + Dispatchers.IO))
+        val fileRetired = fileJob.displayFileRetirement()
         return LyricsDisplayTestSession(DataStoreLyricsDisplayStore(wrap(backing), CoroutineScope(observerJob + Dispatchers.IO)),
-            observerJob, backing, fileJob).also { sessions.add(it) }
+            observerJob, backing, fileJob, fileRetired).also { sessions.add(it) }
     }
 
     protected suspend fun writeDisplayFixture(file: File, preferences: Preferences) {
         val job = SupervisorJob()
+        val backing = createLyricsDisplayDataStore(CoroutineScope(job + Dispatchers.IO)) { file }
+        val fileRetired = job.displayFileRetirement()
         try {
-            createLyricsDisplayDataStore(CoroutineScope(job + Dispatchers.IO)) { file }.updateData { preferences }
-        } finally { job.cancelAndJoin() }
+            backing.updateData { preferences }
+        } finally {
+            withContext(NonCancellable) { job.cancelAndJoin(); fileRetired.await() }
+        }
     }
+}
+
+/** DataStore 1.1.7 closes FileStorage in its earlier completion handler; join can observe the
+ * final Job state before that handler returns, so this later receipt fences actual retirement. */
+private fun Job.displayFileRetirement(): CompletableDeferred<Unit> = CompletableDeferred<Unit>().also { retired ->
+    invokeOnCompletion { retired.complete(Unit) }
 }
 
 internal class LyricsDisplayTestSession(
@@ -77,6 +89,7 @@ internal class LyricsDisplayTestSession(
     private val observerJob: Job,
     val backingDataStore: DataStore<Preferences>,
     private val fileJob: Job,
+    private val fileRetired: CompletableDeferred<Unit>,
 ) {
     val observerCancelled: Boolean get() = observerJob.isCancelled
     val fileOwnerActive: Boolean get() = fileJob.isActive
@@ -92,7 +105,7 @@ internal class LyricsDisplayTestSession(
         // The observer's real identity read-back is NonCancellable. Keep its DataStore actor
         // alive until that read drains, then await the actual file owner's write/close cleanup.
         try { observerJob.cancelAndJoin() }
-        finally { fileJob.cancelAndJoin() }
+        finally { fileJob.cancelAndJoin(); fileRetired.await() }
     }
 }
 
