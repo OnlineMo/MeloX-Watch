@@ -5,6 +5,7 @@ import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontBackupAccess
 import io.github.onlinemo.meloxwatch.data.preferences.PreferencesWriteResult
 import io.github.onlinemo.meloxwatch.model.UserPreferences
+import io.github.onlinemo.meloxwatch.model.CoverRefreshScope
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -165,17 +166,21 @@ class BackupBluetoothLyricsNativeRestoreTest {
             result.preferences
         }
         val portable = BackupPreferencesCodec.player(current.copy(screenShape = io.github.onlinemo.meloxwatch.model.ScreenShape.ROUND,
-            playbackSpeedTenths = 14, hasCrown = true))
+            playbackSpeedTenths = 14, hasCrown = true, coverRefreshScope = CoverRefreshScope.ALL))
         assertFalse(portable.values.containsKey("hasCrown"))
         assertFalse(portable.values.containsKey("has_crown"))
         assertNull(BackupPreferencesCodec.player(portable).hasCrown)
+        assertEquals(CoverRefreshScope.ALL, BackupPreferencesCodec.player(portable).coverRefreshScope)
         assertTrue(portable.sameContent(canonicalConfigPreference(portable)))
         val rolledBack = withNative { fonts ->
             val oldJournalBefore = fixture.configurations.read("player", fonts)
             assertNull(BackupPreferencesCodec.player(oldJournalBefore.record).hasCrown)
+            assertFalse(oldJournalBefore.record.values.containsKey("playerVersion"))
+            assertEquals(CoverRefreshScope.CURRENT, BackupPreferencesCodec.player(oldJournalBefore.record).coverRefreshScope)
             val restored = fixture.configurations.compareAndSet(oldJournalBefore, portable, fonts)
             assertEquals(current.copy(revision = current.revision + 1L,
-                screenShape = io.github.onlinemo.meloxwatch.model.ScreenShape.ROUND, playbackSpeedTenths = 14),
+                screenShape = io.github.onlinemo.meloxwatch.model.ScreenShape.ROUND, playbackSpeedTenths = 14,
+                coverRefreshScope = CoverRefreshScope.ALL),
                 fixture.preferences.readForBackup())
             val rollback = fixture.configurations.compareAndSet(restored, oldJournalBefore.record, fonts)
             val expected = current.copy(revision = current.revision + 2L)

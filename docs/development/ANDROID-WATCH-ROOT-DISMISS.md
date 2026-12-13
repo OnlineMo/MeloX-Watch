@@ -1,12 +1,12 @@
 # Android 手表根页面侧滑退出
 
-状态：通用 HOME 请求辅助函数与单 Visit 接线契约已编写；Main 接线、云端编译、系统桌面恢复和设备验收分别记录，当前不授予通过结论。
+状态：根页面使用通用任务后台请求、HOME 回退和单 Visit 接线；2026-12-13 补齐任务后台优先路径。Main 接线、云端编译、系统桌面恢复和设备验收分别记录，当前不授予通过结论。
 
 产品导航根为 `PLAYBACK`。左边缘向右拖动严格超过当前屏幕宽度的一半，并正常抬起后，子层返回现有上级；根页面请求离开当前 UI。非边缘横滑继续交给队列／播放／歌词 pager，纵向浏览、进度和音量输入保留各自所有者。
 
 ## 通用 Android 请求
 
-`requestAndroidWatchHome(Activity, eligible)` 只在调用前读取一次明确资格，然后提交以下通用 Intent：
+`requestAndroidWatchHome(Activity, eligible)` 只在调用前读取一次明确资格，先调用 `moveTaskToBack(true)` 请求将当前应用任务移到后台。返回 `true` 后不再启动另一个 Activity；任务移动返回 `false` 或被 `SecurityException` 拒绝时，才提交以下通用 Intent：
 
 ```kotlin
 Intent(Intent.ACTION_MAIN).apply {
@@ -15,9 +15,9 @@ Intent(Intent.ACTION_MAIN).apply {
 }
 ```
 
-该请求交给系统 HOME 角色，不指定桌面包名或组件，不调用 `finish()`、移动整个现有任务、清空任务栈或停止播放服务。`ActivityNotFoundException` 和 `SecurityException` 返回拒绝；其它异常交回原 Visit 的清理路径。
+回退请求交给系统 HOME 角色，不指定桌面包名或组件，不调用 `finish()`、清空任务栈或停止播放服务。HOME 的 `ActivityNotFoundException` 和 `SecurityException` 返回拒绝；其它异常交回原 Visit 的清理路径。该顺序避免根退出只依赖固件的 HOME Intent 解析能力，Activity、队列及播放服务仍由原所有者持有。
 
-返回 `true` 只表示 `startActivity` 已接纳请求，不能证明桌面已经显示。返回 `false` 表示没有取得请求资格或预期的启动失败。辅助函数不保留待退出状态、不创建第二份手势 busy，也不自行触发暂停或修改队列。
+返回 `true` 只表示任务后台或 `startActivity` 已接纳请求，不能证明桌面已经显示。返回 `false` 表示没有取得请求资格或两条通用路径均未接纳。辅助函数不保留待退出状态、不创建第二份手势 busy，也不自行触发暂停或修改队列。
 
 `Activity.isTaskRoot` 描述 Android 任务位置，不能代替产品导航根。`moveTaskToBack(boolean)` 只请求改变任务前后次序，不保证恢复某个桌面；`finish()` 结束当前 Activity，其后显示的界面仍取决于任务栈。这些 API 与 OPPO FAQ 的专用组件路径分别评估。
 
@@ -37,7 +37,7 @@ Intent(Intent.ACTION_MAIN).apply {
 1. 认领前核对实际产品路由、Activity 身份、来源与窗口 epoch、显示 ACTIVE、窗口可见和焦点，以及编辑、保存、确认、长按和进度／音量等输入占用。暗屏后的首次输入只执行原唤醒处理。
 2. 只接受同一物理可触左缘的向右水平意图。严格半屏条件同时核对按住期间的距离和正常 UP 的距离；恰好半屏、取消、多指或 UP 的位置跳变均不能补发退出。
 3. 拖动和收尾只移动当前已绘制视口；同步退休页面工作和交互资格，不保留前页导航栈或另建播放器。
-4. 根完成前再次核对同一 Visit。HOME 请求被拒绝或抛错时，取消这一 Visit 并按原路径恢复；请求被接纳时，同一 Visit 标记离开中，重复完成不得再次请求 HOME，也不得立即执行原 `finally` 回位。
+4. 根完成前再次核对同一 Visit。任务后台及 HOME 回退均被拒绝或抛错时，取消这一 Visit 并按原路径恢复；请求被接纳时，同一 Visit 标记离开中，重复完成不得再次提交，也不得立即执行原 `finally` 回位。
 5. 实际失焦、PAUSE 或 STOP 撤销该窗口资格后，由原生命周期重查退休这一 Visit。失焦／生命周期证据表示旧界面资格结束，不能独自证明最终显示的是桌面。
 6. 请求前的来源、窗口、路由或 Activity 换代只取消原票据，不转成完成。已接纳 HOME 后，来源变化撤销旧画面，但同一票据仍等待实际窗口离开；明确取消和销毁结清原票据。退出票据不进入 Bundle、ViewModel 或持久偏好；返回应用按新可见窗口恢复页面工作，新音频 Intent 保留既有入口契约。
 
@@ -108,7 +108,7 @@ FAQ 还展示 watch feature 声明，并在当时的 Android 8.1 口径下给出
 
 FAQ 为多次启动导致多个 MainActivity 的情况建议 `singleTask`。启动模式会影响外部音频 Intent、重复启动和页面恢复，应独立审查后迁移。
 
-当前仓库的主题父类为 `android:style/Theme.Material.NoActionBar`，没有上述 swipe 属性；MainActivity 使用 `singleTop`，工具链最低 API 为 26。以上是当前源码差异，不是设备失败证据，也不是直接改高全项目最低 API 的理由。Compose 内容继续使用既定 Web UI；候选平台主题只涉及 Window/Activity 行为。
+当前仓库的主题父类保留 `android:style/Theme.Material.NoActionBar`，明确使用上述 `windowSwipeToDismiss=true`；MainActivity 使用 `singleTop`，工具链最低 API 为 26。属性存在不证明固件手势通过，实际接管仍需与同一 Visit 及系统生命周期核验；不据此改高全项目最低 API。Compose 内容继续使用既定 Web UI；平台主题只涉及 Window/Activity 行为。
 
 Manifest 显式声明 `android.hardware.type.watch` 和 `required=true`，按手腕 UI 形态发布；它不要求 GMS，也不证明厂商滑动可用。`com.google.android.wearable.standalone=true` 表示核心可独立使用。两个 Activity 显式使用 `${applicationId}` 亲和性，保留原应用默认任务选择，不改为空亲和性。HOME 与服务媒体入口保留原任务 flags，仅在这两个函数说明并抑制 Wear OS 最近任务视图的静态规则；完整 lint 继续执行。
 
@@ -136,7 +136,9 @@ Android R 的媒体读取仍走 `READ_EXTERNAL_STORAGE` 运行时授权，API 33
 
 ## 验证边界
 
-新增辅助函数检查 HOME Intent、一次资格读取及启动拒绝契约；这些测试不模拟桌面显示或替代原 Visit 的生命周期验证。云端门禁继续覆盖完整 Debug 范围，不以合成测试补造设备结论。
+既有辅助函数回归检查任务后台优先、`nonRoot=true`、一次资格读取、拒绝时的原 HOME Intent 和异常传播；保留原测试方法身份。这些测试不模拟桌面显示或替代原 Visit 的生命周期验证，本批未执行本地编译或测试。云端门禁继续覆盖完整 Debug 范围，不以合成测试补造设备结论。
+
+同批共享样式沿最终 Web 与给定图参考保持黑底、深色圆角卡片和各控件原图标颜色；在线可用导航行使用主题红色 accent，禁用行继续表达真实不可操作状态。去除行、圆按钮、动作与音量胶囊的常驻亮边，焦点和选中提示独立保留；播放和返回图标不全局改红。已有有界毛玻璃页头继续使用原实现。截图只作本地视觉输入，不进入源码或产物。精确 Release 预览的 Watch X2 桌面恢复、圆屏输入及视觉验收仍未完成。
 
 精确云端 APK 的虚拟机验证覆盖根／子层、严格半屏、取消、多指、纵向滚动、滑杆、非边缘 pager、首次唤醒、真实失焦／PAUSE／STOP和返回后的原队列状态。虚拟机不能证明厂商系统右滑、真实桌面、导航按键或硬件圆屏行为。
 

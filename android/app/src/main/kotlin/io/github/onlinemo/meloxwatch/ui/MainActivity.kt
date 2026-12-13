@@ -2472,9 +2472,9 @@ private fun ProbeApp(
                         onHeaderLeft = if (page == ProbePage.QUEUE) openMenu else ({ activity.onBackPressedDispatcher.onBackPressed() }),
                         headerRightLabel = if (page == ProbePage.QUEUE && queue.editor == null) queueHeaderDescription(queue.snapshot) else null,
                         headerRightGlyph = when {
-                            queue.snapshot?.mode?.shuffle == true -> WatchGlyph.SHUFFLE
                             queue.snapshot?.mode?.repeat == QueueRepeatMode.SINGLE -> WatchGlyph.REPEAT_ONE
                             queue.snapshot?.mode?.repeat == QueueRepeatMode.LIST -> WatchGlyph.REPEAT
+                            queue.snapshot?.mode?.shuffle == true -> WatchGlyph.SHUFFLE
                             else -> WatchGlyph.SEQUENCE
                         },
                         headerRightEnabled = queue.canSelect && !queue.editorConflict && !state.playbackCommandPending,
@@ -2486,10 +2486,10 @@ private fun ProbeApp(
                         onHeaderRight = if (page == ProbePage.QUEUE && queue.editor == null) ({
                             if (exactPage?.visibleNow == true) applyMenuMode(queue.snapshot, queueViewModel, viewModel) { mode ->
                                 when {
-                                    mode.shuffle -> mode.copy(shuffle = false, repeat = QueueRepeatMode.LIST, cycleLimit = null)
-                                    mode.repeat == QueueRepeatMode.OFF -> mode.copy(shuffle = true)
+                                    mode.repeat == QueueRepeatMode.SINGLE -> mode.copy(repeat = QueueRepeatMode.OFF, cycleLimit = null)
                                     mode.repeat == QueueRepeatMode.LIST -> mode.copy(repeat = QueueRepeatMode.SINGLE, cycleLimit = null)
-                                    else -> mode.copy(shuffle = false, repeat = QueueRepeatMode.OFF, cycleLimit = null)
+                                    mode.shuffle -> mode.copy(shuffle = false, repeat = QueueRepeatMode.LIST, cycleLimit = null)
+                                    else -> mode.copy(shuffle = true)
                                 }
                             }
                         }) else null,

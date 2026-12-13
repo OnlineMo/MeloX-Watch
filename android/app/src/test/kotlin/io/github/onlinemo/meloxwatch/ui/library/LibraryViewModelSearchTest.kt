@@ -10,6 +10,8 @@ import androidx.room.Room
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.data.backup.BackupStartupState
+import io.github.onlinemo.meloxwatch.data.preferences.PreferencesState
+import io.github.onlinemo.meloxwatch.data.preferences.ResetConfirmation
 import io.github.onlinemo.meloxwatch.data.database.MeloXDatabase
 import io.github.onlinemo.meloxwatch.data.library.LibraryCursor
 import io.github.onlinemo.meloxwatch.data.library.LibraryException
@@ -48,6 +50,7 @@ import io.github.onlinemo.meloxwatch.data.queue.QueuePageSource
 import io.github.onlinemo.meloxwatch.data.queue.QueueReplacementRequest
 import io.github.onlinemo.meloxwatch.model.FrozenQueueView
 import io.github.onlinemo.meloxwatch.model.LibraryListContext
+import io.github.onlinemo.meloxwatch.model.CoverRefreshScope
 import io.github.onlinemo.meloxwatch.model.QueueEntry
 import io.github.onlinemo.meloxwatch.model.QueueMode
 import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
@@ -538,6 +541,12 @@ class LibraryViewModelSearchTest {
         index(listOf(Fixture("one.mp3", "One")))
         val saved = SavedStateHandle()
         val first = visibleModel(saved)
+        val artworkOwner = Any()
+        first.onArtworkSettingsVisible(artworkOwner)
+        first.chooseCoverRefreshScope(CoverRefreshScope.ALL)
+        awaitState(first) { it.preferences.coverRefreshScope == CoverRefreshScope.ALL && it.coverRefreshScope == CoverRefreshScope.ALL }
+        first.onArtworkSettingsHidden(artworkOwner)
+        assertFalse("library.artwork.scope" in saved.keys())
         first.show(LibraryScreen.RECENT)
         awaitState(first) { !it.loading && it.context == LibraryListContext.RECENT && it.page != null }
         first.show(LibraryScreen.SEARCH)
@@ -562,6 +571,20 @@ class LibraryViewModelSearchTest {
         assertEquals(LibraryScreen.RECENT, next.uiState.value.screen)
         assertEquals("", next.uiState.value.searchDraft)
         assertEquals("", next.uiState.value.query.search)
+        assertEquals(CoverRefreshScope.ALL, next.uiState.value.coverRefreshScope)
+        assertNull(next.uiState.value.artworkRefreshPreview)
+        assertNull(next.uiState.value.artworkRefresh)
+        val cold = model(SavedStateHandle(mapOf("library.artwork.scope" to CoverRefreshScope.CURRENT.name)))
+        val coldArtworkOwner = Any()
+        cold.onArtworkSettingsVisible(coldArtworkOwner)
+        awaitState(cold) { it.coverRefreshScope == CoverRefreshScope.ALL }
+        assertNull(cold.uiState.value.artworkRefreshPreview)
+        assertNull(cold.uiState.value.artworkRefresh)
+        val confirmed = app.preferences.state.value as PreferencesState.Ready
+        app.preferences.reset(confirmed.preferences.revision, ResetConfirmation.CONFIRMED)
+        awaitState(cold) { it.coverRefreshScope == CoverRefreshScope.CURRENT }
+        assertNull(cold.uiState.value.artworkRefreshPreview)
+        cold.onArtworkSettingsHidden(coldArtworkOwner)
         val legacy = SavedStateHandle(mapOf("library.screen" to LibraryScreen.SEARCH.name,
             "library.context" to LibraryListContext.SEARCH.name, "library.search" to "retired term"))
         val sanitized = model(legacy)

@@ -67,7 +67,6 @@ internal fun WatchActionCapsule(label: String, glyph: WatchGlyph?, onClick: (() 
             scaleX = if (pressed) 1.04f else 1f
             scaleY = scaleX
         }.watchHeaderBackdropChanges().clip(shape).background(surface)
-            .border(1.dp, colors.focus, shape)
             .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier),
             horizontalArrangement = Arrangement.spacedBy(watchSpacing(5.dp), Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {

@@ -347,6 +347,7 @@ private fun recoveryFields(fields: Set<PreferencesField>): String {
     val shape = stringResource(R.string.prefs_screen_shape)
     val layout = stringResource(R.string.library_layout)
     val artwork = stringResource(R.string.library_artwork_path)
+    val artworkScope = stringResource(R.string.watch_cover_refresh_scope)
     val sorts = stringResource(R.string.library_sort)
     val tapPolicy = stringResource(R.string.prefs_song_tap)
     val mediaButtons = stringResource(R.string.prefs_media_buttons)
@@ -374,6 +375,7 @@ private fun recoveryFields(fields: Set<PreferencesField>): String {
             PreferencesField.SCREEN_SHAPE -> shape
             PreferencesField.LIBRARY_LAYOUT -> layout
             PreferencesField.ARTWORK_READ_PATH -> artwork
+            PreferencesField.COVER_REFRESH_SCOPE -> artworkScope
             PreferencesField.LIBRARY_SORTS -> sorts
             PreferencesField.SONG_TAP_POLICY -> tapPolicy
             PreferencesField.MEDIA_BUTTONS -> mediaButtons

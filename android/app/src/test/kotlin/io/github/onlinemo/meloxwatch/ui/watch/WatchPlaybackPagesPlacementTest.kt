@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -31,12 +32,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
@@ -164,6 +170,12 @@ class WatchPlaybackPagesPlacementTest {
         var childDispatches = 0
         val receivedSteps = mutableListOf<Double>()
         var nativeInputMode: InputModeManager? = null
+        var viewport by mutableStateOf(240.dp)
+        var playerFontScale by mutableStateOf(1.05f)
+        var currentArtwork by mutableStateOf("Current cover")
+        var activeArtwork = 0
+        var maximumActiveArtwork = 0
+        var artworkPixelLimit = 0f
         try {
             compose.runOnUiThread {
                 val host = Robolectric.buildActivity(ComponentActivity::class.java)
@@ -173,13 +185,23 @@ class WatchPlaybackPagesPlacementTest {
                 host.get().setContent {
                     val axisSteps = rememberRotaryAxisSteps()
                     val inputMode = LocalInputModeManager.current
-                    SideEffect { nativeInputMode = inputMode }
                     val density = LocalDensity.current
+                    SideEffect {
+                        nativeInputMode = inputMode
+                        artworkPixelLimit = with(density) { 82.dp.roundToPx().toFloat() }
+                    }
                     // The supported font-scale fallback retains real scroll room for rejection checks.
-                    CompositionLocalProvider(LocalDensity provides Density(density.density, 1.05f)) {
-                        Box(Modifier.size(240.dp)) {
+                    CompositionLocalProvider(LocalDensity provides Density(density.density, playerFontScale)) {
+                        Box(Modifier.size(viewport)) {
                             WatchNowPlayingPage(ScreenShape.ROUND, "Track", "Artist", "Menu", {}, "Volume", {},
-                                artwork = {}, transport = { _, _, _ ->
+                                artwork = { edge ->
+                                    DisposableEffect(Unit) {
+                                        activeArtwork++
+                                        maximumActiveArtwork = maxOf(maximumActiveArtwork, activeArtwork)
+                                        onDispose { activeArtwork-- }
+                                    }
+                                    BasicText(currentArtwork, Modifier.size(edge).testTag("current-artwork"))
+                                }, transport = { _, _, _ ->
                                     WatchPlaybackVolumeRail(0.5, true, true, true, "rail-owner",
                                         "Volume button", "Volume slider", "50%", "Unavailable", 132.dp,
                                         onToggle = {}, onBegin = { null }, onDrag = { _, _ -> false },
@@ -274,7 +296,7 @@ class WatchPlaybackPagesPlacementTest {
                 fixture.input.contextChanged()
             }
             assertPageAtTop()
-            compose.onNode(hasScrollAction()).performScrollToIndex(1)
+            compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription("Details button"))
             val details = compose.onNodeWithContentDescription("Details button")
             details.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
             details.assertIsFocused()
@@ -297,6 +319,46 @@ class WatchPlaybackPagesPlacementTest {
                 assertEquals(1, fixture.client.requests.size)
                 assertEquals(1, fixture.volumeSteps.size)
             }
+            // Small windows and larger glyphs retain a separately scrollable cover/placeholder.
+            for ((size, fontScale) in listOf(192.dp to 1f, 240.dp to 2f)) {
+                compose.runOnIdle {
+                    visible = true
+                    presented = true
+                    viewport = size
+                    playerFontScale = fontScale
+                    currentArtwork = "Current cover"
+                }
+                compose.waitForIdle()
+                // The final details row places the preceding cover completely outside the viewport.
+                compose.onNode(hasScrollAction()).performScrollToIndex(2)
+                compose.onNodeWithText("Action 7").performScrollTo().assertIsDisplayed()
+                compose.waitForIdle()
+                compose.onNodeWithTag("current-artwork").assertDoesNotExist()
+                compose.runOnIdle { assertEquals(0, activeArtwork) }
+                compose.onNode(hasScrollAction()).performScrollToIndex(1)
+                compose.waitForIdle()
+                val cover = compose.onNodeWithTag("current-artwork").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                compose.runOnIdle {
+                    assertTrue(cover.width > 0f && cover.width <= artworkPixelLimit)
+                    assertTrue(cover.height > 0f && cover.height <= artworkPixelLimit)
+                    assertEquals(1, activeArtwork)
+                    currentArtwork = "Replacement cover"
+                }
+                compose.waitForIdle()
+                compose.onNodeWithText("Replacement cover").assertIsDisplayed()
+                compose.onNodeWithText("Current cover").assertDoesNotExist()
+                compose.runOnIdle { currentArtwork = "No artwork" }
+                compose.waitForIdle()
+                compose.onNodeWithText("No artwork").assertIsDisplayed()
+                compose.onNode(hasScrollAction()).performScrollToIndex(2)
+                compose.onNodeWithText("Action 7").performScrollTo().assertIsDisplayed()
+                compose.waitForIdle()
+                compose.onNodeWithTag("current-artwork").assertDoesNotExist()
+                compose.runOnIdle { assertEquals(0, activeArtwork); visible = false }
+                compose.waitForIdle()
+                compose.runOnIdle { assertEquals(0, activeArtwork) }
+            }
+            compose.runOnIdle { assertEquals(1, maximumActiveArtwork) }
         } finally {
             compose.runOnUiThread { runBlocking { fixture.close() }; scope.cancel() }
         }

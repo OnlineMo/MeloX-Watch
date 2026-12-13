@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.mutablePreferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import io.github.onlinemo.meloxwatch.model.ArtworkReadPath
+import io.github.onlinemo.meloxwatch.model.CoverRefreshScope
 import io.github.onlinemo.meloxwatch.model.HelpPreferenceLimits
 import io.github.onlinemo.meloxwatch.model.HelpPreferences
 import io.github.onlinemo.meloxwatch.model.PrivacyNoticeChoice
@@ -39,6 +40,7 @@ internal object PreferencesCodec {
     private val screenShapeKey = stringPreferencesKey("screen_shape")
     private val libraryLayoutKey = stringPreferencesKey("library_layout")
     private val artworkPathKey = stringPreferencesKey("artwork_read_path")
+    private val coverRefreshScopeKey = stringPreferencesKey("cover_refresh_scope")
     private val songTapKey = stringPreferencesKey("song_tap_policy")
     private val mediaButtonsKey = booleanPreferencesKey("media_buttons_enabled")
     private val audioFocusKey = booleanPreferencesKey("audio_focus_management")
@@ -70,7 +72,7 @@ internal object PreferencesCodec {
     private val corruptionKey = booleanPreferencesKey("recovered_corrupt_file")
     private val canonicalNames = setOf(
         schemaKey.name, revisionKey.name, restorePositionKey.name, screenShapeKey.name,
-        libraryLayoutKey.name, artworkPathKey.name,
+        libraryLayoutKey.name, artworkPathKey.name, coverRefreshScopeKey.name,
         songTapKey.name, mediaButtonsKey.name, audioFocusKey.name,
         backendKey.name, speedKey.name, gaplessKey.name, bluetoothLyricsKey.name, metadataLookupKey.name,
         rotaryEnabledKey.name, rotaryActionKey.name, rotaryOrientationKey.name, rotaryHapticsKey.name,
@@ -93,7 +95,8 @@ internal object PreferencesCodec {
         val legacyHelp = legacyControls || schemaVersion == 4
         val legacyBluetooth = legacyHelp || schemaVersion == 5
         val legacyMetadata = legacyBluetooth || schemaVersion == 6
-        if (!legacyMetadata && schemaVersion != 7 && schemaVersion != 8 && schemaVersion != UserPreferences.CURRENT_SCHEMA_VERSION) {
+        if (!legacyMetadata && schemaVersion != 7 && schemaVersion != 8 && schemaVersion != 9 &&
+            schemaVersion != UserPreferences.CURRENT_SCHEMA_VERSION) {
             val isNewer = schemaVersion != null && schemaVersion > UserPreferences.CURRENT_SCHEMA_VERSION
             val reason = if (isNewer) {
                 PreferencesRecoveryReason.NEWER_SCHEMA
@@ -127,6 +130,12 @@ internal object PreferencesCodec {
             ArtworkReadPath.entries.firstOrNull { it.name == raw[artworkPathKey.name] }.also {
                 if (it == null) invalidFields.add(PreferencesField.ARTWORK_READ_PATH)
             } ?: ArtworkReadPath.SYSTEM_THUMBNAIL
+        }
+        // Earlier native schemas carry no durable range; migration cannot widen the next refresh.
+        val coverRefreshScope = if (schemaVersion != UserPreferences.CURRENT_SCHEMA_VERSION) CoverRefreshScope.CURRENT else {
+            CoverRefreshScope.entries.firstOrNull { it.name == raw[coverRefreshScopeKey.name] }.also {
+                if (it == null) invalidFields.add(PreferencesField.COVER_REFRESH_SCOPE)
+            } ?: CoverRefreshScope.CURRENT
         }
         val defaults = defaultLibrarySorts()
         val sorts = LibraryListContext.entries.associateWith { context ->
@@ -176,8 +185,9 @@ internal object PreferencesCodec {
 
         // 缺失字段保持未确认；读取不代替明确回答，也不写盘迁移。
         val storedHasCrown = raw[hasCrownKey.name]
-        val hasCrown = if (schemaVersion == UserPreferences.CURRENT_SCHEMA_VERSION) storedHasCrown as? Boolean else null
-        if (schemaVersion == UserPreferences.CURRENT_SCHEMA_VERSION && storedHasCrown != null && storedHasCrown !is Boolean) {
+        val hasCrownSchema = schemaVersion == 9 || schemaVersion == UserPreferences.CURRENT_SCHEMA_VERSION
+        val hasCrown = if (hasCrownSchema) storedHasCrown as? Boolean else null
+        if (hasCrownSchema && storedHasCrown != null && storedHasCrown !is Boolean) {
             invalidFields.add(PreferencesField.HAS_CROWN)
         }
 
@@ -266,11 +276,14 @@ internal object PreferencesCodec {
                 bluetoothLyricsEnabled = bluetoothLyrics,
                 metadataLookupEnabled = metadataLookup,
                 hasCrown = hasCrown,
+                coverRefreshScope = coverRefreshScope,
             ),
             recovery = recovery,
             // 完整旧格式的无变化保存保留原字节；明确修改本机字段才通过 revision CAS 写入当前格式。
             isCanonical = !legacyMetadata && recovery == null &&
-                raw.keys == canonicalNames + (if (hasCrown != null) setOf(hasCrownKey.name) else emptySet()),
+                raw.keys == (if (schemaVersion == UserPreferences.CURRENT_SCHEMA_VERSION) canonicalNames
+                    else canonicalNames - coverRefreshScopeKey.name) +
+                    (if (hasCrown != null) setOf(hasCrownKey.name) else emptySet()),
         )
     }
 
@@ -281,6 +294,7 @@ internal object PreferencesCodec {
         screenShapeKey to preferences.screenShape.name,
         libraryLayoutKey to preferences.libraryLayout.name,
         artworkPathKey to preferences.artworkReadPath.name,
+        coverRefreshScopeKey to preferences.coverRefreshScope.name,
         songTapKey to preferences.songTapPolicy.name,
         mediaButtonsKey to preferences.mediaButtonsEnabled,
         audioFocusKey to preferences.audioFocusManagement,

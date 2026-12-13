@@ -27,6 +27,8 @@ data class UserPreferences(
     val metadataLookupEnabled: Boolean = false,
     /** 本机表冠声明；unknown 等待明确回答，与滚轮控制开关分别保存。 */
     val hasCrown: Boolean? = null,
+    /** Only the selection persists; prepared or confirmed artwork work never replays. */
+    val coverRefreshScope: CoverRefreshScope = CoverRefreshScope.CURRENT,
 ) {
     init {
         require(schemaVersion == CURRENT_SCHEMA_VERSION)
@@ -52,10 +54,11 @@ data class UserPreferences(
         bluetoothLyricsEnabled = bluetoothLyricsEnabled,
         metadataLookupEnabled = metadataLookupEnabled,
         hasCrown = hasCrown,
+        coverRefreshScope = coverRefreshScope,
     )
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 9
+        const val CURRENT_SCHEMA_VERSION = 10
     }
 }
 
@@ -78,6 +81,7 @@ data class UserPreferencesDraft(
     val metadataLookupEnabled: Boolean = false,
     /** 本机表冠声明；unknown 等待明确回答，与滚轮控制开关分别保存。 */
     val hasCrown: Boolean? = null,
+    val coverRefreshScope: CoverRefreshScope = CoverRefreshScope.CURRENT,
 ) {
     init {
         require(librarySorts.keys == LibraryListContext.entries.toSet())

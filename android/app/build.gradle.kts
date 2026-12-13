@@ -23,6 +23,11 @@ val toolchain = Properties()
 rootProject.file("../.ci/toolchain.properties").inputStream().use(toolchain::load)
 val releaseVersion = Properties()
 rootProject.file("../version.properties").inputStream().use(releaseVersion::load)
+// Release selects one ARM ABI per archive; Debug retains its native inventory for VM probes.
+val releaseAbi = providers.gradleProperty("meloxReleaseAbi").getOrElse("arm64-v8a")
+require(releaseAbi in setOf("armeabi-v7a", "arm64-v8a")) {
+    "meloxReleaseAbi must be armeabi-v7a or arm64-v8a"
+}
 
 android {
     namespace = "io.github.onlinemo.meloxwatch"
@@ -54,6 +59,7 @@ android {
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
+            ndk { abiFilters += releaseAbi }
             signingConfig = null
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

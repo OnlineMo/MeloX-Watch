@@ -7,15 +7,21 @@ import android.content.Intent
 import androidx.annotation.MainThread
 
 /**
- * Requests the system HOME role after the caller checks the exact current Visit once.
- * A successful launch is only a request; the Visit waits for real focus/lifecycle retirement.
+ * Requests the current task to move into the background after checking the exact current Visit once.
+ * A successful request still waits for real focus/lifecycle retirement in that same Visit.
  * Expected launch failures reject that Visit so its existing owner can restore the page.
- * HOME uses its own system task across Android watch platforms; no recents UI is opened.
+ * A rejected task move falls back to the system HOME role without naming a launcher or opening recents.
  */
 @MainThread
 @SuppressLint("WearRecents")
 internal fun requestAndroidWatchHome(activity: Activity, eligible: () -> Boolean): Boolean {
     if (!eligible()) return false
+    // Task backgrounding avoids depending on an OEM HOME resolver and preserves the playback service.
+    try {
+        if (activity.moveTaskToBack(true)) return true
+    } catch (_: SecurityException) {
+        // The system HOME role remains a supported fallback when this task cannot be moved.
+    }
     val home = Intent(Intent.ACTION_MAIN).apply {
         addCategory(Intent.CATEGORY_HOME)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
