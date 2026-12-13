@@ -136,8 +136,7 @@ internal fun WatchPlaybackVolumeRail(
     Box(modifier.width(48.dp).height(maxOf(48.dp, actualHeight + visualTop))
         .graphicsLayer { alpha = opacity }) {
         Box(Modifier.absoluteOffset(visualLeft, visualTop).width(disc).height(actualHeight).clip(shape)
-            .background(if (pressed) colors.pressed else colors.surface)
-            .border(1.dp, colors.focus, shape))
+            .background(if (pressed) colors.pressed else colors.surface))
         Box(Modifier.size(48.dp).clip(CircleShape)
             .then(if (buttonFocused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier)
             .semantics { contentDescription = toggleLabel }

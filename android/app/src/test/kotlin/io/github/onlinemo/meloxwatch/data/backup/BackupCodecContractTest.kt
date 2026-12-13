@@ -3,6 +3,7 @@ package io.github.onlinemo.meloxwatch.data.backup
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontAsset
 import io.github.onlinemo.meloxwatch.data.fonts.LyricsFontLimits
 import io.github.onlinemo.meloxwatch.model.HelpPreferences
+import io.github.onlinemo.meloxwatch.model.CoverRefreshScope
 import io.github.onlinemo.meloxwatch.model.PrivacyNoticeChoice
 import io.github.onlinemo.meloxwatch.model.UserPreferences
 import io.github.onlinemo.meloxwatch.playback.dsp.DspPreset
@@ -17,7 +18,8 @@ import org.junit.Test
 class BackupCodecContractTest {
     @Test fun allSevenNativePreferencesHavePortableCanonicalRoundTrips() {
         val player = UserPreferences(help = HelpPreferences(onboardingCompletedVersion = 7, onboardingDismissedVersion = 3,
-            showTips = false, privacyNoticeVersion = 5, privacyNoticeChoice = PrivacyNoticeChoice.READ, onboardingStep = 2))
+            showTips = false, privacyNoticeVersion = 5, privacyNoticeChoice = PrivacyNoticeChoice.READ, onboardingStep = 2),
+            coverRefreshScope = CoverRefreshScope.ALL)
         val preset = DspPreset("fixture_curve", "Fixture curve", listOf(10, 20, 30, 40, 50, 0, -10, -20, -30, -40))
         val dsp = DspStored(settings = DspSettings(equalizerEnabled = true, bandGainTenthsDb = preset.bandGainTenthsDb,
             selectedPresetId = preset.id, leftPercent = 75, rightPercent = 90), presets = listOf(preset))
@@ -32,6 +34,8 @@ class BackupCodecContractTest {
             assertEquals(key, decoded.key)
         }
         assertEquals(player.help, BackupPreferencesCodec.player(rows.getValue("player")).help)
+        assertEquals(CoverRefreshScope.ALL, BackupPreferencesCodec.player(rows.getValue("player")).coverRefreshScope)
+        assertFalse(rows.getValue("player").values.keys.any { it in setOf("refreshId", "confirmation", "phase", "viewId", "targets") })
         assertEquals(dsp, BackupPreferencesCodec.dsp(rows.getValue("dsp")))
     }
 
@@ -39,6 +43,12 @@ class BackupCodecContractTest {
         val record = BackupPreferencesCodec.player(UserPreferences(help = HelpPreferences(onboardingCompletedVersion = 1,
             onboardingDismissedVersion = 0, showTips = true, privacyNoticeVersion = 1, privacyNoticeChoice = PrivacyNoticeChoice.LATER)))
         assertEquals(PrivacyNoticeChoice.LATER, BackupPreferencesCodec.player(record).help.privacyNoticeChoice)
+        val oldBytes = BackupJsonCodec.record(record)
+        val oldRead = BackupJsonCodec.readRecord(oldBytes)
+        assertEquals(CoverRefreshScope.CURRENT, BackupPreferencesCodec.player(oldRead).coverRefreshScope)
+        assertFalse(oldRead.values.containsKey("playerVersion"))
+        assertFalse(oldRead.values.containsKey("coverRefreshScope"))
+        assertTrue(oldBytes.contentEquals(BackupJsonCodec.record(canonicalConfigPreference(oldRead))))
         assertFalse(record.values.keys.any { it in setOf("accounts", "token", "pairingKey", "metingEndpoint", "networkEnabled") })
         val invalid = BackupRecord(record.kind, record.key, record.values + ("privacyNoticeVersion" to BackupCell.Integer(0)))
         expectBackupIssue(BackupIssue.INVALID_INPUT) { BackupPreferencesCodec.validate(invalid) }
@@ -71,6 +81,23 @@ class BackupCodecContractTest {
             BackupJsonCodec.readRecord(encoded.replaceFirst("\"kind\":", "\"kind\":\"PREFERENCE\",\"kind\":").toByteArray())
         }
         expectBackupIssue(BackupIssue.CORRUPT_ARCHIVE) { BackupJsonCodec.readRecord((encoded + "{}").toByteArray()) }
+        val extended = BackupPreferencesCodec.player(UserPreferences(coverRefreshScope = CoverRefreshScope.ALL))
+        for (invalid in listOf(
+            extended.values - "coverRefreshScope",
+            extended.values - "playerVersion",
+            extended.values + ("coverRefreshScope" to BackupCell.Flag(true)),
+            extended.values + ("coverRefreshScope" to BackupCell.Text("VISIBLE")),
+            extended.values + ("coverRefreshScope" to BackupCell.Text(CoverRefreshScope.CURRENT.name)),
+            extended.values + ("playerVersion" to BackupCell.Text("2")),
+        )) {
+            expectBackupIssue(BackupIssue.INVALID_INPUT) {
+                BackupPreferencesCodec.validate(BackupRecord(extended.kind, extended.key, invalid))
+            }
+        }
+        expectBackupIssue(BackupIssue.UNSUPPORTED_VERSION) {
+            BackupPreferencesCodec.validate(BackupRecord(extended.kind, extended.key,
+                extended.values + ("playerVersion" to BackupCell.Integer(3L))))
+        }
     }
 
     @Test fun lyricContentSurvivesMissingNonportableHintsAndUsesAnIndependentResourceReference() {

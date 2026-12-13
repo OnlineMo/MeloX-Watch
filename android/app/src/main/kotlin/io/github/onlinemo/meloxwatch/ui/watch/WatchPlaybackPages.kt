@@ -513,6 +513,7 @@ internal fun WatchNowPlayingPage(
                 minOf(desiredWidth, reading?.lineWidthDp ?: maxWidth.value)).coerceAtMost(maxWidth.value)
             val contentLeft = ((reading?.lineLeftDp ?: 0f) +
                 ((reading?.lineWidthDp ?: maxWidth.value) - contentWidth) / 2f).coerceIn(0f, maxWidth.value - contentWidth)
+            val scrollingArtworkEdge = minOf(contentWidth.dp, maxHeight, watchSpacing(82.dp))
             val before = ((reading?.beforePaddingDp ?: maxHeight.value / 2f) - 24f).coerceAtLeast(0f).dp
             val after = (reading?.afterPaddingDp ?: maxHeight.value / 2f).coerceAtLeast(0f).dp + watchSpacing(12.dp)
             val detailsPadding = watchSpacing(8.dp)
@@ -590,6 +591,16 @@ internal fun WatchNowPlayingPage(
                             }
                         }
                     }
+                    if (geometry?.artwork == null) item(key = "playback:artwork") {
+                        val coverVisible by remember(listState) {
+                            derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == "playback:artwork" } }
+                        }
+                        // A fixed-size lane keeps the placeholder stable; lazy prefetch owns no image work.
+                        Box(Modifier.absoluteOffset(x = contentLeft.dp).width(contentWidth.dp).height(scrollingArtworkEdge),
+                            contentAlignment = Alignment.Center) {
+                            if (coverVisible) artwork(scrollingArtworkEdge)
+                        }
+                    }
                     if (reference == null || volumeScrollFallback) item(key = "playback:details-and-actions") {
                         Column(Modifier.absoluteOffset(x = contentLeft.dp).width(contentWidth.dp)
                             .padding(horizontal = detailsHorizontal, vertical = detailsPadding),
@@ -604,7 +615,8 @@ internal fun WatchNowPlayingPage(
                     val topLabel = stringResource(R.string.watch_scroll_to_top)
                     WatchReferenceHeader(null, round, visible, menuLabel, leftGlyph = WatchGlyph.QUEUE,
                         onLeft = onMenu, clockDescription = { "$it, $topLabel" },
-                        onScrollToTop = { if (isPresentedNow()) listState.requestScrollToItem(0) }, centeredClock = true)
+                        onScrollToTop = { if (isPresentedNow()) listState.requestScrollToItem(0) },
+                        centeredClock = showVolumeButton || volumeMode)
                     // Both shapes retain the original volume-button origin; only the capsule extends down.
                     volumeRail(
                         Modifier.absoluteOffset((pageWidth.value - reference.menuLeft - 48f).dp, reference.menuTop.dp),

@@ -518,6 +518,7 @@ class Navigator:
         started = self.adb.call("shell", "am", "start", "-W", "-n", ACTIVITY, timeout=45)
         require(b"Status: ok" in started and b"Error:" not in started, "activity_start_failed")
         end = min(self.adb.deadline, time.monotonic() + 12)
+        nodes, scrolls = [], 0
         while time.monotonic() < end:
             nodes = self.nodes()
             if (self.find(ROLE_LABELS["back"], nodes, interactive=True) is not None and
@@ -532,7 +533,12 @@ class Navigator:
                 self.adb.input("tap", *crown)
             elif menu is not None:
                 self.adb.input("tap", *menu)
+            elif scrolls < 5:
+                # 首问说明或首次指南可能将入口移出首屏；沿既有列表手势有界查找。
+                self.adb.input("swipe", *self.point(0.5, 0.72), *self.point(0.5, 0.28), 700)
+                scrolls += 1
             self.adb.pause(0.4)
+        self.diagnose_missing(nodes)
         raise SceneError("menu_start_missing")
 
     def execute(self, step):

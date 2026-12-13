@@ -92,10 +92,8 @@ object WatchPalette {
 
 @Composable
 private fun Modifier.watchRowSurface(color: Color, cornerRadius: Dp): Modifier {
-    val colors = LocalWatchThemeColors.current
-    val shape = RoundedCornerShape(cornerRadius)
-    // Validated theme colors keep a visible inner edge against arbitrary artwork.
-    return watchHeaderBackdropChanges().background(color).border(1.dp, colors.focus, shape)
+    // The reference cards have no resting outline; keyboard focus and selection draw their own edge.
+    return watchHeaderBackdropChanges().background(color, RoundedCornerShape(cornerRadius))
 }
 
 @Composable
@@ -489,7 +487,6 @@ fun WatchCircleButton(
     ) {
         Box(Modifier.absoluteOffset(visualOffset.x, visualOffset.y).size(diameter).clip(CircleShape)
             .background(surface)
-            .border(1.dp, colors.focus, CircleShape)
             .then(if (focused) Modifier.border(1.5.dp, colors.text, CircleShape) else Modifier),
             contentAlignment = Alignment.Center) {
             WatchSymbol(glyph, foreground,

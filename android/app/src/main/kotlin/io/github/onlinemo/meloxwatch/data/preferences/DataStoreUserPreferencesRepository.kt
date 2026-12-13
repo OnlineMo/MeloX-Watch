@@ -151,6 +151,7 @@ class DataStoreUserPreferencesRepository internal constructor(
                                 bluetoothLyricsEnabled = draft.bluetoothLyricsEnabled,
                                 metadataLookupEnabled = draft.metadataLookupEnabled,
                                 hasCrown = draft.hasCrown,
+                                coverRefreshScope = draft.coverRefreshScope,
                             ),
                         )
                     }
