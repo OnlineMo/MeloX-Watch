@@ -68,7 +68,6 @@ internal fun WatchPreferenceRow(label: String, checked: Boolean, enabled: Boolea
         onClick = { if (enabled && owner?.allowsInput() != false) { actionFeedback(WatchActionFeedbackKind.CLICK); onChange(true) } })
     BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).clip(shape)
         .watchHeaderBackdropChanges().background(if (pressed) colors.pressed else colors.surface)
-        .border(1.dp, colors.focus, shape)
         .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier).then(action)) {
         val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
         val gap = watchSpacing(9.dp)
