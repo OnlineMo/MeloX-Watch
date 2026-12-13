@@ -50,6 +50,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.InputMode
@@ -568,6 +570,23 @@ internal fun watchThemeIconRole(glyph: WatchGlyph): ThemeIconRole? = when (glyph
     else -> null
 }
 
+// 固定 24 单位路径只解析一次；播放与歌词入口共用圆角图形，绘制时沿实际图标尺寸缩放。
+private val watchPreviousGlyphPath = PathParser().parsePathString(
+    "M11.6 6.4v11.2a.8.8 0 0 1-1.26.66l-8-5.6a.8.8 0 0 1 0-1.32l8-5.6a.8.8 0 0 1 1.26.66zm10.4 0v11.2a.8.8 0 0 1-1.26.66l-8-5.6a.8.8 0 0 1 0-1.32l8-5.6A.8.8 0 0 1 22 6.4z"
+).toPath()
+private val watchNextGlyphPath = PathParser().parsePathString(
+    "M12.4 6.4v11.2a.8.8 0 0 0 1.26.66l8-5.6a.8.8 0 0 0 0-1.32l-8-5.6a.8.8 0 0 0-1.26.66zM2 6.4v11.2a.8.8 0 0 0 1.26.66l8-5.6a.8.8 0 0 0 0-1.32l-8-5.6A.8.8 0 0 0 2 6.4z"
+).toPath()
+private val watchLyricsGlyphPath = PathParser().parsePathString(
+    "M5.6 4h12.8A2.6 2.6 0 0 1 21 6.6v7.8a2.6 2.6 0 0 1-2.6 2.6H11l-4.4 3.4V17h-1A2.6 2.6 0 0 1 3 14.4V6.6A2.6 2.6 0 0 1 5.6 4zM7.6 9h8.8M7.6 12.4h5.6"
+).toPath()
+private val watchVolumeSpeakerGlyphPath = PathParser().parsePathString(
+    "M4 9.4h2.8l4.3-3.6a.7.7 0 0 1 1.15.54v11.32a.7.7 0 0 1-1.15.54L6.8 14.6H4a1 1 0 0 1-1-1v-3.2a1 1 0 0 1 1-1z"
+).toPath()
+private val watchVolumeWavesGlyphPath = PathParser().parsePathString(
+    "M15.6 9a4.3 4.3 0 0 1 0 6M18.2 6.4a8 8 0 0 1 0 11.2"
+).toPath()
+
 private fun DrawScope.drawWatchGlyph(glyph: WatchGlyph, color: Color) {
     val width = size.width
     val height = size.height
@@ -647,9 +666,10 @@ private fun DrawScope.drawWatchGlyph(glyph: WatchGlyph, color: Color) {
             drawPath(path, color, style = Stroke(stroke))
         }
         WatchGlyph.LYRICS -> {
-            drawRoundRect(color, Offset(width * 0.1f, height * 0.14f), Size(width * 0.8f, height * 0.72f),
-                CornerRadius(width * 0.1f), style = Stroke(stroke))
-            line(0.25f, 0.35f, 0.75f, 0.35f); line(0.25f, 0.5f, 0.65f, 0.5f); line(0.25f, 0.65f, 0.75f, 0.65f)
+            withTransform({ scale(width / 24f, height / 24f, pivot = Offset.Zero) }) {
+                drawPath(watchLyricsGlyphPath, color,
+                    style = Stroke(2.1f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
         }
         WatchGlyph.SETTINGS -> {
             drawCircle(color, width * 0.24f, style = Stroke(stroke)); drawCircle(color, width * 0.08f, style = Stroke(stroke))
@@ -659,14 +679,11 @@ private fun DrawScope.drawWatchGlyph(glyph: WatchGlyph, color: Color) {
             }
         }
         WatchGlyph.VOLUME -> {
-            val path = Path().apply {
-                moveTo(width * 0.12f, height * 0.36f); lineTo(width * 0.3f, height * 0.36f)
-                lineTo(width * 0.52f, height * 0.18f); lineTo(width * 0.52f, height * 0.82f)
-                lineTo(width * 0.3f, height * 0.64f); lineTo(width * 0.12f, height * 0.64f); close()
+            withTransform({ scale(width / 24f, height / 24f, pivot = Offset.Zero) }) {
+                drawPath(watchVolumeSpeakerGlyphPath, color)
+                drawPath(watchVolumeWavesGlyphPath, color,
+                    style = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
-            drawPath(path, color, style = Stroke(stroke))
-            drawArc(color, -60f, 120f, false, Offset(width * 0.47f, height * 0.19f),
-                Size(width * 0.4f, height * 0.62f), style = Stroke(stroke))
         }
         WatchGlyph.TIMER -> {
             drawCircle(color, width * 0.35f, Offset(width * 0.5f, height * 0.55f), style = Stroke(stroke))
@@ -720,8 +737,12 @@ private fun DrawScope.drawWatchGlyph(glyph: WatchGlyph, color: Color) {
             drawRect(color, Offset(width * 0.23f, height * 0.17f), Size(width * 0.18f, height * 0.66f))
             drawRect(color, Offset(width * 0.59f, height * 0.17f), Size(width * 0.18f, height * 0.66f))
         }
-        WatchGlyph.PREVIOUS -> { line(0.16f, 0.16f, 0.16f, 0.84f); triangle(0.79f, 0.28f) }
-        WatchGlyph.NEXT -> { triangle(0.21f, 0.72f); line(0.84f, 0.16f, 0.84f, 0.84f) }
+        WatchGlyph.PREVIOUS -> withTransform({ scale(width / 24f, height / 24f, pivot = Offset.Zero) }) {
+            drawPath(watchPreviousGlyphPath, color)
+        }
+        WatchGlyph.NEXT -> withTransform({ scale(width / 24f, height / 24f, pivot = Offset.Zero) }) {
+            drawPath(watchNextGlyphPath, color)
+        }
         WatchGlyph.HEART, WatchGlyph.HEART_FILLED, WatchGlyph.SHUFFLE, WatchGlyph.REPEAT,
         WatchGlyph.REPEAT_ONE, WatchGlyph.MOON, WatchGlyph.OUTPUT, WatchGlyph.RADIO, WatchGlyph.SORT,
         WatchGlyph.CHECK, WatchGlyph.CLOSE, WatchGlyph.PLUS, WatchGlyph.DOWNLOAD, WatchGlyph.EYE -> Unit

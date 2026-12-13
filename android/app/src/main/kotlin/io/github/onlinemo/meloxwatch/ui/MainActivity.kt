@@ -3156,7 +3156,10 @@ private fun ProbeApp(
                 mode = WatchEdgeBackInputMode.PAGER_CONTENT)) {
                 if (page == ProbePage.LYRICS && lyricsDimAllowed) Box(Modifier.matchParentSize()
                     .background(Color.Black.copy(alpha = 0.34f)).clearAndSetSemantics { })
-                renderPage(page, active, exactSelection)
+                CompositionLocalProvider(io.github.onlinemo.meloxwatch.ui.watch.LocalWatchGlassDim provides
+                    if (page == ProbePage.LYRICS && lyricsDimAllowed) 0.34f else 0f) {
+                    renderPage(page, active, exactSelection)
+                }
             }
         }
         }
