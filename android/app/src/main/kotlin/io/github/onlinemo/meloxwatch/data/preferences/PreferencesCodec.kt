@@ -280,8 +280,10 @@ internal object PreferencesCodec {
             ),
             recovery = recovery,
             // 完整旧格式的无变化保存保留原字节；明确修改本机字段才通过 revision CAS 写入当前格式。
-            isCanonical = schemaVersion == UserPreferences.CURRENT_SCHEMA_VERSION && recovery == null &&
-                raw.keys == canonicalNames + (if (hasCrown != null) setOf(hasCrownKey.name) else emptySet()),
+            isCanonical = !legacyMetadata && recovery == null &&
+                raw.keys == (if (schemaVersion == UserPreferences.CURRENT_SCHEMA_VERSION) canonicalNames
+                    else canonicalNames - coverRefreshScopeKey.name) +
+                    (if (hasCrown != null) setOf(hasCrownKey.name) else emptySet()),
         )
     }
 

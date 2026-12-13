@@ -530,6 +530,8 @@ class UserPreferencesRepositoryTest {
             assertEquals(false, loaded.preferences.hasCrown)
             assertEquals(ArtworkReadPath.LOCAL_EXTRACT, loaded.preferences.artworkReadPath)
             assertArrayEquals(originalBytes, file.readBytes())
+            assertTrue(first.repository.save(14L, loaded.preferences.asDraft()) is PreferencesWriteResult.Unchanged)
+            assertArrayEquals(originalBytes, file.readBytes())
             val saved = first.repository.save(14L,
                 loaded.preferences.asDraft().copy(coverRefreshScope = CoverRefreshScope.ALL)) as PreferencesWriteResult.Saved
             assertEquals(15L, saved.preferences.revision)
