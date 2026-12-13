@@ -89,14 +89,15 @@ class ReadOnlyProtectionClient:
         token = os.environ.pop(TOKEN_ENV, '')
         action = os.environ.pop(ACTION_ENV, '')
         # Select once before reading: a failed configured App cannot select another credential.
+        # Credentials are opaque; bound their printable ASCII Authorization-header bytes.
         if action == 'success':
-            require_read(type(token) is str and re.fullmatch(r'[A-Za-z0-9_]{20,2048}', token) is not None,
+            require_read(type(token) is str and re.fullmatch(r'[\x21-\x7e]{20,2048}', token) is not None,
                          'RELEASE_PROTECTION_CREDENTIAL_MISSING_OR_INVALID')
             require_read(token != publication_token, 'RELEASE_PROTECTION_CREDENTIAL_NOT_INDEPENDENT')
             self._token, self._mode = token, 'APP_INSTALLATION'
         else:
             require_read(action == 'skipped' and token == '' and type(publication_token) is str and
-                         re.fullmatch(r'[A-Za-z0-9_]{20,2048}', publication_token) is not None,
+                         re.fullmatch(r'[\x21-\x7e]{20,2048}', publication_token) is not None,
                          'RELEASE_PROTECTION_CREDENTIAL_MISSING_OR_INVALID')
             self._token, self._mode = publication_token, 'GITHUB_TOKEN'
         emit_stage('ORIGIN_CHECKS', 'CREDENTIAL_SELECTED', self._mode)
