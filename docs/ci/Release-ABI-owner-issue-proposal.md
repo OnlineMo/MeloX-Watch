@@ -18,3 +18,5 @@ Watch 与 Phone 的 Release 已启用 `isMinifyEnabled=true`、`isShrinkResource
 两 ARM 构建 job 复核同一冻结 source 和新 snapshot 的关系，再分别执行优化构建与 ABI 原件检查。不同 main source、过期/缺失归档、身份/哈希变化均拒绝；复用不能将旧 candidate stage 标为成功或仅复制未验证 JSON。正式 candidate 和旧 Debug preview 保持原流程；新 Release preview 的构建/签名/出版接线经 Actions Issue 维护，真实云端执行仍待验证。这份原 Debug 证据不证明优化 Release 的 R8、启动、声音、性能、真机或完整 128/256 验收通过。
 
 本批新增独立 `release_build.py`、`release_debug_evidence.py`、`release_publish.py` 和工作流边界检查，保留正式候选、旧 Debug 预览、版本文件与证书 pin。工作流草案仅在 `.ci/preview/proposals/`，真实安装继续通过 Actions Issue；PR 不修改工作流。未执行本地 Android 编译。两 ARM 优化云包、R8 mapping、实际体积、ABI、签名、预览发布和完整正式链仍待验证；真机交付后的测量另行登记。
+
+首轮云验 `49077427662/1` 在530秒因一项 `ChromeOsAbiSupport` 失败，未运行完整单测或生成新稳定 APK。该检查要求 ChromeOS 的 x86_64，与仅两 ARM 的手表发行范围不同；`app/lint.xml` 仅对 `build.gradle.kts` 排除此项，Debug ABI、其余 lint、warningsAsErrors 与原回归保持。原报告只收一次，新来源须完整云验，不修改 baseline 或补记通过。
