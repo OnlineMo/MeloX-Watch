@@ -15,8 +15,9 @@ from release_protection_client import (ACTION_ENV, PREFIX, PROTECTION_QUERY, STA
                                        ProtectionReadError, ReadOnlyProtectionClient, protection_error_category)
 
 SOURCE, HEAD = 'a' * 40, 'b' * 40
-READER_TOKEN = 'installation_reader_fixture_token'
-WRITER_TOKEN = 'publication_fixture_token'
+# Synthetic JWT-shaped credentials exercise punctuation in both selected header paths.
+READER_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.fixture-reader.signature-with-dashes'
+WRITER_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.fixture-writer.signature-with-dashes'
 
 
 class Origin:
@@ -95,6 +96,23 @@ class ProtectionReaderTests(unittest.TestCase):
                 ReadOnlyProtectionClient(WRITER_TOKEN)
             self.assertNotIn(TOKEN_ENV, os.environ)
         self.assertEqual(caught.exception.category, 'RELEASE_PROTECTION_CREDENTIAL_NOT_INDEPENDENT')
+
+    def test_unsafe_or_out_of_bounds_credentials_are_rejected_before_network(self):
+        invalid = ['x' * 19, 'x' * 2049] + [READER_TOKEN + suffix for suffix in
+            (' ', '\t', '\r\n', '\x00', '\x1f', '\x7f', '\x80', '\u00e9')]
+        for action in ('success', 'skipped'):
+            for credential in invalid:
+                with self.subTest(action=action, length=len(credential)):
+                    # A plain fixture reaches validation before the OS rejects an embedded NUL.
+                    with patch.object(os, 'environ', {TOKEN_ENV: credential if action == 'success' else '',
+                                                     ACTION_ENV: action}):
+                        with patch('urllib.request.build_opener') as opener:
+                            with self.assertRaises(ProtectionReadError) as caught:
+                                ReadOnlyProtectionClient(WRITER_TOKEN if action == 'success' else credential)
+                            opener.assert_not_called()
+                        self.assertNotIn(TOKEN_ENV, os.environ)
+                        self.assertNotIn(ACTION_ENV, os.environ)
+                    self.assertEqual(caught.exception.category, 'RELEASE_PROTECTION_CREDENTIAL_MISSING_OR_INVALID')
 
     def test_reader_rejects_writes_foreign_routes_and_queries_without_network(self):
         _, client = self.client()
