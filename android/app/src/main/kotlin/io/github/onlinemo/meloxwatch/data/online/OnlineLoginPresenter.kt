@@ -14,19 +14,20 @@ import io.github.onlinemo.meloxwatch.data.lyrics.online.OnlineLyricsIssue
 import io.github.onlinemo.meloxwatch.model.OnlineCatalogIssue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -59,6 +60,10 @@ internal class OnlineLoginPresenter(
     private val controller = QrLoginController(api, sessions, scope)
     private val mutableHistoryCleanup = MutableStateFlow<OnlineSearchHistoryCleanup?>(null)
     val historyCleanup = mutableHistoryCleanup.asStateFlow()
+    private val historyCleanupMemory = Any()
+    private var historyCleanupOwner: HistoryCleanupOwner? = null
+    // A successful newer logout must also prevent an older, lyric-delayed failure from returning.
+    private var historyCleanupGeneration = Long.MIN_VALUE
     // Register the initial account before construction can return to an account switch.
     private val accountCleanup = scope.launch(start = CoroutineStart.UNDISPATCHED) {
         var previous = sessions.snapshot.value
@@ -109,19 +114,72 @@ internal class OnlineLoginPresenter(
     }
     fun retryHistoryCleanup(expected: OnlineSearchHistoryCleanup): Job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
         withContext(NonCancellable) {
-            if (mutableHistoryCleanup.value === expected) cleanupHistory(expected.snapshot)
+            cleanupHistory(expected.snapshot, expected)
         }
     }
-    private suspend fun cleanupHistory(snapshot: SessionSnapshot) {
+    private suspend fun cleanupHistory(snapshot: SessionSnapshot, expected: OnlineSearchHistoryCleanup? = null) {
         val history = searchHistory ?: return
-        val issue = history.clearAccount(snapshot)
-        val target = OnlineSearchHistoryScope.of(snapshot)
-        mutableHistoryCleanup.update { old ->
-            if (issue == null) {
-                if (old != null && OnlineSearchHistoryScope.of(old.snapshot).matches(target)) null else old
-            } else if (old == null || old.snapshot.generation <= snapshot.generation) OnlineSearchHistoryCleanup(snapshot, issue)
-            else old
+        val (owner, leader) = reserveHistoryCleanup(snapshot, expected) ?: return
+        if (leader) finishHistoryCleanup(history, snapshot, owner)
+        else {
+            joinHistoryCleanup(owner)
+            // Joining a pre-existing operation does not consume the captured retry's actual cleanup.
+            if (expected != null) {
+                val (retryOwner, retryLeader) = reserveHistoryCleanup(snapshot, expected) ?: return
+                if (retryLeader) finishHistoryCleanup(history, snapshot, retryOwner)
+                else joinHistoryCleanup(retryOwner)
+            }
         }
+    }
+    private fun reserveHistoryCleanup(snapshot: SessionSnapshot, expected: OnlineSearchHistoryCleanup?): Pair<HistoryCleanupOwner, Boolean>? {
+        val target = OnlineSearchHistoryScope.of(snapshot)
+        return synchronized(historyCleanupMemory) {
+            if (expected != null && mutableHistoryCleanup.value !== expected) return@synchronized null
+            if (target.accountHash == null || target.lineageId == null) return@synchronized null
+            historyCleanupGeneration = maxOf(historyCleanupGeneration, snapshot.generation)
+            val old = historyCleanupOwner
+            if (old != null) {
+                if (!old.scope.sameLineage(target) || old.followers >= 2) {
+                    publishHistoryCleanup(snapshot, target, OnlineSearchHistoryIssue.BUSY)
+                    return@synchronized null
+                }
+                old.followers += 1
+                old to false
+            } else HistoryCleanupOwner(target).also { historyCleanupOwner = it } to true
+        }
+    }
+    private suspend fun joinHistoryCleanup(owner: HistoryCleanupOwner) {
+        try { withTimeoutOrNull(2_000L) { owner.finished.await() } }
+        finally { synchronized(historyCleanupMemory) { owner.followers -= 1 } }
+    }
+    private suspend fun finishHistoryCleanup(history: OnlineSearchHistory, snapshot: SessionSnapshot, owner: HistoryCleanupOwner) {
+        var issue: OnlineSearchHistoryIssue? = null
+        var completed = false
+        try {
+            issue = history.clearAccount(snapshot)
+            completed = true
+        } finally {
+            synchronized(historyCleanupMemory) {
+                if (completed) publishHistoryCleanup(snapshot, owner.scope, issue)
+                if (historyCleanupOwner === owner) historyCleanupOwner = null
+                owner.finished.complete(Unit)
+            }
+        }
+    }
+    /** Called only with historyCleanupMemory held, including rejected admissions. */
+    private fun publishHistoryCleanup(snapshot: SessionSnapshot, target: OnlineSearchHistoryScope, issue: OnlineSearchHistoryIssue?) {
+        historyCleanupGeneration = maxOf(historyCleanupGeneration, snapshot.generation)
+        val old = mutableHistoryCleanup.value
+        val sameLineage = old != null && OnlineSearchHistoryScope.of(old.snapshot).sameLineage(target)
+        if (issue == null) {
+            if (sameLineage) mutableHistoryCleanup.value = null
+        } else if (!sameLineage && snapshot.generation >= historyCleanupGeneration) {
+            mutableHistoryCleanup.value = OnlineSearchHistoryCleanup(snapshot, issue)
+        }
+    }
+    private class HistoryCleanupOwner(val scope: OnlineSearchHistoryScope) {
+        val finished = CompletableDeferred<Unit>()
+        var followers = 0
     }
     private suspend fun cleanupAccount(accountId: String): OnlineLyricsIssue? = try { clearLyricsAccount(accountId) }
     catch (cancelled: CancellationException) { throw cancelled }

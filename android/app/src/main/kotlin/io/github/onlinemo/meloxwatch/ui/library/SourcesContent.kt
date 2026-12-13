@@ -148,7 +148,7 @@ internal fun LazyListScope.sourcesContent(
                 enabled = state.canChooseSource, onClick = onChooseTree)
         }
         item(key = "sources:external-entry", contentType = WatchStaticListItem) { WatchPreferenceFoot(stringResource(R.string.library_external_entry)) }
-        item(key = "sources:help") { WatchNavigationRow(stringResource(R.string.help_title), WatchGlyph.HELP, onClick = onHelp) }
+        item(key = "sources:help") { WatchNavigationRow(stringResource(R.string.help_core), WatchGlyph.HELP, onClick = onHelp) }
         item(key = "sources:transfer") { WatchNavigationRow(stringResource(R.string.transfer_title), WatchGlyph.TRANSFER, onClick = onTransfer) }
     }
     if (selected != null) item(key = "sources:selection") {

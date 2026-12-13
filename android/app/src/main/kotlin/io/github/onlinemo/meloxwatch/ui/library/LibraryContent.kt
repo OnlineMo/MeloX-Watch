@@ -647,7 +647,7 @@ private fun LazyListScope.libraryLocalHomeContent(
         }
     }
     item(key = "library:hub:source-help") {
-        WatchNavigationRow(stringResource(R.string.help_title), WatchGlyph.INFO, onClick = onSourceHelp)
+        WatchNavigationRow(stringResource(R.string.help_core), WatchGlyph.HELP, onClick = onSourceHelp)
     }
 }
 

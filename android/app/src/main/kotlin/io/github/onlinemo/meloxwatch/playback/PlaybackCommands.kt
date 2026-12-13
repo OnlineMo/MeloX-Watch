@@ -1,6 +1,7 @@
 package io.github.onlinemo.meloxwatch.playback
 
 import android.content.Context
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.icu.text.BreakIterator
 import android.os.Bundle
@@ -115,7 +116,8 @@ object PlaybackCommands {
     private val SEEK_REQUEST_FIELDS = SEEK_BINDING_FIELDS + setOf(POSITION, EXPLICIT_PLAY)
     private val SEEK_RECEIPT_FIELDS = SEEK_REQUEST_FIELDS + COMPLETED_POSITION
 
-    /** 通知只导航到已有播放状态；独立 action 使它不复用普通启动的 PendingIntent。 */
+    /** 服务入口保留任务启动资格，并将已有 Main 交给 onNewIntent；不创建第二个播放会话。 */
+    @SuppressLint("WearRecents")
     fun playbackActivityIntent(context: Context): Intent = Intent().setClassName(context, PLAYBACK_ACTIVITY_CLASS).apply {
         action = ACTION_OPEN_PLAYBACK
         putExtra(DESTINATION, PLAYBACK_DESTINATION)

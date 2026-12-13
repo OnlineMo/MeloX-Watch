@@ -1696,6 +1696,8 @@ private fun ProbeApp(
         }
     }
     var returningNavigation by remember { mutableStateOf<Pair<ProbePage, ProbePage>?>(null) }
+    // 只保存入口类型；实际调用页沿既有父页关系，重建后不增加帮助总览层。
+    var directHelpEntry by rememberSaveable { mutableStateOf(false) }
     val openMenu = { returningNavigation = null; viewModel.openMenu() }
     val openPlaylists = {
         playlistsViewModel.showCatalog()
@@ -1725,6 +1727,7 @@ private fun ProbeApp(
     val back: () -> Unit = {
         val previousRoute = viewModel.uiState.value.page
         val currentPreferencesPicker = preferencesViewModel.uiState.value.picker
+        val currentHelpPage = aboutViewModel.state.value.page
         when {
             previousRoute.isPreferencesEditorPage() && currentPreferencesPicker != null ->
                 preferencesViewModel.closePicker(currentPreferencesPicker)
@@ -1762,8 +1765,12 @@ private fun ProbeApp(
                 libraryViewModel.cancelSearch()
                 viewModel.returnFromPage()
             }
-            state.page == ProbePage.HELP && about.page != HelpPage.OVERVIEW -> {
-                aboutViewModel.show(if (about.page == HelpPage.LICENSE_TEXT) HelpPage.LICENSES else HelpPage.OVERVIEW)
+            previousRoute == ProbePage.HELP && currentHelpPage == HelpPage.CORE_HELP && directHelpEntry -> {
+                directHelpEntry = false
+                viewModel.returnFromPage()
+            }
+            previousRoute == ProbePage.HELP && currentHelpPage != HelpPage.OVERVIEW -> {
+                aboutViewModel.show(if (currentHelpPage == HelpPage.LICENSE_TEXT) HelpPage.LICENSES else HelpPage.OVERVIEW)
             }
             state.page == ProbePage.LYRICS_ASSOCIATION -> {
                 entryState.associationPreview?.let { lyricsEntryViewModel.cancelAssociation(it.previewId) }
@@ -2502,6 +2509,7 @@ private fun ProbeApp(
                                     item(key = "help:first-use") {
                                         WatchText(stringResource(R.string.help_first_use))
                                         ProbeButton(stringResource(R.string.help_begin_guide), primary = true) {
+                                            directHelpEntry = false
                                             aboutViewModel.beginGuide()
                                             viewModel.showPage(ProbePage.HELP)
                                         }
@@ -2739,7 +2747,12 @@ private fun ProbeApp(
                             }
                             ProbePage.SLEEP_TIMER_NOTIFICATIONS -> sleepSummaryRows?.invoke(this)
                             ProbePage.SETTINGS -> {
-                                settingsRootContent(viewModel, visiblePage, { exactPage?.visibleNow == true }, openAppearance)
+                                settingsRootContent(viewModel, visiblePage, { exactPage?.visibleNow == true }, openAppearance,
+                                    onAbout = {
+                                        directHelpEntry = false
+                                        aboutViewModel.show(HelpPage.OVERVIEW)
+                                        viewModel.showPage(ProbePage.HELP)
+                                    })
                             }
                             ProbePage.SETTINGS_PLAYER -> {
                                 probeStaticSettingsRows(page, visiblePage, onNavigate = { destination ->
@@ -2843,8 +2856,15 @@ private fun ProbeApp(
                                 storage?.let { storageControlsContent(it) }
                                 settingsNavigation("settings:backup", R.string.backup_ui_title, WatchGlyph.BACKUP,
                                     ProbePage.BACKUP, viewModel, visiblePage, origin = page)
-                                settingsNavigation("settings:about", R.string.help_title, WatchGlyph.INFO,
-                                    ProbePage.HELP, viewModel, visiblePage, origin = page)
+                                item(key = "settings:about") {
+                                    WatchNavigationRow(stringResource(R.string.help_core), WatchGlyph.HELP, enabled = visiblePage) {
+                                        if (exactPage?.visibleNow == true && viewModel.canUsePage(page)) {
+                                            directHelpEntry = true
+                                            aboutViewModel.show(HelpPage.CORE_HELP)
+                                            viewModel.showPage(ProbePage.HELP)
+                                        }
+                                    }
+                                }
                                 watchPreferencesResetControls(preferences, preferencesViewModel)
                             }
                             ProbePage.DSP -> item(key = "dsp:settings", contentType = WatchStaticListItem) {
@@ -2870,7 +2890,13 @@ private fun ProbeApp(
                                 sourceLaunchers.chooseFile, sourceLaunchers.chooseTree, sourceLaunchers.addMedia,
                                 listening, listeningViewModel, openSettings, playlistEntry, playlistEntryViewModel, openPlaylists,
                                 onAddToPlaylist = { view, track, label -> playlistEntryViewModel.addFromLibrary(view, track, label, showAddTargets) },
-                                onSourceHelp = { viewModel.showPage(ProbePage.HELP) },
+                                onSourceHelp = {
+                                    if (exactPage?.visibleNow == true && viewModel.canUsePage(ProbePage.LIBRARY)) {
+                                        directHelpEntry = true
+                                        aboutViewModel.show(HelpPage.CORE_HELP)
+                                        viewModel.showPage(ProbePage.HELP)
+                                    }
+                                },
                                 onSourceTransfer = { viewModel.showPage(ProbePage.TRANSFER) },
                                 currentTrackKey = libraryCurrentTrackKey(state, playlistEntry), isPlaying = state.playback.isPlaying,
                                 fileOperations = visibleFileManagement, fileOperationsModel = fileOperationsViewModel,
@@ -3329,9 +3355,11 @@ private fun LazyListScope.settingsNavigation(key: String, title: Int, glyph: Wat
 }
 
 private fun LazyListScope.settingsRootContent(model: ProbeViewModel, visible: Boolean, visibleNow: () -> Boolean,
-    openAppearance: (AppearanceSection) -> Unit) {
+    openAppearance: (AppearanceSection) -> Unit, onAbout: () -> Unit) {
     probeStaticSettingsRows(ProbePage.SETTINGS, visible && visibleNow(), onNavigate = { destination ->
-        if (visibleNow() && model.canUsePage(ProbePage.SETTINGS)) model.showPage(destination)
+        if (visibleNow() && model.canUsePage(ProbePage.SETTINGS)) {
+            if (destination == ProbePage.HELP) onAbout() else model.showPage(destination)
+        }
     }, onAppearance = { section ->
         if (visibleNow() && model.canUsePage(ProbePage.SETTINGS)) openAppearance(section)
     })
