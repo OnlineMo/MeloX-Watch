@@ -14,12 +14,20 @@ from ci_common import (ROOT, OWNER, OWNER_EMAIL, REPOSITORY, SHA_PATTERN, expect
                        git, no_signing_secrets, properties, require, sha256, trusted_context,
                        write_checksums, write_json)
 from version_policy import next_release, parse_version
-from package_contract import (artifact_files, exact_data, git_bytes, native_abis, package_identity, project_plan, validate_artifacts)
+from package_contract import (artifact_files, artifact_layout, exact_data, git_bytes, native_abis, package_identity, project_plan, validate_artifacts)
 from package_test_evidence import ARCHIVE_FILE, BINDING_KEYS, validate_archive as validate_debug
 
 SNAPSHOT_FILES = {'snapshot.bundle', 'snapshot-manifest.json', 'SHA256SUMS'}
-CANDIDATE_FILES = {'watch-release.apk', 'phone-release.apk', ARCHIVE_FILE, 'release-build-manifest.json', 'snapshot.bundle',
-                   'snapshot-manifest.json', 'candidate-manifest.json', 'SHA256SUMS'}
+CANDIDATE_METADATA = {ARCHIVE_FILE, 'release-build-manifest.json', 'snapshot.bundle',
+                      'snapshot-manifest.json', 'candidate-manifest.json', 'SHA256SUMS'}
+
+
+def candidate_files(schema_version=3):
+    return CANDIDATE_METADATA | {entry['file'] for entry in artifact_layout(
+        'release', {'application_roles': ['watch', 'phone']}, schema_version=schema_version)}
+
+
+CANDIDATE_FILES = candidate_files()
 SOURCE_FINGERPRINTS = {'toolchain_sha256': '.ci/toolchain.properties',
                        'upstream_lock_sha256': '.ci/upstream-lock.json',
                        'certificate_pins_sha256': '.ci/signing-certificates.json'}
@@ -65,7 +73,7 @@ def release_preview_max_code(client):
 def validate_snapshot(descriptor, cwd=ROOT):
     source, snapshot = descriptor['source_sha'], descriptor['snapshot_sha']
     require(SHA_PATTERN.fullmatch(source) and SHA_PATTERN.fullmatch(snapshot), 'Invalid candidate commit identity')
-    if descriptor.get('schema_version') == 2:
+    if descriptor.get('schema_version') in (2, 3):
         require(type(descriptor['schema_version']) is int, 'Snapshot schema version must be an integer')
         require(type(descriptor.get('repository')) is str and descriptor['repository'] == REPOSITORY,
                 'Snapshot repository differs')
@@ -84,7 +92,7 @@ def validate_snapshot(descriptor, cwd=ROOT):
             'Candidate snapshot may modify only version.properties')
     require(parse_version(git('show', snapshot + ':version.properties', cwd=cwd)) == descriptor['version'],
             'Candidate version does not match snapshot bytes')
-    if descriptor.get('schema_version') == 2:
+    if descriptor.get('schema_version') in (2, 3):
         require(descriptor['version']['versionName'] != '0.1.0' or descriptor['prerelease'] is True,
                 'The first 0.1.0 snapshot must be a prerelease')
     count = int(git('rev-list', '--count', source, cwd=cwd))
@@ -97,7 +105,7 @@ def validate_snapshot(descriptor, cwd=ROOT):
     require(identity == [OWNER, OWNER_EMAIL, OWNER, OWNER_EMAIL], 'Snapshot identity must use owner noreply')
     message = git('show', '-s', '--format=%B', snapshot, cwd=cwd)
     require(message == 'chore(release): v' + descriptor['version']['versionName'], 'Unexpected snapshot message')
-    if descriptor.get('schema_version') == 2:
+    if descriptor.get('schema_version') in (2, 3):
         # Restoring a bundle may leave a newer checkout; fingerprint the frozen Git blobs, including final newlines.
         for field, relative in SOURCE_FINGERPRINTS.items():
             require(descriptor[field] == hashlib.sha256(git_bytes(cwd, source, relative)).hexdigest(),
@@ -142,7 +150,7 @@ def prepare():
     identity = dict(os.environ, GIT_AUTHOR_NAME=OWNER, GIT_AUTHOR_EMAIL=OWNER_EMAIL,
                     GIT_COMMITTER_NAME=OWNER, GIT_COMMITTER_EMAIL=OWNER_EMAIL)
     git('-c', 'commit.gpgsign=false', 'commit', '-m', 'chore(release): v' + requested, env=identity)
-    descriptor = {'schema_version': 2, 'repository': REPOSITORY, 'source_sha': source, **plan,
+    descriptor = {'schema_version': 3, 'repository': REPOSITORY, 'source_sha': source, **plan,
                   'snapshot_sha': git('rev-parse', 'HEAD'), 'main_commit_count': count,
                   'previous_max_code': max(preview_max_code, max((code for _, code in history), default=0)),
                   'version': {'versionName': requested, 'versionCode': str(code)}, 'prerelease': prerelease,
@@ -170,6 +178,8 @@ def fetch_snapshot(artifact_id, checkout=False):
         event='workflow_dispatch', branch='main', job='prepare-snapshot',
         name=f'snapshot-{run_id}-{attempt}', destination=destination, allowed=SNAPSHOT_FILES)
     descriptor = json.loads((destination / 'snapshot-manifest.json').read_text(encoding='utf-8'))
+    require(type(descriptor.get('schema_version')) is int and descriptor['schema_version'] == 3,
+            'New preparation requires the split-ARM snapshot schema')
     require(descriptor['source_sha'] == os.environ['GITHUB_SHA'] and descriptor['run_id'] == run_id
             and descriptor['run_attempt'] == attempt, 'Prepared snapshot context mismatch')
     import_snapshot(destination, descriptor)
@@ -192,9 +202,9 @@ def fetch_signed(client, mode, artifact_id, descriptor, has_instrumentation=Fals
     run_id, attempt = descriptor['run_id'], descriptor['run_attempt']
     allowed = {f'watch-{mode}.apk', 'build-manifest.json', 'SHA256SUMS'}
     plan = None
-    if descriptor.get('schema_version') == 2:
+    if descriptor.get('schema_version') in (2, 3):
         plan = {key: descriptor[key] for key in ('application_roles', 'instrumentation_roles', 'protocol')}
-        allowed = artifact_files(mode, plan)
+        allowed = artifact_files(mode, plan, schema_version=3 if mode == 'release' else 2)
     if has_instrumentation and plan is None:
         allowed.add('watch-diagnostic-test.apk')
     destination = ROOT / ('signed-' + mode)
@@ -210,6 +220,9 @@ def fetch_signed(client, mode, artifact_id, descriptor, has_instrumentation=Fals
     if plan is None:
         require(len(manifest['artifacts']) == (2 if has_instrumentation else 1), 'Signed APK inventory mismatch')
     else:
+        require(type(manifest.get('schema_version')) is int and
+                manifest['schema_version'] == (3 if mode == 'release' else 2),
+                'Signed package schema differs from its build mode')
         validate_artifacts(manifest, mode, descriptor['version'], plan, signing='stable')
         validate_debug(destination / ARCHIVE_FILE, {key: manifest[key] for key in BINDING_KEYS}, manifest['debug_test_evidence'])
     tools = build_tools(properties(ROOT / '.ci/toolchain.properties'))
@@ -235,7 +248,8 @@ def seal(release_id, diagnostic_id):
     trusted_context('Owner release')
     no_signing_secrets()
     descriptor = json.loads((ROOT / 'snapshot-input/snapshot-manifest.json').read_text(encoding='utf-8'))
-    require(descriptor.get('schema_version') == 2, 'New candidates require the complete watch and phone snapshot')
+    require(type(descriptor.get('schema_version')) is int and descriptor['schema_version'] == 3,
+            'New candidates require both Watch ARM variants and the phone snapshot')
     validate_snapshot(descriptor)
     client = GitHub()
     release_provenance, release_manifest = fetch_signed(client, 'release', release_id, descriptor)
@@ -255,7 +269,7 @@ def seal(release_id, diagnostic_id):
     for name in ('snapshot.bundle', 'snapshot-manifest.json'):
         shutil.copyfile(ROOT / 'snapshot-input' / name, output / name)
     manifest = {
-        'schema_version': 2, 'kind': 'release-candidate', **descriptor,
+        'schema_version': 3, 'kind': 'release-candidate', **descriptor,
         # artifact ID 由上传完成后的 API/locator 确定，不能写入自身内容形成循环哈希。
         'artifact_name': f'candidate-{descriptor["run_id"]}-{descriptor["run_attempt"]}',
         'apks': release_manifest['artifacts'],
@@ -274,20 +288,25 @@ def seal(release_id, diagnostic_id):
                           '. Device acceptance and publication approval remain NOT RUN.\n')
 
 
-def fetch_candidate(client, run_id, attempt, artifact_id, destination):
+def fetch_candidate(client, run_id, attempt, artifact_id, destination, *, allow_legacy_release=False):
+    require(type(allow_legacy_release) is bool, 'Legacy candidate admission must be explicit')
+    allowed = (frozenset(CANDIDATE_FILES), frozenset(candidate_files(2))) if allow_legacy_release else CANDIDATE_FILES
     run = client.get(f'/actions/runs/{run_id}/attempts/{attempt}')
     provenance = fetch_artifact(client, artifact_id, run_id=run_id, attempt=attempt, source_sha=run['head_sha'],
         workflow_path='.github/workflows/release.yml', event='workflow_dispatch', branch='main', job='seal-candidate',
-        name=f'candidate-{run_id}-{attempt}', destination=destination, allowed=CANDIDATE_FILES, require_success=True)
+        name=f'candidate-{run_id}-{attempt}', destination=destination, allowed=allowed, require_success=True)
     manifest = json.loads((Path(destination) / 'candidate-manifest.json').read_text(encoding='utf-8'))
     descriptor = json.loads((Path(destination) / 'snapshot-manifest.json').read_text(encoding='utf-8'))
-    require(type(manifest.get('schema_version')) is int and manifest['schema_version'] == 2,
-            'First-release candidate must contain the multi-package schema')
+    schema = manifest.get('schema_version')
+    require(type(schema) is int and schema in ((2, 3) if allow_legacy_release else (3,)),
+            'New candidates require the split-ARM schema; legacy bytes are recovery-only')
+    files = candidate_files(schema)
     require(exact_data({key: manifest.get(key) for key in descriptor}, descriptor), 'Candidate snapshot descriptor mismatch')
     require(manifest['kind'] == 'release-candidate' and manifest['source_sha'] == run['head_sha'], 'Invalid candidate manifest')
     require(type(manifest['run_id']) is int and manifest['run_id'] == run_id and
             type(manifest['run_attempt']) is int and manifest['run_attempt'] == attempt, 'Candidate attempt mismatch')
-    require(set(manifest['files']) == CANDIDATE_FILES - {'candidate-manifest.json', 'SHA256SUMS'}, 'Candidate file inventory mismatch')
+    require({path.name for path in Path(destination).iterdir()} == files and
+            set(manifest['files']) == files - {'candidate-manifest.json', 'SHA256SUMS'}, 'Candidate file inventory mismatch')
     for name, digest in manifest['files'].items():
         require(sha256(Path(destination) / name) == digest, 'Candidate file hash mismatch')
     build_manifest = json.loads((Path(destination) / 'release-build-manifest.json').read_text(encoding='utf-8'))
@@ -296,11 +315,14 @@ def fetch_candidate(client, run_id, attempt, artifact_id, destination):
         require(type(build_manifest.get(key)) is type(value) and build_manifest[key] == value,
                 'Candidate signed-build provenance differs: ' + key)
     plan = {key: descriptor[key] for key in ('application_roles', 'instrumentation_roles', 'protocol')}
-    validate_artifacts(build_manifest, 'release', manifest['version'], plan, signing='stable')
+    require(type(build_manifest.get('schema_version')) is int and build_manifest['schema_version'] == schema,
+            'Candidate and signed-build package schemas differ')
+    validate_artifacts(build_manifest, 'release', manifest['version'], plan, signing='stable',
+                       allow_legacy_release=allow_legacy_release)
     validate_debug(Path(destination) / ARCHIVE_FILE, {key: build_manifest[key] for key in BINDING_KEYS}, build_manifest['debug_test_evidence'])
     require(manifest.get('apks') == build_manifest['artifacts'] and build_manifest.get('test_scope') == 'full-debug-once',
             'Candidate package inventory or full Debug test scope differs from the producing build')
-    package_identity(manifest['apks'], manifest['protocol'])
+    package_identity(manifest['apks'], manifest['protocol'], schema_version=schema)
     return manifest, provenance
 
 

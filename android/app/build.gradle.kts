@@ -28,6 +28,12 @@ val releaseAbi = providers.gradleProperty("meloxReleaseAbi").getOrElse("arm64-v8
 require(releaseAbi in setOf("armeabi-v7a", "arm64-v8a")) {
     "meloxReleaseAbi must be armeabi-v7a or arm64-v8a"
 }
+// Candidate Release creates both ARM archives in one optimized graph; other invocations keep their ABI contract.
+val candidateReleaseSplits = providers.gradleProperty("meloxCandidateReleaseSplits")
+    .orNull?.let { value ->
+        require(value == "true" || value == "false") { "meloxCandidateReleaseSplits must be true or false" }
+        value == "true"
+    } ?: false
 
 android {
     namespace = "io.github.onlinemo.meloxwatch"
@@ -59,7 +65,7 @@ android {
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
-            ndk { abiFilters += releaseAbi }
+            if (!candidateReleaseSplits) ndk { abiFilters += releaseAbi }
             signingConfig = null
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
@@ -68,6 +74,15 @@ android {
             applicationIdSuffix = ".diagnostic"
             matchingFallbacks += "release"
             signingConfig = null
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = candidateReleaseSplits
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
         }
     }
 

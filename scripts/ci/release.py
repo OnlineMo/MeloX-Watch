@@ -9,7 +9,7 @@ import urllib.parse
 
 from apk_verify import build_tools, certificate, inspect_apk
 from artifact_io import GitHub, validate_run
-from candidate import CANDIDATE_FILES, fetch_candidate, import_snapshot, release_history, release_preview_max_code
+from candidate import candidate_files, fetch_candidate, import_snapshot, release_history, release_preview_max_code
 from ci_common import (ROOT, OWNER, OWNER_EMAIL, REPOSITORY, expected_identity, git,
                        no_signing_secrets, properties, require, sha256, trusted_context, write_json)
 from release_evidence import (candidate_identity, report_file, validate_approval,
@@ -18,9 +18,20 @@ from version_policy import validate_frozen_version
 from package_contract import native_abis
 
 
+def protection_reader():
+    require(os.environ.get('PROTECTION_TOKEN_ACTION') == 'success',
+            'The independent protection token action must complete successfully')
+    token = os.environ.get('PROTECTION_READ_TOKEN', '')
+    require(bool(token) and token != os.environ.get('GH_TOKEN'),
+            'Effective protection verification needs its independent read-only App token')
+    return GitHub(token=token)
+
+
 def validate_release_target(manifest, history, tags, *, historical_code_floor=0):
     version = manifest['version']['versionName']
     tag = 'v' + version
+    require(manifest.get('schema_version') != 2 or tag in tags,
+            'Legacy two-package candidates may only recover an existing original tag')
     if tag in tags:
         require(tags[tag] == manifest['snapshot_sha'], 'Existing tag points to different objects; never overwrite it')
         history = [(name, code) for name, code in history if name != version]
@@ -89,7 +100,7 @@ def publish(run_id, attempt, artifact_id, approval):
                  'workflow_dispatch', 'main', require_success=False)
     require(client.get('/git/ref/heads/main')['object']['sha'] == approval, 'main advanced after dispatch')
     directory = ROOT / 'accepted-candidate'
-    manifest, provenance = fetch_candidate(client, run_id, attempt, artifact_id, directory)
+    manifest, provenance = fetch_candidate(client, run_id, attempt, artifact_id, directory, allow_legacy_release=True)
     import_snapshot(directory, manifest)
     version = manifest['version']['versionName']
     identity = candidate_identity(manifest, provenance)
@@ -109,7 +120,8 @@ def publish(run_id, attempt, artifact_id, approval):
         require(certificate(apk, tools, pin) == entry['certificate_sha256'], 'Accepted package certificate mismatch')
     require(version != '0.1.0' or manifest['prerelease'] is True, '0.1.0 must remain a prerelease')
     tag = 'v' + version
-    protection = verify_protections(client, approval, tag)
+    reader = protection_reader()
+    protection = verify_protections(client, approval, tag, protection_client=reader)
     history, tags = release_history(client)
     preview_max_code = release_preview_max_code(client)
     create_tag = validate_release_target(manifest, history, tags, historical_code_floor=preview_max_code)
@@ -125,14 +137,14 @@ def publish(run_id, attempt, artifact_id, approval):
                    'protection': protection, 'tag': tag, 'prerelease': manifest['prerelease']}
     publication_path = ROOT / 'publication-record.json'
     write_json(publication_path, publication)
-    files = {name: directory / name for name in sorted(CANDIDATE_FILES)}
+    files = {name: directory / name for name in sorted(candidate_files(manifest['schema_version']))}
     files['publication-record.json'] = publication_path
     release_id = publish_assets(client, tag, manifest['snapshot_sha'], files, manifest['prerelease'])
     _, after_tags = release_history(client)
     require(after_tags.get(tag) == manifest['snapshot_sha'], 'Published tag identity changed')
     require(release_preview_max_code(client) == preview_max_code,
             'Release preview code history changed during publication')
-    verify_protections(client, approval, tag)
+    verify_protections(client, approval, tag, protection_client=reader)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
         summary.write(f'Published original candidate `{run_id}/{attempt}/{artifact_id}` as `{tag}` (Release {release_id}). '
                       f'Watch/phone package-set SHA-256: `{identity["package_set_sha256"]}`. No compilation or signing was performed.\n')

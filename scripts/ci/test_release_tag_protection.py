@@ -66,6 +66,35 @@ class ReadOnlyClient:
 
 
 class FormalTagProtectionTests(unittest.TestCase):
+    def test_independent_clients_reject_routes_outside_their_actual_read_permissions(self):
+        class ChecksClient(ReadOnlyClient):
+            def pages(self, route, key=None):
+                if not route.startswith('/commits/'):
+                    raise AssertionError('Checks client cannot read protection rules')
+                return super().pages(route, key)
+
+            def request(self, *args):
+                raise AssertionError('Checks client cannot read protection metadata')
+
+            def graphql(self, *args):
+                raise AssertionError('Checks client cannot query branch protection')
+
+            def get(self, *args):
+                raise AssertionError('Checks client cannot read ruleset details')
+
+        class ProtectionClient(ReadOnlyClient):
+            def pages(self, route, key=None):
+                if route != '/rulesets?includes_parents=true':
+                    raise AssertionError('Protection App cannot read checks or pull requests')
+                return super().pages(route, key)
+
+        checks = ChecksClient([])
+        reader = ProtectionClient([tag_rule()])
+        self.assertEqual(release_evidence.verify_protections(checks, APPROVAL, TAG, protection_client=reader),
+                         {'github_actions_app_id': 15368, 'branches': ['main', 'contribution'], 'tag': TAG})
+        self.assertEqual(reader.detail_reads, [1])
+        self.assert_read_only(reader)
+
     def assert_read_only(self, client):
         self.assertEqual(client.requests, [('GET', '/repos/OnlineMo/MeloX-Watch')])
         self.assertEqual(len(client.graphql_queries), 1)

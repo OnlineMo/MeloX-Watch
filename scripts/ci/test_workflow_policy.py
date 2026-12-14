@@ -1,9 +1,81 @@
 import copy
 import unittest
-from workflow_policy import validate_workflow, validate_build_action, LEGACY_PR_CACHE_READ_ONLY, OWNER_PR_CACHE_READ_ONLY
+from workflow_policy import (validate_workflow, validate_build_action, LEGACY_PR_CACHE_READ_ONLY,
+                             OWNER_PR_CACHE_READ_ONLY, PROTECTION_STEP, PROTECTION_OUTPUT, PROTECTION_OUTCOME,
+                             PUBLICATION_STEP)
 
 
 class WorkflowBoundaryTests(unittest.TestCase):
+    @staticmethod
+    def protected_publication():
+        return {'permissions': {'contents': 'read'}, 'jobs': {'publish': {
+            'name': 'publish-accepted-candidate', 'permissions': {'contents': 'write', 'actions': 'read'},
+            'runs-on': 'ubuntu-24.04', 'if': "inputs.operation == 'publish-candidate'", 'steps': [
+                copy.deepcopy(PROTECTION_STEP),
+                copy.deepcopy(PUBLICATION_STEP)]}}}
+
+    def test_publication_accepts_exact_read_only_protection_app(self):
+        validate_workflow(self.protected_publication())
+
+    def test_protection_app_rejects_extra_permissions_or_execution(self):
+        for field, value in [('permission-contents', 'write'), ('repositories', 'Other'), ('owner', 'Other')]:
+            changed = self.protected_publication()
+            changed['jobs']['publish']['steps'][0]['with'][field] = value
+            with self.assertRaisesRegex(ValueError, 'reviewed read-only'):
+                validate_workflow(changed)
+        changed = self.protected_publication()
+        changed['jobs']['publish']['steps'][0]['run'] = 'echo unexpected'
+        with self.assertRaises(ValueError):
+            validate_workflow(changed)
+
+    def test_protection_token_cannot_escape_or_replace_publication_writer(self):
+        for alteration in ('key', 'token', 'writer', 'duplicate', 'floating'):
+            changed = self.protected_publication()
+            job = changed['jobs']['publish']
+            if alteration == 'key':
+                job['env'] = {'KEY': '${{ secrets.PROTECTION_APP_PRIVATE_KEY }}'}
+            elif alteration == 'token':
+                job['steps'].append({'run': 'echo extra', 'env': {'TOKEN': PROTECTION_OUTPUT}})
+            elif alteration == 'writer':
+                job['steps'][1]['env']['GH_TOKEN'] = PROTECTION_OUTPUT
+            elif alteration == 'duplicate':
+                job['steps'].insert(0, copy.deepcopy(PROTECTION_STEP))
+            else:
+                job['steps'][0]['uses'] = 'actions/create-github-app-token@v2'
+            with self.assertRaises(ValueError):
+                validate_workflow(changed)
+        for expression in ('${{steps.protection-token.outputs.token}}',
+                           '${{ steps["protection-token"].outputs.token }}',
+                           "${{ format('{0}', steps.protection-token.outputs.token) }}",
+                           '${{ secrets["PROTECTION_APP_PRIVATE_KEY"] }}',
+                           '${{vars.PROTECTION_APP_ID}}'):
+            changed = self.protected_publication()
+            changed['jobs']['publish']['steps'].append({'run': 'echo extra', 'env': {'EXTRA': expression}})
+            with self.assertRaises(ValueError):
+                validate_workflow(changed)
+
+    def test_protection_credentials_cannot_enter_compile_or_sign_jobs(self):
+        for name in ('android-compile', 'compile-candidate', 'sign-release', 'sign-diagnostic'):
+            changed = self.protected_publication()
+            changed['jobs']['publish']['name'] = name
+            changed['jobs']['publish']['permissions'] = {'contents': 'read'}
+            with self.assertRaisesRegex(ValueError, 'confined to publication'):
+                validate_workflow(changed)
+
+    def test_protection_app_does_not_allow_signing_keys_or_builds_in_publication(self):
+        for entry in ({'run': 'python3 scripts/ci/sign.py sign release', 'env': {'KEY': '${{ secrets.KEY }}'}},
+                      {'run': 'echo unexpected', 'env': {'KEY': "${{ secrets['KEY'] }}"}},
+                      {'uses': './.github/actions/setup-build'},
+                      {'run': 'python3 scripts/ci/package_build.py candidate'}):
+            changed = self.protected_publication()
+            changed['jobs']['publish']['steps'].append(entry)
+            with self.assertRaises(ValueError):
+                validate_workflow(changed)
+        changed = self.protected_publication()
+        changed['jobs']['publish']['steps'][1]['run'] += '; echo "$PROTECTION_READ_TOKEN"'
+        with self.assertRaises(ValueError):
+            validate_workflow(changed)
+
     def test_setup_build_cache_accepts_reviewed_owner_pull_expression(self):
         for expression in (LEGACY_PR_CACHE_READ_ONLY, OWNER_PR_CACHE_READ_ONLY):
             action = {'runs': {'using': 'composite', 'steps': [{

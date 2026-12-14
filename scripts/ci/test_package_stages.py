@@ -64,7 +64,7 @@ class PackageStageTests(unittest.TestCase):
         self.legacy.ROOT = self.root
         self.legacy.gradle_command.side_effect = build.gradle_command
         self.legacy.gradle_environment.side_effect = build.gradle_environment
-        self.legacy.run_gradle.side_effect = lambda command, **kwargs: self.debug_fixture(kwargs['env']) if kwargs['phase'] == 'package-test-debug' else None
+        self.legacy.run_gradle.side_effect = self.run_fixture
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -113,6 +113,19 @@ class PackageStageTests(unittest.TestCase):
             for role, module, flavor in [('watch', 'app', 'watchAndroid'), ('phone', 'companion', 'phoneAndroid')]:
                 self.write('android/' + module + '/build/outputs/apk/' + flavor + '/debug/' + role + '.apk', b'fixture APK bytes')
                 self.write('android/' + module + '/build/reports/lint-results-' + flavor + 'Debug.xml', '<issues/>')
+
+    def run_fixture(self, command, **kwargs):
+        if kwargs['phase'] == 'package-test-debug':
+            self.debug_fixture(kwargs['env'])
+        elif kwargs['phase'] == 'package-release':
+            for abi in ('arm64-v8a', 'armeabi-v7a'):
+                buffer = io.BytesIO()
+                with zipfile.ZipFile(buffer, 'w') as archive:
+                    archive.writestr('lib/' + abi + '/fixture.so', b'fixture data only')
+                self.write('android/app/build/outputs/apk/watchAndroid/release/watch-' + abi + '.apk', buffer.getvalue())
+            self.write('android/companion/build/outputs/apk/phoneAndroid/release/phone.apk', b'phone fixture data')
+            for module, flavor in [('app', 'watchAndroid'), ('companion', 'phoneAndroid')]:
+                self.write('android/' + module + '/build/reports/lint-results-' + flavor + 'Release.xml', '<issues/>')
 
     def acquire_fixture(self, state, bad_lock=False):
         request = state['collection']['request']
@@ -626,16 +639,19 @@ class PackageStageTests(unittest.TestCase):
             with patch.object(package_build, 'export') as export:
                 package_build.run_stage('seal', digest, self.root, self.legacy)
                 export.assert_called_once()
-        tests, optimized = self.legacy.run_gradle.call_args_list
-        self.assertEqual([call.kwargs['phase'] for call in (tests, optimized)],
-                         ['package-test-debug', 'package-lint-build'])
+        tests, optimized, diagnostic = self.legacy.run_gradle.call_args_list
+        self.assertEqual([call.kwargs['phase'] for call in (tests, optimized, diagnostic)],
+                         ['package-test-debug', 'package-release', 'package-diagnostic'])
         self.assertEqual([item for item in tests.args[0] if item.startswith(':')],
                          [':app:testWatchAndroidDebugUnitTest', ':companion:testPhoneAndroidDebugUnitTest'])
         self.assertEqual([item for item in optimized.args[0] if item.startswith(':')],
                          [':app:lintWatchAndroidRelease', ':app:assembleWatchAndroidRelease',
-                          ':companion:lintPhoneAndroidRelease', ':companion:assemblePhoneAndroidRelease',
-                          ':app:lintWatchAndroidDiagnostic', ':app:assembleWatchAndroidDiagnostic',
+                          ':companion:lintPhoneAndroidRelease', ':companion:assemblePhoneAndroidRelease'])
+        self.assertEqual([item for item in diagnostic.args[0] if item.startswith(':')],
+                         [':app:lintWatchAndroidDiagnostic', ':app:assembleWatchAndroidDiagnostic',
                           ':companion:lintPhoneAndroidDiagnostic', ':companion:assemblePhoneAndroidDiagnostic'])
+        self.assertIn('-PmeloxCandidateReleaseSplits=true', optimized.args[0])
+        self.assertNotIn('-PmeloxCandidateReleaseSplits=true', diagnostic.args[0])
         self.assertEqual(optimized.args[0].count('--max-workers=1'), 1)
         self.assertFalse(any(item.startswith('--max-workers') for item in tests.args[0]))
         self.assertEqual(tests.args[0].count('--continue'), 1)
@@ -644,10 +660,10 @@ class PackageStageTests(unittest.TestCase):
                             call.kwargs['total_deadline'] == state['deadline_monotonic_seconds'] and
                             call.kwargs['overall_limit_seconds'] == 1800 and
                             'GH_TOKEN' not in call.kwargs['env'] and
-                            'GITHUB_TOKEN' not in call.kwargs['env'] for call in (tests, optimized)))
+                            'GITHUB_TOKEN' not in call.kwargs['env'] for call in (tests, optimized, diagnostic)))
         self.assertFalse(any(item.startswith(('-Dorg.gradle.jvmargs', '-Dkotlin.daemon'))
-                             for call in (tests, optimized) for item in call.args[0]))
-        self.assertTrue(all('CI_PACKAGE_SINGLE_DEBUG_GRAPH' not in call.kwargs['env'] for call in (tests, optimized)))
+                             for call in (tests, optimized, diagnostic) for item in call.args[0]))
+        self.assertTrue(all('CI_PACKAGE_SINGLE_DEBUG_GRAPH' not in call.kwargs['env'] for call in (tests, optimized, diagnostic)))
         self.assertEqual(self.heap_probe.call_count, 2)
         saved = json.loads((self.root / package_build.SESSION_FILE).read_bytes())
         self.assertEqual(saved['completed'], ['test-debug', 'lint-build', 'seal'])
@@ -667,11 +683,11 @@ class PackageStageTests(unittest.TestCase):
             state, digest = package_build.start('candidate', self.root, self.legacy)
             for stage in ('test-debug', 'lint-build'):
                 digest = package_build.run_stage(stage, digest, self.root, self.legacy)
-        tests, optimized = self.legacy.run_gradle.call_args_list
+        tests, optimized, diagnostic = self.legacy.run_gradle.call_args_list
         self.assertEqual(self.heap_probe.call_args_list,
                          [unittest.mock.call(self.root, ordinary_debug=False),
                           unittest.mock.call(self.root, ordinary_debug=False)])
-        for call in (tests, optimized):
+        for call in (tests, optimized, diagnostic):
             self.assertEqual(call.args[0].count('-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8'), 1)
             self.assertEqual(call.args[0].count('-Dkotlin.daemon.jvm.options=-Xmx2g'), 1)
             self.assertNotIn('--parallel', call.args[0])

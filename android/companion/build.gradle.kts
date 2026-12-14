@@ -46,7 +46,7 @@ android {
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
-            ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
+            // Phone keeps its dependency ABIs; Watch Release splits belong to the Watch module.
             signingConfig = null
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
