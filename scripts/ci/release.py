@@ -9,7 +9,7 @@ import urllib.parse
 
 from apk_verify import build_tools, certificate, inspect_apk
 from artifact_io import GitHub, validate_run
-from candidate import CANDIDATE_FILES, fetch_candidate, import_snapshot, release_history
+from candidate import CANDIDATE_FILES, fetch_candidate, import_snapshot, release_history, release_preview_max_code
 from ci_common import (ROOT, OWNER, OWNER_EMAIL, REPOSITORY, expected_identity, git,
                        no_signing_secrets, properties, require, sha256, trusted_context, write_json)
 from release_evidence import (candidate_identity, report_file, validate_approval,
@@ -18,13 +18,13 @@ from version_policy import validate_frozen_version
 from package_contract import native_abis
 
 
-def validate_release_target(manifest, history, tags):
+def validate_release_target(manifest, history, tags, *, historical_code_floor=0):
     version = manifest['version']['versionName']
     tag = 'v' + version
     if tag in tags:
         require(tags[tag] == manifest['snapshot_sha'], 'Existing tag points to different objects; never overwrite it')
         history = [(name, code) for name, code in history if name != version]
-    validate_frozen_version(manifest['version'], history)
+    validate_frozen_version(manifest['version'], history, historical_code_floor=historical_code_floor)
     return tag not in tags
 
 
@@ -111,8 +111,11 @@ def publish(run_id, attempt, artifact_id, approval):
     tag = 'v' + version
     protection = verify_protections(client, approval, tag)
     history, tags = release_history(client)
-    create_tag = validate_release_target(manifest, history, tags)
+    preview_max_code = release_preview_max_code(client)
+    create_tag = validate_release_target(manifest, history, tags, historical_code_floor=preview_max_code)
     require(client.get('/git/ref/heads/main')['object']['sha'] == approval, 'main changed during publication verification')
+    require(release_preview_max_code(client) == preview_max_code,
+            'Release preview code history changed before publication')
     if create_tag:
         push_new_tag(tag, manifest['snapshot_sha'], client)
     # 此记录在重试时保持确定字节；原候选 manifest/校验表完全不改写。
@@ -127,6 +130,8 @@ def publish(run_id, attempt, artifact_id, approval):
     release_id = publish_assets(client, tag, manifest['snapshot_sha'], files, manifest['prerelease'])
     _, after_tags = release_history(client)
     require(after_tags.get(tag) == manifest['snapshot_sha'], 'Published tag identity changed')
+    require(release_preview_max_code(client) == preview_max_code,
+            'Release preview code history changed during publication')
     verify_protections(client, approval, tag)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
         summary.write(f'Published original candidate `{run_id}/{attempt}/{artifact_id}` as `{tag}` (Release {release_id}). '

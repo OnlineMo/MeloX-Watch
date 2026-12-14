@@ -31,7 +31,7 @@ def authorize_release():
         raise SystemExit('Only the owner-dispatched main Release workflow may build a release snapshot')
 
 
-def next_release(requested, history, main_commit_count, development=None):
+def next_release(requested, history, main_commit_count, development=None, *, historical_code_floor=0):
     pattern = r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)'
     if not re.fullmatch(pattern, requested):
         raise ValueError('Use an exact x.y.z without a v prefix; prerelease is a separate flag')
@@ -50,8 +50,10 @@ def next_release(requested, history, main_commit_count, development=None):
         raise ValueError('Historical versionName and versionCode ordering disagree')
     if not isinstance(main_commit_count, int) or isinstance(main_commit_count, bool) or main_commit_count < 1:
         raise ValueError('main must have a positive complete-history commit count')
+    if type(historical_code_floor) is not int or not 0 <= historical_code_floor <= 2100000000:
+        raise ValueError('Historical package code floor is invalid')
     # One additional commit is created for the release version metadata.
-    code = max(main_commit_count + 1, max(codes, default=0) + 1)
+    code = max(main_commit_count + 1, max(codes, default=0) + 1, historical_code_floor + 1)
     if development:
         current_name = tuple(map(int, development['versionName'].split('.')))
         requested_name = tuple(map(int, requested.split('.')))
@@ -64,12 +66,16 @@ def next_release(requested, history, main_commit_count, development=None):
     return code
 
 
-def validate_frozen_version(version, history):
+def validate_frozen_version(version, history, *, historical_code_floor=0):
     """发布只校验冻结值是否仍递增，绝不按审批提交数重新分配 code。"""
     current = tuple(map(int, version['versionName'].split('.')))
     code = int(version['versionCode'])
     if not 1 <= code <= 2100000000:
         raise ValueError('Frozen candidate code is out of range')
+    if type(historical_code_floor) is not int or not 0 <= historical_code_floor <= 2100000000:
+        raise ValueError('Historical package code floor is invalid')
+    if code <= historical_code_floor:
+        raise ValueError('Candidate is stale relative to the latest installed Release preview code')
     for name, previous_code in history:
         if current <= tuple(map(int, name.split('.'))) or code <= previous_code:
             raise ValueError('Candidate is stale relative to the latest release history')
