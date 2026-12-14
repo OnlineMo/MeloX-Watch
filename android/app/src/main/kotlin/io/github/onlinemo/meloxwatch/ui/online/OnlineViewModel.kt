@@ -131,6 +131,12 @@ internal class OnlineViewModel(
         OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG -> true
         else -> false
     }
+    internal fun backPreviewSaveableKey(key: Any): String? {
+        val pane = key as? BackPaneKey ?: return null
+        return listOf(pane.screen.name, pane.kind?.name, pane.argument, pane.selectedId).joinToString("|") { value ->
+            value?.let { "${it.length}:$it" } ?: "-"
+        }
+    }
     internal fun bindBackPreviewNavigation(capture: ProbePaneNavigationCapture): AutoCloseable {
         val binding = Any()
         backBinding = binding
