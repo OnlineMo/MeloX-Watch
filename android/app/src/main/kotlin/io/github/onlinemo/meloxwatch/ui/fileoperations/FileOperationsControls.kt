@@ -30,6 +30,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchReferenceField
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSwitchRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.watch.rememberWatchViewModel
@@ -199,8 +200,8 @@ private fun FileEditorControls(editor: FileEditor, state: FileOperationsUiState,
     when (editor.kind) {
         FileEditorKind.TAGS -> {
             WatchText(stringResource(R.string.file_supported_tags))
-            for (field in AudioTagField.entries) OutlinedTextField(editor.tags[field].orEmpty(), { model.editTag(field, it) },
-                modifier = Modifier.fillMaxWidth(), enabled = idle, label = { Text(stringResource(tagFieldText(field))) }, maxLines = 4)
+            for (field in AudioTagField.entries) WatchReferenceField(stringResource(tagFieldText(field)),
+                editor.tags[field].orEmpty(), idle, { model.editTag(field, it) }, singleLine = false, maxLines = 4)
         }
         FileEditorKind.RENAME -> {
             WatchText(stringResource(R.string.file_actual_name, editor.oldName))
