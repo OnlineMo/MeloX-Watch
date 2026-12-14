@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -63,17 +64,21 @@ internal fun Modifier.watchGlassSurface(
     pressedScale: Float = 1.12f,
     idleAlpha: Float = 0.11f,
 ): Modifier {
-    // 应用省电使用原参考的静态细边；关闭动态模糊不会进入此材质分支。
-    if (LocalWatchPowerSnapshot.current.powerSaveMode == true) {
-        val shape = RoundedCornerShape(cornerRadius)
-        return watchHeaderBackdropChanges().background(Color(if (primaryLowPower) 0xff262626 else 0xff1a1a1a), shape)
-            .border(if (primaryLowPower) 2.dp else 1.5.dp,
-                Color.White.copy(alpha = if (primaryLowPower) 0.18f else 0.14f), shape)
-    }
     val reduced = LocalReduceMotion.current
     val scale = animateFloatAsState(if (pressed) pressedScale else 1f,
         tween(if (reduced) 0 else 250, easing = CubicBezierEasing(0.3f, 1.6f, 0.5f, 1f)),
         label = "watch-glass-press")
+    val surface = watchHeaderBackdropChanges().graphicsLayer {
+        scaleX = scale.value
+        scaleY = scale.value
+    }
+    // 应用省电使用原参考的静态细边；关闭动态模糊不会进入此材质分支。
+    if (LocalWatchPowerSnapshot.current.powerSaveMode == true) {
+        val shape = RoundedCornerShape(cornerRadius)
+        return surface.background(Color(if (primaryLowPower) 0xff262626 else 0xff1a1a1a), shape)
+            .border(if (primaryLowPower) 2.dp else 1.5.dp,
+                Color.White.copy(alpha = if (primaryLowPower) 0.18f else 0.14f), shape)
+    }
     val fill = animateFloatAsState(if (pressed) 0.26f else idleAlpha,
         tween(if (reduced) 0 else 150), label = "watch-glass-fill")
     val backdrop = LocalWatchGlassBackdrop.current
@@ -81,10 +86,7 @@ internal fun Modifier.watchGlassSurface(
     val motion = LocalWatchGlassMotion.current
     var placement by remember { mutableStateOf<WatchGlassPlacement?>(null) }
     val recordedTransform = remember { WatchGlassTransform() }
-    return watchHeaderBackdropChanges().graphicsLayer {
-        scaleX = scale.value
-        scaleY = scale.value
-    }.onGloballyPositioned { coordinates ->
+    return surface.onGloballyPositioned { coordinates ->
         val next = WatchGlassPlacement(coordinates, coordinates.localToWindow(Offset.Zero),
             coordinates.localToWindow(Offset(1f, 0f)), coordinates.localToWindow(Offset(0f, 1f)))
         if (placement != next) placement = next
@@ -96,6 +98,12 @@ internal fun Modifier.watchGlassSurface(
             addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(radius)))
         }
         val nativeOutline = outline.asAndroidPath()
+        val lightReach = 2.dp.toPx()
+        val innerLightMask = Path().apply {
+            fillType = PathFillType.EvenOdd
+            addRect(Rect(-lightReach, -lightReach, size.width + lightReach, size.height + lightReach))
+            addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(radius)))
+        }.asAndroidPath()
         val inset = rimWidth / 2f
         val rim = Path().apply {
             addRoundRect(RoundRect(Rect(inset, inset, size.width - inset, size.height - inset),
@@ -115,10 +123,9 @@ internal fun Modifier.watchGlassSurface(
             setShadowLayer(10.dp.toPx(), 0f, 3.dp.toPx(), Color.Black.copy(alpha = 0.22f).toArgb())
         }
         val innerLight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.White.copy(alpha = 0.28f).toArgb()
-            style = Paint.Style.STROKE
-            strokeWidth = 0.5.dp.toPx()
-            setShadowLayer(0.5.dp.toPx(), 0f, 0.5.dp.toPx(), color)
+            // 镂空遮罩把偏移阴影投到内侧，避免高光叠加成整圈亮边。
+            color = Color.White.copy(alpha = 1f / 255f).toArgb()
+            setShadowLayer(0.5.dp.toPx(), 0f, 0.5.dp.toPx(), Color.White.copy(alpha = 0.28f).toArgb())
         }
         val drawing = backdrop?.drawing
         val colorFilter = drawing?.let { ColorFilter.colorMatrix(watchGlassColorMatrix(it.scene.mask, dim)) }
@@ -166,7 +173,7 @@ internal fun Modifier.watchGlassSurface(
                 }
                 if (painted && drawing != null) backdrop?.didDraw(drawing)
                 drawPath(outline, Color.White.copy(alpha = fill.value))
-                drawIntoCanvas { it.nativeCanvas.drawPath(nativeOutline, innerLight) }
+                drawIntoCanvas { it.nativeCanvas.drawPath(innerLightMask, innerLight) }
                 drawPath(rim, rimBrush, style = Stroke(rimWidth))
                 contentScope.drawContent()
             }
