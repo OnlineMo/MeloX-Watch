@@ -326,11 +326,11 @@ class OriginalDebugBindingTests(unittest.TestCase):
     def test_build_manifest_requires_both_original_and_release_sources(self):
         descriptor = {'source_sha': self.release, 'release_source_sha': self.release,
                       'debug_source_sha': self.repository.source, 'debug_build_sha': self.repository.source,
-                      'snapshot_sha': 'd' * 40, 'version': {'versionName': '0.0.2', 'versionCode': '123'},
+                      'snapshot_sha': 'd' * 40, 'version': {'versionName': '0.0.3', 'versionCode': '123'},
                       'run_id': 999, 'run_attempt': 1, 'debug_evidence_sha256': 'a' * 64}
         abi = 'arm64-v8a'
         manifest = {'schema_version': 1, 'kind': 'release-preview-build', 'repository': REPOSITORY,
-                    'preview_version': '0.0.2', 'mode': 'release', 'abi': abi, 'signing': 'unsigned',
+                    'preview_version': '0.0.3', 'mode': 'release', 'abi': abi, 'signing': 'unsigned',
                     **descriptor, 'device_validation': 'NOT RUN', 'debug_evidence': self.report,
                     'source_inputs': {'count': 1, 'canonical_sha256': 'a' * 64},
                     'strict_inputs': {'count': 1, 'canonical_sha256': 'a' * 64}, 'r8_mapping_sha256': 'a' * 64,
@@ -341,6 +341,10 @@ class OriginalDebugBindingTests(unittest.TestCase):
         with patch.object(build, 'validate_debug_evidence', side_effect=lambda value, source:
                           evidence.validate_debug_evidence(value, source, self.repository.root)):
             build.validate_build_manifest(manifest, abi, descriptor, signing='unsigned')
+            altered = copy.deepcopy(manifest)
+            altered['preview_version'] = '0.0.2'
+            with self.assertRaises(ValueError):
+                build.validate_build_manifest(altered, abi, descriptor, signing='unsigned')
             for field in ('release_source_sha', 'debug_source_sha', 'debug_build_sha'):
                 with self.subTest(field=field):
                     altered = copy.deepcopy(manifest)
@@ -349,6 +353,7 @@ class OriginalDebugBindingTests(unittest.TestCase):
                         build.validate_build_manifest(altered, abi, descriptor, signing='unsigned')
 
     def test_release_body_names_original_debug_separately(self):
+        self.assertEqual(publish.PREVIEW_VERSION, build.PREVIEW_VERSION)
         text = publish.body({'release_source_sha': self.release, 'snapshot_sha': 'd' * 40,
                              'run_id': 999, 'run_attempt': 1, 'debug_evidence': self.report,
                              'release_input_equivalence': self.report['release_input_equivalence'], 'packages': []})
@@ -356,6 +361,8 @@ class OriginalDebugBindingTests(unittest.TestCase):
         self.assertIn('原始 Debug 来源 `' + self.repository.source + '`', text)
         self.assertIn('运行 `123/2`', text)
         self.assertIn(self.report['release_input_equivalence']['edge_sha256'], text)
+        self.assertIn('/releases/download/preview-0.0.3/', text)
+        self.assertNotIn('/releases/download/preview-0.0.2/', text)
 
 
 if __name__ == '__main__':

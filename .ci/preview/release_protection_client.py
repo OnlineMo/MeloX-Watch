@@ -280,7 +280,7 @@ class ProtectionClient:
         return self._reader.graphql(query)
 
     def verify(self, source, tag):
-        require_read(type(source) is str and SHA_PATTERN.fullmatch(source) is not None and tag == 'preview-0.0.2',
+        require_read(type(source) is str and SHA_PATTERN.fullmatch(source) is not None and tag == 'preview-0.0.3',
                      'RELEASE_PROTECTION_SOURCE_OR_TAG_REJECTED')
         try:
             value = verify_protections(self, source, tag)

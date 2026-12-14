@@ -60,7 +60,7 @@ class ReaderFixture:
         self.calls = []
         self.branches = {branch: {'branchProtectionRule': rule(branch)} for branch in ('main', 'contribution')}
         self.ruleset = {'id': 1, 'target': 'tag', 'enforcement': 'active', 'bypass_actors': [],
-            'conditions': {'ref_name': {'include': ['refs/tags/preview-0.0.2'], 'exclude': []}},
+            'conditions': {'ref_name': {'include': ['refs/tags/preview-0.0.3'], 'exclude': []}},
             'rules': [{'type': 'update'}, {'type': 'deletion'}]}
         self.tag_bypass = None
 
@@ -141,11 +141,16 @@ class ProtectionReaderTests(unittest.TestCase):
             opener.assert_not_called()
 
     def test_full_live_policy_uses_origin_and_reader_separately(self):
+        _, old_version_client = self.client()
+        with patch.object(ReadOnlyProtectionClient, '_read') as read:
+            with self.assertRaises(ProtectionReadError):
+                old_version_client.verify(SOURCE, 'preview-0.0.2')
+            read.assert_not_called()
         for action in ('success', 'skipped'):
             origin, client = self.client(action)
             fixture = ReaderFixture()
             with patch.object(ReadOnlyProtectionClient, '_read', side_effect=fixture.read):
-                result = client.verify(SOURCE, 'preview-0.0.2')
+                result = client.verify(SOURCE, 'preview-0.0.3')
             self.assertEqual(result['branches'], ['main', 'contribution'])
             self.assertEqual(client._reader._token, READER_TOKEN if action == 'success' else WRITER_TOKEN)
             self.assertEqual(origin.calls, [('GET', PREFIX),
@@ -160,7 +165,7 @@ class ProtectionReaderTests(unittest.TestCase):
         with patch.object(ReadOnlyProtectionClient, '_read', side_effect=ProtectionReadError(
                 'RELEASE_PROTECTION_HTTP_DENIED', 'FULL_BRANCH_QUERY')) as read:
             with self.assertRaises(ProtectionReadError):
-                client.verify(SOURCE, 'preview-0.0.2')
+                client.verify(SOURCE, 'preview-0.0.3')
             self.assertEqual(read.call_count, 1)
         self.assertEqual(client._reader._token, READER_TOKEN)
         with patch.dict(os.environ, {TOKEN_ENV: '', ACTION_ENV: 'success'}):
@@ -191,7 +196,7 @@ class ProtectionReaderTests(unittest.TestCase):
         del fixture.ruleset['bypass_actors']
         with patch.object(ReadOnlyProtectionClient, '_read', side_effect=fixture.read):
             with self.assertRaises(ProtectionReadError) as caught:
-                client.verify(SOURCE, 'preview-0.0.2')
+                client.verify(SOURCE, 'preview-0.0.3')
         self.assertEqual(caught.exception.category, 'RELEASE_PROTECTION_BYPASS_VISIBILITY_REQUIRED')
 
     def test_hidden_tag_actor_list_requires_exact_read_only_zero_count(self):
@@ -200,7 +205,7 @@ class ProtectionReaderTests(unittest.TestCase):
         del fixture.ruleset['bypass_actors']
         fixture.tag_bypass = tag_bypass_proof()
         with patch.object(ReadOnlyProtectionClient, '_read', side_effect=fixture.read):
-            result = client.verify(SOURCE, 'preview-0.0.2')
+            result = client.verify(SOURCE, 'preview-0.0.3')
         self.assertEqual(result['branches'], ['main', 'contribution'])
         self.assertEqual(fixture.calls[-1], ('/graphql', TAG_BYPASS_COUNT_QUERY))
         response = MagicMock()
@@ -266,7 +271,7 @@ class ProtectionReaderTests(unittest.TestCase):
                 current['requiresStrictStatusChecks'] = False
             with patch.object(ReadOnlyProtectionClient, '_read', side_effect=fixture.read):
                 with self.assertRaises(ProtectionReadError) as caught:
-                    client.verify(SOURCE, 'preview-0.0.2')
+                    client.verify(SOURCE, 'preview-0.0.3')
             self.assertEqual(caught.exception.category, 'RELEASE_PROTECTION_BYPASS_VISIBILITY_REQUIRED' if hidden
                              else 'RELEASE_PROTECTION_POLICY_REJECTED')
 
@@ -280,7 +285,7 @@ class ProtectionReaderTests(unittest.TestCase):
         origin, client = self.client('skipped')
         with patch.object(origin, 'request', side_effect=ValueError('GitHub GET failed: HTTP 403')):
             with self.assertRaises(ProtectionReadError) as caught:
-                client.verify(SOURCE, 'preview-0.0.2')
+                client.verify(SOURCE, 'preview-0.0.3')
         self.assertEqual(caught.exception.stage, 'ORIGIN_CHECKS')
         records = [json.loads(line) for line in self.output.getvalue().splitlines()]
         self.assertTrue(all(record['stage'] in STAGES for record in records))
