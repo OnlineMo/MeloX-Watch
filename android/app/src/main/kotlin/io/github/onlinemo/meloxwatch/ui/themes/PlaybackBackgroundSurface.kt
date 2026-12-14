@@ -38,6 +38,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackVisualMemory
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlassBackdrop
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchGlassBackdrop
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPowerSnapshot
+import kotlin.math.roundToInt
 
 /** The actual Page/Window identity owns work; this surface has no independent lifecycle owner. */
 @Composable
@@ -120,7 +121,7 @@ internal fun PlaybackBackgroundSurface(
         coordinates = placed
         val size = placed.size
         val origin = placed.positionInWindow()
-        val measured = PlaybackSurfacePosition(size.width, size.height, origin.x, origin.y)
+        val measured = playbackSurfacePosition(size.width, size.height, origin.x, origin.y)
         if (measured != position) position = measured
     }) {
         WatchPlaybackBackground(shown, Modifier.matchParentSize().drawWithContent {
@@ -164,7 +165,13 @@ internal fun PlaybackBackgroundSurface(
 internal fun PlaybackBackgroundDisplay.canReplaceBackground(resolvingCover: Boolean): Boolean =
     visible && frame != null && !loading && !resolvingCover
 
-private data class PlaybackSurfacePosition(val width: Int, val height: Int, val originX: Float, val originY: Float)
+internal data class PlaybackSurfacePosition(val width: Int, val height: Int, val originX: Float, val originY: Float)
+
+/** Subpixel layout noise must not retire the image owner for an unchanged physical viewport. */
+internal fun playbackSurfacePosition(width: Int, height: Int, originX: Float, originY: Float): PlaybackSurfacePosition? {
+    if (width <= 0 || height <= 0 || !originX.isFinite() || !originY.isFinite()) return null
+    return PlaybackSurfacePosition(width, height, originX.roundToInt().toFloat(), originY.roundToInt().toFloat())
+}
 
 /** The parent supplies the unshrunk physical circle in window coordinates, independent of IME. */
 internal fun playbackBackgroundViewport(

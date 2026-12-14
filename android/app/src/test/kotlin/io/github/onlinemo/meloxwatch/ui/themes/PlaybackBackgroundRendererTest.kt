@@ -229,6 +229,20 @@ class PlaybackBackgroundRendererTest {
         val renderer = PlaybackBackgroundRenderer(io, source, owner)
         val fullRequest = backgroundRenderRequest(ThemeBackgroundMode.CUSTOM_IMAGE, mask = 0,
             viewport = BackgroundViewport(32, 32, BackgroundRoundClip(16f, 16f, 16f)))
+        val position = checkNotNull(playbackSurfacePosition(32, 32, 0f, 0f))
+        val noisyPosition = checkNotNull(playbackSurfacePosition(32, 32, 0.000004f, -0.000004f))
+        assertEquals(position, noisyPosition)
+        val noiseViewport = checkNotNull(playbackBackgroundViewport(noisyPosition.width, noisyPosition.height,
+            noisyPosition.originX, noisyPosition.originY, true, fullRequest.viewport.roundClip))
+        assertEquals(fullRequest.viewport, noiseViewport)
+        assertEquals(fullRequest.renderKey(), fullRequest.copy(viewport = noiseViewport).renderKey())
+        val shifted = checkNotNull(playbackSurfacePosition(32, 32, 1f, 0f))
+        val shiftedViewport = checkNotNull(playbackBackgroundViewport(shifted.width, shifted.height,
+            shifted.originX, shifted.originY, true, fullRequest.viewport.roundClip))
+        assertTrue(fullRequest.viewport != shiftedViewport)
+        assertTrue(fullRequest.renderKey() != fullRequest.copy(viewport = shiftedViewport).renderKey())
+        assertNull(playbackSurfacePosition(0, 32, 0f, 0f))
+        assertNull(playbackSurfacePosition(32, 32, Float.NaN, 0f))
         val imeRequest = fullRequest.copy(viewport = BackgroundViewport(32, 20, fullRequest.viewport.roundClip))
         val rectangleRequest = fullRequest.copy(viewport = BackgroundViewport(32, 32))
         val full = renderer.render(fullRequest)

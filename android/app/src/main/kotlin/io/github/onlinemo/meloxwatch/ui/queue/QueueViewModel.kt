@@ -17,6 +17,8 @@ import io.github.onlinemo.meloxwatch.model.QueueMutationRequest
 import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
 import io.github.onlinemo.meloxwatch.model.QueueSnapshot
 import io.github.onlinemo.meloxwatch.model.TrackKey
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -139,6 +141,71 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     private data class RetainedRows(val snapshot: QueueSnapshot, val entries: List<QueueEntry>,
         val pageStart: Long, val artists: Map<TrackKey, String?>)
     private var retainedRows: RetainedRows? = null
+    private data class BackPaneKey(val action: QueueEditAction?, val entry: String? = null)
+    private class BackBinding(val capture: ProbePaneNavigationCapture) { var open = true }
+    private var backBinding: BackBinding? = null
+    private var pendingBackCapture: Any? = null
+    private var visibilityRevision = 0L
+    private var backPane = ProbePaneVisit(BackPaneKey(null), Any())
+    internal val backPreviewPane: ProbePaneVisit get() {
+        val editor = mutableUiState.value.editor
+        val key = BackPaneKey(editor?.action, editor?.entry?.queueEntryId)
+        if (backPane.key != key) backPane = ProbePaneVisit(key, Any())
+        return backPane
+    }
+
+    internal fun bindBackPreviewNavigation(capture: ProbePaneNavigationCapture): AutoCloseable {
+        backBinding?.open = false
+        pendingBackCapture = null
+        val binding = BackBinding(capture)
+        backBinding = binding
+        return AutoCloseable {
+            binding.open = false
+            if (backBinding === binding) { backBinding = null; pendingBackCapture = null }
+        }
+    }
+
+    /** Only an explicit editor entry owns this slot; row paging and mutations never capture. */
+    private fun presentEditor(draft: QueueEditDraft, clearMessage: Boolean = true, allowed: (QueueViewerState) -> Boolean) {
+        val state = mutableUiState.value
+        if (!visible || !allowed(state)) return
+        val from = backPreviewPane
+        val target = ProbePaneVisit(BackPaneKey(draft.action, draft.entry?.queueEntryId), Any())
+        val binding = backBinding?.takeIf { it.open }
+        if (binding == null || from.key == target.key) {
+            backPane = target
+            mutableUiState.value = state.copy(editor = draft, editMessage = if (clearMessage) null else state.editMessage)
+            return
+        }
+        if (pendingBackCapture != null) return
+        val pending = Any()
+        val visibility = visibilityRevision
+        pendingBackCapture = pending
+        var resumed = false
+        val deferred = binding.capture.beforeEnter(from, target, BackPaneKey(null),
+            onRejected = { if (pendingBackCapture === pending) pendingBackCapture = null }) {
+            if (pendingBackCapture === pending) {
+                pendingBackCapture = null
+                val actual = mutableUiState.value
+                if (backBinding === binding && binding.open && visible && visibilityRevision == visibility &&
+                    backPreviewPane == from && actual.editor === state.editor && allowed(actual) &&
+                    actual.snapshot?.generationId == draft.base.generationId && actual.snapshot?.queueRevision == draft.base.queueRevision) {
+                    resumed = true
+                    backPane = target
+                    mutableUiState.value = actual.copy(editor = draft, editMessage = if (clearMessage) null else actual.editMessage)
+                }
+            }
+        }
+        if (!deferred && pendingBackCapture === pending) {
+            pendingBackCapture = null
+            if (!resumed && visible && allowed(mutableUiState.value) && backPreviewPane == from &&
+                mutableUiState.value.snapshot?.generationId == draft.base.generationId &&
+                mutableUiState.value.snapshot?.queueRevision == draft.base.queueRevision) {
+                backPane = target
+                mutableUiState.value = mutableUiState.value.let { it.copy(editor = draft, editMessage = if (clearMessage) null else it.editMessage) }
+            }
+        }
+    }
 
     private fun rememberVerifiedRows() {
         val state = mutableUiState.value
@@ -151,9 +218,10 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     @MainThread
     fun onVisible(readRows: Boolean = true) {
         if (visible && this.readRows == readRows) return
+        visibilityRevision++
         val wasReading = reading
         val previousRows = this.readRows
-        if (!readRows && editorRetainedOnHidden) cancelEdit()
+        if (!readRows && editorRetainedOnHidden) clearEditor(returned = false)
         visible = true
         this.readRows = readRows
         editorRetainedOnHidden = false
@@ -191,6 +259,8 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     /** A media replacement on the same visible route retains its draft and original CAS base. */
     @MainThread
     fun onHidden(preserveEditor: Boolean = false) {
+        visibilityRevision++
+        pendingBackCapture = null
         rememberVerifiedRows()
         visible = false
         if (!reading) cancelReads()
@@ -229,6 +299,7 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     @MainThread
     fun retry() {
         if (!visible || mutableUiState.value.loading) return
+        pendingBackCapture = null
         reloadRequired = false
         mutableUiState.value = mutableUiState.value.copy(failure = null, editor = null)
         startObserving()
@@ -243,10 +314,9 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
         val state = mutableUiState.value
         val base = state.snapshot ?: return
         if (!visible || !state.canSelect || state.editor != null) return
-        mutableUiState.value = state.copy(
-            editor = QueueEditDraft(base, "queue:" + UUID.randomUUID(), QueueEditAction.MENU),
-            editMessage = null,
-        )
+        presentEditor(QueueEditDraft(base, "queue:" + UUID.randomUUID(), QueueEditAction.MENU)) {
+            it.canSelect && it.editor == null
+        }
     }
 
     /** 管理选择只保留一个实例草稿；迟到的菜单/行回调不能重新进入已退出的任务。 */
@@ -255,10 +325,9 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
         val state = mutableUiState.value
         val base = state.snapshot ?: return
         if (!visible || !state.canSelect || state.editorConflict || state.editor?.action != QueueEditAction.MENU) return
-        mutableUiState.value = state.copy(
-            editor = QueueEditDraft(base, "queue:" + UUID.randomUUID(), QueueEditAction.CHOOSE_ENTRY),
-            editMessage = null,
-        )
+        presentEditor(QueueEditDraft(base, "queue:" + UUID.randomUUID(), QueueEditAction.CHOOSE_ENTRY)) {
+            readRows && it.canSelect && !it.editorConflict && it.editor?.action == QueueEditAction.MENU
+        }
     }
 
     fun beginEntryEdit(entry: QueueEntry) {
@@ -268,23 +337,31 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
         if (!visible || !state.canSelect || state.editorConflict ||
             state.editor?.action != QueueEditAction.CHOOSE_ENTRY || state.entries.none { it == entry }
         ) return
-        mutableUiState.value = state.copy(editor = QueueEditDraft(
+        presentEditor(QueueEditDraft(
             base, "queue:" + UUID.randomUUID(), QueueEditAction.CHOOSE, entry,
             destinationText = (entry.playbackOrder + 1L).toString(),
-        ), editMessage = null)
+        )) { readRows && it.canSelect && !it.editorConflict && it.editor?.action == QueueEditAction.CHOOSE_ENTRY && it.entries.any { row -> row == entry } }
     }
 
     fun chooseEntryAction(action: QueueEditAction) {
         if (action != QueueEditAction.REMOVE && action != QueueEditAction.MOVE) return
-        editDraft { if (it.entry == null) it else it.copy(action = action) }
+        val state = mutableUiState.value
+        val draft = state.editor ?: return
+        if (draft.entry == null) return
+        if (!state.canSelect || draft.submitted) {
+            editDraft { it.copy(action = action) }
+            return
+        }
+        presentEditor(draft.copy(action = action), clearMessage = false) { it.canSelect && it.editor === draft }
     }
 
     fun beginModeEdit() {
         val state = mutableUiState.value
         val base = state.snapshot ?: return
         if (!visible || !state.canSelect || state.editorConflict || state.editor?.action != QueueEditAction.MENU) return
-        mutableUiState.value = state.copy(editor = QueueEditDraft(base, "queue:" + UUID.randomUUID(), QueueEditAction.MODE),
-            editMessage = null)
+        presentEditor(QueueEditDraft(base, "queue:" + UUID.randomUUID(), QueueEditAction.MODE)) {
+            it.canSelect && !it.editorConflict && it.editor?.action == QueueEditAction.MENU
+        }
     }
 
     fun setDestination(value: String) {
@@ -310,14 +387,22 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelEdit() {
+        clearEditor(returned = true)
+    }
+
+    private fun clearEditor(returned: Boolean) {
+        pendingBackCapture = null
+        val from = backPreviewPane
         editorRetainedOnHidden = false
         mutableUiState.value = mutableUiState.value.copy(editor = null)
+        if (returned && from.key != backPreviewPane.key)
+            backBinding?.takeIf { it.open }?.capture?.returned(from, backPreviewPane)
     }
 
     /** Route/window producers may hide the retained draft before a replacement page is bound. */
     @MainThread
     fun discardRetiredEditor() {
-        if (editorRetainedOnHidden) cancelEdit()
+        if (editorRetainedOnHidden) clearEditor(returned = false)
     }
 
     fun submitEdit(onSubmit: (QueueMutationRequest) -> Unit) {
@@ -547,6 +632,13 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
         return expected.generationId == actual.generationId && expected.queueRevision == actual.queueRevision &&
             expected.view == actual.view && expected.mode == actual.mode &&
             expected.schemaVersion == actual.schemaVersion
+    }
+
+    override fun onCleared() {
+        backBinding?.open = false
+        backBinding = null
+        pendingBackCapture = null
+        super.onCleared()
     }
 
     private fun verifyPage(snapshot: QueueSnapshot?, entries: List<QueueEntry>, start: Long) {

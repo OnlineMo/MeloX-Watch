@@ -20,6 +20,36 @@ import kotlinx.coroutines.test.runTest
 /** Real selection retirement and UI restoration share the production admission, without a frame wait. */
 class ProbeEdgeBackAdmissionTest {
     @Test(timeout = 10_000L)
+    fun innerReturnCompletesOnlyAfterTheExactPaneChangesAndRejectsAnOldForeground() {
+        var admission: ProbeEdgeBackAdmission? = null
+        val fixture = ProbePageRuntimeTestFixture { admission?.isInProgress == true }
+        val activity = Any()
+        var pane = ProbePaneVisit("child", Any())
+        val completed = ArrayList<Pair<ProbePaneVisit?, ProbePaneVisit?>>()
+        var returnPane = true
+        try {
+            admission = ProbeEdgeBackAdmission(
+                readScope = { ProbeEdgeBackScope(fixture.state.page, activity, fixture.runtime.sourceEpoch.value,
+                    fixture.runtime.windowEpoch.value, pane = pane) },
+                blocked = { false }, hideUi = {}, restoreUi = {},
+                dispatchBack = { if (returnPane) pane = ProbePaneVisit("parent", Any()) },
+                onBackCompleted = { from, actual -> completed.add(from.pane to actual.pane) })
+            val owner = checkNotNull(admission)
+            val from = pane
+            owner.complete(checkNotNull(owner.begin(fixture.selection)))
+            assertEquals(listOf(from to pane), completed)
+            val stale = checkNotNull(owner.begin(fixture.selection))
+            pane = ProbePaneVisit("other", Any())
+            assertFalse(owner.isCurrent(stale))
+            owner.complete(stale)
+            assertEquals(1, completed.size)
+            returnPane = false
+            owner.complete(checkNotNull(owner.begin(fixture.selection)))
+            assertEquals(1, completed.size)
+        } finally { admission?.close(); fixture.close() }
+    }
+
+    @Test(timeout = 10_000L)
     fun sameFrameCancellationAndDispatcherCompletionKeepOneExactRetirementOwner() {
         var admission: ProbeEdgeBackAdmission? = null
         val fixture = ProbePageRuntimeTestFixture { admission?.isInProgress == true }

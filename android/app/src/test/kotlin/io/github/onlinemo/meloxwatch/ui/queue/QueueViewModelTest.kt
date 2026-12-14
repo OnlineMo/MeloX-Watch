@@ -17,6 +17,8 @@ import io.github.onlinemo.meloxwatch.model.QueueMutation
 import io.github.onlinemo.meloxwatch.model.QueueMutationRequest
 import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
 import io.github.onlinemo.meloxwatch.model.TrackKey
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -64,6 +66,41 @@ class QueueViewModelTest {
             }
             model.onVisible()
             withMainPump { model.uiState.first { it.canSelect && it.snapshot?.queueRevision == original.queueRevision } }
+            val capture = DeferredPaneCapture()
+            val binding = model.bindBackPreviewNavigation(capture)
+            val rootPane = model.backPreviewPane
+            model.beginQueueControls()
+            model.beginQueueControls()
+            assertEquals(1, capture.calls.size)
+            assertNull(model.uiState.value.editor)
+            capture.calls[0].reject()
+            model.beginQueueControls()
+            assertEquals(2, capture.calls.size)
+            capture.calls[0].resume()
+            assertNull(model.uiState.value.editor)
+            capture.calls[1].resume()
+            assertSame(capture.calls[1].target.token, model.backPreviewPane.token)
+            assertEquals(QueueEditAction.MENU, model.uiState.value.editor?.action)
+            model.beginModeEdit()
+            val pendingMode = capture.calls.last()
+            assertEquals(rootPane.key, pendingMode.parentKey)
+            model.onHidden(preserveEditor = true)
+            pendingMode.resume()
+            assertEquals(QueueEditAction.MENU, model.uiState.value.editor?.action)
+            model.onVisible()
+            withMainPump { model.uiState.first { it.canSelect } }
+            val successor = DeferredPaneCapture()
+            val successorBinding = model.bindBackPreviewNavigation(successor)
+            binding.close()
+            model.beginModeEdit()
+            assertEquals(1, successor.calls.size)
+            successor.calls.single().resume()
+            assertEquals(QueueEditAction.MODE, model.uiState.value.editor?.action)
+            val modePane = model.backPreviewPane
+            model.cancelEdit()
+            assertEquals(modePane to model.backPreviewPane, successor.returns.single())
+            assertEquals(rootPane.key, model.backPreviewPane.key)
+            successorBinding.close()
             model.beginQueueControls()
             model.beginModeEdit()
             model.setShuffle(true)
@@ -146,6 +183,18 @@ class QueueViewModelTest {
             }
             finally { app.library.database.close() }
         }
+    }
+
+    private class DeferredPaneCapture : ProbePaneNavigationCapture {
+        class Call(val target: ProbePaneVisit, val parentKey: Any, val reject: () -> Unit, val resume: () -> Unit)
+        val calls = mutableListOf<Call>()
+        val returns = mutableListOf<Pair<ProbePaneVisit, ProbePaneVisit>>()
+        override fun beforeEnter(from: ProbePaneVisit, target: ProbePaneVisit, parentKey: Any,
+            onRejected: () -> Unit, resume: () -> Unit): Boolean {
+            calls.add(Call(target, parentKey, onRejected, resume))
+            return true
+        }
+        override fun returned(from: ProbePaneVisit, target: ProbePaneVisit) { returns.add(from to target) }
     }
 
     /** 只泵动真实主线程回执；数据读取和状态发布仍由生产调用者完成。 */

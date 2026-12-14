@@ -20,9 +20,10 @@ internal enum class ProbeEdgeBackDestination { PAGE_BACK, LEAVE_ROOT }
 
 /** These identities contain no navigation history, media handle or device address. */
 internal class ProbeEdgeBackScope(val route: ProbePage, val activity: Any, val source: Any, val window: Any,
-    val destination: ProbeEdgeBackDestination = ProbeEdgeBackDestination.PAGE_BACK) {
+    val destination: ProbeEdgeBackDestination = ProbeEdgeBackDestination.PAGE_BACK,
+    val pane: ProbePaneVisit? = null) {
     fun matches(other: ProbeEdgeBackScope): Boolean = route == other.route && activity === other.activity &&
-        source === other.source && window === other.window && destination == other.destination
+        source === other.source && window === other.window && destination == other.destination && pane == other.pane
 }
 
 /** One current surface visit owns retirement and restoration, including a same-frame cancellation. */
@@ -36,6 +37,7 @@ internal class ProbeEdgeBackAdmission(
     private val releaseInput: (Any) -> Unit = {},
     private val dispatchRoot: ((Any) -> Boolean)? = null,
     private val handoffBackScene: (ProbeStaticBackScene, ProbeEdgeBackScope) -> Boolean = { _, _ -> false },
+    private val onBackCompleted: (ProbeEdgeBackScope, ProbeEdgeBackScope) -> Unit = { _, _ -> },
 ) : AutoCloseable {
     private class Visit(val scope: ProbeEdgeBackScope, val selection: ProbePageRuntime.SelectionBinding,
         val geometry: WatchEdgeBackGeometry?, val surface: ProbeEdgeBackSurfaceLease?,
@@ -51,6 +53,7 @@ internal class ProbeEdgeBackAdmission(
     private val epoch = mutableStateOf<Any>(Any())
     private var closed = false
     val isInProgress: Boolean get() = current.value != null
+    val isDispatchingBack: Boolean get() = current.value?.dispatching == true
     val awaitingDeparture: Boolean get() = current.value?.departing == true
     val uiEpoch: Any get() = epoch.value
     val backScene: ProbeStaticBackScene? get() = current.value?.backScene
@@ -58,6 +61,9 @@ internal class ProbeEdgeBackAdmission(
     /** A replaced source/window cannot draw a cached displacement before its recheck runs. */
     val offsetPx: Float get() {
         val visit = current.value ?: return 0f
+        // Missing target pixels keep the valid front still; the same Visit still judges the
+        // real drag distance and dispatches Back without exposing an invented black target.
+        if (visit.surface != null && visit.scope.destination == ProbeEdgeBackDestination.PAGE_BACK && visit.backScene == null) return 0f
         return if (isCurrent(visit) && visit.backScene?.ready != false) displacement.floatValue else 0f
     }
 
@@ -209,6 +215,11 @@ internal class ProbeEdgeBackAdmission(
                     dispatchBack(visit)
                     val scene = visit.backScene
                     val actual = readScope()
+                    // The gesture already reached its endpoint, even when no retained target can hand off.
+                    if (actual != null && (actual.route != visit.scope.route || actual.pane != visit.scope.pane) &&
+                        actual.activity === visit.scope.activity && actual.window === visit.scope.window) {
+                        onBackCompleted(visit.scope, actual)
+                    }
                     // 原 dispatcher 已成功选择父页；交接只保留同一静态图，不重发导航或恢复旧页面。
                     if (scene != null && actual != null && handoffBackScene(scene, actual)) visit.backScene = null
                 }

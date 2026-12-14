@@ -32,6 +32,8 @@ import io.github.onlinemo.meloxwatch.model.QueueSnapshot
 import io.github.onlinemo.meloxwatch.playback.OnlineQueueAction
 import io.github.onlinemo.meloxwatch.playback.OnlineQueueCommand
 import io.github.onlinemo.meloxwatch.playback.resources.StreamingQuality
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -101,6 +103,75 @@ internal class OnlineViewModel(
     private var queueOperationId: String? = null
     private var edgeBackSuspension: EdgeBackSuspension? = null
     private var edgeBackDispatching = false
+    private data class BackPaneKey(val screen: OnlineScreen, val kind: OnlineCatalogKind?, val argument: String?, val selectedId: String?)
+    private fun backPaneKey(screen: OnlineScreen = mutableState.value.screen,
+        requested: OnlineCatalogQuery? = query, selectedId: String? = mutableState.value.selected?.id): BackPaneKey {
+        val catalog = screen == OnlineScreen.CATALOG || screen == OnlineScreen.TRACK_ACTION
+        return BackPaneKey(screen, requested?.kind.takeIf { catalog }, requested?.argument.takeIf { catalog },
+            selectedId.takeIf { screen == OnlineScreen.TRACK_ACTION })
+    }
+    private var lastBackPaneKey = backPaneKey()
+    private var backPaneToken: Any = Any()
+    private var preparedBackVisit: ProbePaneVisit? = null
+    private var backNavigation: ProbePaneNavigationCapture? = null
+    private var backBinding = Any()
+    private var pendingBackCapture: Any? = null
+    private var bypassBackCapture = false
+    internal val backPreviewPane: ProbePaneVisit get() {
+        val key = backPaneKey()
+        val prepared = preparedBackVisit?.takeIf { it.key == key }
+        if (key != lastBackPaneKey || prepared != null) {
+            lastBackPaneKey = key
+            backPaneToken = prepared?.token ?: Any()
+            if (prepared != null) preparedBackVisit = null
+        }
+        return ProbePaneVisit(key, backPaneToken)
+    }
+    internal fun isBackPreviewSharedSearchRoot(key: Any): Boolean = when ((key as? BackPaneKey)?.screen) {
+        OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG -> true
+        else -> false
+    }
+    internal fun backPreviewSaveableKey(key: Any): String? {
+        val pane = key as? BackPaneKey ?: return null
+        return listOf(pane.screen.name, pane.kind?.name, pane.argument, pane.selectedId).joinToString("|") { value ->
+            value?.let { "${it.length}:$it" } ?: "-"
+        }
+    }
+    internal fun bindBackPreviewNavigation(capture: ProbePaneNavigationCapture): AutoCloseable {
+        val binding = Any()
+        backBinding = binding
+        backNavigation = capture
+        pendingBackCapture = null
+        return AutoCloseable { if (backBinding === binding) { backNavigation = null; pendingBackCapture = null; backBinding = Any() } }
+    }
+    private fun captureBackEntry(targetKey: Any, parentKey: Any, action: () -> Unit): Boolean {
+        if (!visible || edgeBackDispatching || bypassBackCapture) return false
+        val from = backPreviewPane
+        if (from.key == targetKey) return false
+        if (pendingBackCapture != null) return true
+        val capture = backNavigation ?: return false
+        val target = ProbePaneVisit(targetKey, Any())
+        val pending = Any()
+        val binding = backBinding
+        val owner = intent
+        val account = OnlineSearchHistoryScope.of(mutableState.value.account)
+        pendingBackCapture = pending
+        val deferred = capture.beforeEnter(from, target, parentKey,
+            onRejected = { if (pendingBackCapture === pending) pendingBackCapture = null }) {
+            if (pendingBackCapture === pending) {
+                pendingBackCapture = null
+                if (visible && backBinding === binding && backNavigation === capture && intent == owner &&
+                    backPreviewPane == from && account.matches(OnlineSearchHistoryScope.of(mutableState.value.account))) {
+                    bypassBackCapture = true
+                    preparedBackVisit = target
+                    try { action() } finally { backPreviewPane; preparedBackVisit = null; bypassBackCapture = false }
+                }
+            }
+        }
+        if (deferred || pendingBackCapture !== pending) return true
+        pendingBackCapture = null
+        return false
+    }
 
     /** The real cleanup slot can remain owned after its visible busy summary was retired. */
     internal val edgeBackBlocked: Boolean get() = operation != null || pendingStart != null || queueOperationId != null ||
@@ -134,6 +205,7 @@ internal class OnlineViewModel(
         val resume = suspended?.takeIf { value && it.released }
         if (!retain) edgeBackSuspension = null
         visible = value
+        pendingBackCapture = null
         intent += 1L
         cancelOperation()
         if (value && suspended != null && resume == null) {
@@ -217,6 +289,7 @@ internal class OnlineViewModel(
         if (!visible || !sharedSearch || term.isBlank() || value.length > 256 || value.any { it.code < 32 } ||
             mutableState.value.screen !in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG)) return
         val requested = OnlineCatalogQuery(OnlineCatalogKind.SEARCH, term)
+        if (captureBackEntry(backPaneKey(OnlineScreen.CATALOG, requested), backPaneKey(OnlineScreen.SEARCH)) { searchShared(value) }) return
         query = requested
         navigate(OnlineScreen.CATALOG)
         mutableState.value = mutableState.value.copy(kind = OnlineCatalogKind.SEARCH, searchDraft = value,
@@ -293,6 +366,7 @@ internal class OnlineViewModel(
 
     fun beginLogin() {
         if (!visible) return
+        if (captureBackEntry(backPaneKey(OnlineScreen.LOGIN), backPaneKey(OnlineScreen.HOME), ::beginLogin)) return
         navigate(OnlineScreen.LOGIN)
         start { enterLogin(requireFeature()) }
     }
@@ -316,7 +390,11 @@ internal class OnlineViewModel(
         }
     }
 
-    fun showLogoutConfirmation() { if (visible) navigate(OnlineScreen.LOGOUT_CONFIRM) }
+    fun showLogoutConfirmation() {
+        if (!visible) return
+        if (captureBackEntry(backPaneKey(OnlineScreen.LOGOUT_CONFIRM), backPaneKey(OnlineScreen.HOME), ::showLogoutConfirmation)) return
+        navigate(OnlineScreen.LOGOUT_CONFIRM)
+    }
     fun confirmLogout() {
         if (!visible || mutableState.value.screen != OnlineScreen.LOGOUT_CONFIRM) return
         start {
@@ -334,6 +412,7 @@ internal class OnlineViewModel(
 
     fun showSearch() {
         if (!visible && !edgeBackDispatching) return
+        if (captureBackEntry(backPaneKey(OnlineScreen.SEARCH), backPaneKey(OnlineScreen.HOME), ::showSearch)) return
         query = null
         navigate(OnlineScreen.SEARCH)
         mutableState.value = mutableState.value.copy(rows = emptyList(), snapshot = null, title = null, kind = OnlineCatalogKind.SEARCH,
@@ -426,6 +505,13 @@ internal class OnlineViewModel(
     fun open(kind: OnlineCatalogKind) { if (kind != OnlineCatalogKind.PLAYLIST && kind != OnlineCatalogKind.SEARCH) open(OnlineCatalogQuery(kind)) }
     private fun open(value: OnlineCatalogQuery, title: String? = null, historySnapshot: SessionSnapshot? = null) {
         if (!visible && !edgeBackDispatching) return
+        val parent = when {
+            value.kind == OnlineCatalogKind.SEARCH -> backPaneKey(OnlineScreen.SEARCH)
+            returnToPlaylists && value.kind == OnlineCatalogKind.PLAYLIST ->
+                backPaneKey(OnlineScreen.CATALOG, OnlineCatalogQuery(OnlineCatalogKind.PLAYLISTS))
+            else -> backPaneKey(OnlineScreen.HOME)
+        }
+        if (captureBackEntry(backPaneKey(OnlineScreen.CATALOG, value), parent) { open(value, title, historySnapshot) }) return
         query = value
         navigate(OnlineScreen.CATALOG)
         mutableState.value = mutableState.value.copy(kind = value.kind, title = title, snapshot = null, rows = emptyList(), pageStart = 0L)
@@ -438,6 +524,10 @@ internal class OnlineViewModel(
 
     fun choose(row: OnlineCatalogEntry) {
         if (!visible || mutableState.value.busy || row !in mutableState.value.rows) return
+        val target = if (row.kind == OnlineCatalogEntryKind.PLAYLIST)
+            backPaneKey(OnlineScreen.CATALOG, OnlineCatalogQuery(OnlineCatalogKind.PLAYLIST, row.id))
+            else backPaneKey(OnlineScreen.TRACK_ACTION, selectedId = row.id)
+        if (captureBackEntry(target, backPreviewPane.key) { choose(row) }) return
         if (row.kind == OnlineCatalogEntryKind.PLAYLIST) {
             returnToPlaylists = true
             open(OnlineCatalogQuery(OnlineCatalogKind.PLAYLIST, row.id), row.title)
@@ -563,6 +653,7 @@ internal class OnlineViewModel(
     }
 
     fun cancel() {
+        pendingBackCapture = null
         intent += 1L
         cancelOperation()
     }
@@ -573,17 +664,24 @@ internal class OnlineViewModel(
     }
     fun back(): Boolean {
         if ((!visible && !edgeBackDispatching) || mutableState.value.screen == OnlineScreen.HOME) return false
-        when (mutableState.value.screen) {
-            OnlineScreen.TRACK_ACTION -> navigate(OnlineScreen.CATALOG)
-            OnlineScreen.CATALOG -> {
-                if (returnToPlaylists && mutableState.value.kind == OnlineCatalogKind.PLAYLIST) {
-                    returnToPlaylists = false
-                    open(OnlineCatalogKind.PLAYLISTS)
-                } else if (mutableState.value.kind == OnlineCatalogKind.SEARCH) showSearch()
-                else home()
+        val from = backPreviewPane
+        pendingBackCapture = null
+        bypassBackCapture = true
+        try {
+            when (mutableState.value.screen) {
+                OnlineScreen.TRACK_ACTION -> navigate(OnlineScreen.CATALOG)
+                OnlineScreen.CATALOG -> {
+                    if (returnToPlaylists && mutableState.value.kind == OnlineCatalogKind.PLAYLIST) {
+                        returnToPlaylists = false
+                        open(OnlineCatalogKind.PLAYLISTS)
+                    } else if (mutableState.value.kind == OnlineCatalogKind.SEARCH) showSearch()
+                    else home()
+                }
+                else -> home()
             }
-            else -> home()
-        }
+        } finally { bypassBackCapture = false }
+        val target = backPreviewPane
+        if (target.key != from.key) backNavigation?.returned(from, target)
         return true
     }
     private fun home() {

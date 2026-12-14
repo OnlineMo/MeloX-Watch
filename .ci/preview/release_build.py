@@ -28,7 +28,7 @@ from version_policy import next_release
 WORKFLOW_PATH = '.github/workflows/release-preview.yml'
 WORKFLOW_NAME = 'Owner Release preview'
 ABIS = ('arm64-v8a', 'armeabi-v7a')
-PREVIEW_VERSION = '0.0.2'
+PREVIEW_VERSION = '0.0.3'
 HASH = re.compile(r'[0-9a-f]{64}')
 SNAPSHOT_FILES = {'snapshot.bundle', 'snapshot-manifest.json', 'debug-evidence.json', 'SHA256SUMS'}
 
@@ -106,7 +106,7 @@ def fetch_snapshot(client, artifact_id=None, *, checkout=False):
 
 def prepare(version, debug_run_id, debug_attempt, debug_artifact_id=None):
     context()
-    require(version == PREVIEW_VERSION, 'This authorization covers preview-0.0.2')
+    require(version == PREVIEW_VERSION, 'This authorization covers preview-0.0.3')
     client = GitHub()
     protection_client = ProtectionClient(client)
     run_id, attempt = run_identity(client)

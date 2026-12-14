@@ -30,9 +30,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,6 +45,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import io.github.onlinemo.meloxwatch.data.local.DirectPlaybackMetadata
+import io.github.onlinemo.meloxwatch.data.local.SourceReadException
+import io.github.onlinemo.meloxwatch.data.local.SourceReadIssue
 import io.github.onlinemo.meloxwatch.model.LocalLocationReference
 import io.github.onlinemo.meloxwatch.data.fileoperations.FileOperationKind
 import androidx.compose.ui.platform.LocalConfiguration
@@ -71,10 +75,13 @@ import androidx.compose.ui.unit.Constraints
 import io.github.onlinemo.meloxwatch.MeloXApplication
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkLease
+import io.github.onlinemo.meloxwatch.data.artwork.ArtworkException
+import io.github.onlinemo.meloxwatch.data.artwork.ArtworkIssue
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkRefreshPhase
 import io.github.onlinemo.meloxwatch.data.library.LibraryAvailability
 import io.github.onlinemo.meloxwatch.data.library.LibraryGroupKind
 import io.github.onlinemo.meloxwatch.data.library.LibraryIssue
+import io.github.onlinemo.meloxwatch.data.library.LibraryException
 import io.github.onlinemo.meloxwatch.data.library.LibraryTrack
 import io.github.onlinemo.meloxwatch.data.library.LibraryViewToken
 import io.github.onlinemo.meloxwatch.data.themes.themeContrast
@@ -89,6 +96,7 @@ import io.github.onlinemo.meloxwatch.playback.LibraryQueueCommand
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryStatus
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryUiState
 import io.github.onlinemo.meloxwatch.ui.playlists.PlaylistEntryViewModel
+import io.github.onlinemo.meloxwatch.ui.queue.QueueArtworkPresentation
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionCapsule
 import io.github.onlinemo.meloxwatch.ui.watch.WatchReferenceCapsuleGroup
@@ -115,7 +123,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -1081,21 +1088,25 @@ private fun LocalTrackArtwork(trackKey: TrackKey, location: LocalLocationReferen
     modifier: Modifier, revision: Long, size: Dp, visible: Boolean, cornerRadius: Dp) {
     val app = LocalContext.current.applicationContext as MeloXApplication
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var lease by remember(trackKey, location, path, revision) { mutableStateOf<ArtworkLease?>(null) }
-    val retained = remember(trackKey, location, path, revision) { TrackArtworkDrawingPin() }
+    val presentation = remember(app, lifecycle, trackKey, location, path, revision) { QueueArtworkPresentation() }
     val drawing = LocalWatchPlaybackDrawing.current
     val workVisible = visible && !drawing
-    // The composition pins existing pixels before cancelling their issuing coroutine.
-    if (visible && drawing && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) retained.capture(lease)
-    else if (!visible || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || lease != null && lease !== retained.lease) retained.close()
-    DisposableEffect(retained, lifecycle) {
+    val canPresent by rememberUpdatedState(visible || drawing)
+    SideEffect { presentation.setStarted(canPresent && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    DisposableEffect(presentation, lifecycle) {
+        presentation.setStarted(canPresent && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_DESTROY) retained.close()
+            when (event) {
+                Lifecycle.Event.ON_START -> presentation.setStarted(canPresent)
+                Lifecycle.Event.ON_STOP -> presentation.setStarted(false)
+                Lifecycle.Event.ON_DESTROY -> presentation.retire()
+                else -> Unit
+            }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer); retained.close() }
+        onDispose { lifecycle.removeObserver(observer); presentation.retire() }
     }
-    LaunchedEffect(trackKey, location, path, revision, lifecycle, workVisible) {
+    LaunchedEffect(presentation, lifecycle, workVisible) {
         if (!workVisible) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var acquired: ArtworkLease? = null
@@ -1104,14 +1115,21 @@ private fun LocalTrackArtwork(trackKey: TrackKey, location: LocalLocationReferen
                 val descriptor = app.resolvePlaybackRead(trackKey, selected.locationId, selected.contentRevision)
                 acquired = app.artworks.acquire(descriptor, path)
                 currentCoroutineContext().ensureActive()
-                lease = acquired
-                awaitCancellation()
+                val candidate = acquired
+                // The displayed row owns its image independently of the temporary read admission.
+                if (candidate == null) presentation.clear()
+                else if (presentation.publish(candidate)) acquired = null
             } catch (error: CancellationException) { throw error }
-            catch (_: Exception) { /* A stable local placeholder remains available; audio never waits for artwork. */ }
-            finally { if (lease === acquired) lease = null; acquired?.close() }
+            catch (error: Exception) {
+                val busy = error is ArtworkException && error.issue == ArtworkIssue.BUSY ||
+                    error is LibraryException && error.issue == LibraryIssue.BUSY ||
+                    error is SourceReadException && error.issue == SourceReadIssue.BUSY
+                if (!busy) presentation.clear()
+            }
+            finally { acquired?.close() }
         }
     }
-    val display = lease ?: retained.lease
+    val display = presentation.lease
     val description = stringResource(R.string.library_artwork, title)
     Box(modifier.size(size).clip(RoundedCornerShape(cornerRadius)).watchPlaybackArtwork(display, workVisible)
         .watchHeaderBackdropChanges().background(LocalWatchThemeColors.current.raised)
@@ -1120,25 +1138,6 @@ private fun LocalTrackArtwork(trackKey: TrackKey, location: LocalLocationReferen
         if (image == null) io.github.onlinemo.meloxwatch.ui.watch.WatchSymbol(WatchGlyph.MUSIC,
             LocalWatchThemeColors.current.text, Modifier.size(size * 0.42f))
         else Image(image.asImageBitmap(), contentDescription = null, modifier = Modifier.size(size), contentScale = ContentScale.Crop)
-    }
-}
-
-/** One additional pin retains decoded pixels; it never owns a reader, decoder or second bitmap. */
-private class TrackArtworkDrawingPin : AutoCloseable {
-    var lease by mutableStateOf<ArtworkLease?>(null)
-        private set
-    private var pin: AutoCloseable? = null
-    fun capture(current: ArtworkLease?) {
-        if (current == null || current === lease) return
-        val next = current.retain() ?: return
-        close()
-        lease = current
-        pin = next
-    }
-    override fun close() {
-        lease = null
-        pin?.close()
-        pin = null
     }
 }
 
