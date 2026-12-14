@@ -31,6 +31,8 @@ import io.github.onlinemo.meloxwatch.playback.PlaylistQueueAction
 import io.github.onlinemo.meloxwatch.playback.PlaylistQueueCommand
 import io.github.onlinemo.meloxwatch.playback.PlaylistQueueSelection
 import io.github.onlinemo.meloxwatch.playback.verifyPlaylistQueueResolutions
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -77,19 +79,111 @@ class PlaylistsViewModel(
     private var latestLibrary: LibraryOverview? = null
     private var favoriteRetry: PlaylistMutationRequest? = null
     private var pendingExportOperation: String? = null
+    private data class BackPaneKey(val screen: PlaylistScreen, val playlistId: String?, val memberId: String?,
+        val purpose: String?, val addTarget: String?)
+    private fun backPaneKey(state: PlaylistUiState = mutableState.value): BackPaneKey = BackPaneKey(state.screen,
+        when (state.screen) { PlaylistScreen.CATALOG, PlaylistScreen.ADD_TARGETS, PlaylistScreen.ADD_CONFIRM -> null
+            else -> state.playlistId },
+        when (state.screen) { PlaylistScreen.MEMBER, PlaylistScreen.MOVE, PlaylistScreen.REMOVE -> state.selected?.member?.memberId
+            else -> null },
+        when (state.screen) { PlaylistScreen.NAME -> state.nameDraft?.purpose?.name
+            PlaylistScreen.FOLDER -> state.folderDraft?.purpose?.name; else -> null },
+        state.addDraft?.target?.playlistId.takeIf { state.screen == PlaylistScreen.ADD_CONFIRM })
+    private fun backParentKey(state: PlaylistUiState): BackPaneKey = when (state.screen) {
+        PlaylistScreen.ADD_CONFIRM -> BackPaneKey(PlaylistScreen.ADD_TARGETS, null, null, null, null)
+        PlaylistScreen.DETAILS, PlaylistScreen.ADD_TARGETS -> BackPaneKey(PlaylistScreen.CATALOG, null, null, null, null)
+        else -> BackPaneKey(if (state.playlistId == null) PlaylistScreen.CATALOG else PlaylistScreen.DETAILS,
+            state.playlistId, null, null, null)
+    }
+    private var lastBackPaneKey = backPaneKey()
+    private var backPaneToken: Any = Any()
+    private var preparedBackVisit: ProbePaneVisit? = null
+    private var backNavigation: ProbePaneNavigationCapture? = null
+    private var backBinding = Any()
+    private var pendingBackCapture: Any? = null
+    private var bypassBackCapture = false
+    private var retainedEdgeBackPane = false
+    internal val backPreviewPane: ProbePaneVisit get() {
+        // Paging and edits retain the visit; only logical navigation adopts a prepared token.
+        val key = backPaneKey()
+        val prepared = preparedBackVisit?.takeIf { it.key == key }
+        if (key != lastBackPaneKey || prepared != null) {
+            lastBackPaneKey = key
+            backPaneToken = prepared?.token ?: Any()
+            if (prepared != null) preparedBackVisit = null
+        }
+        return ProbePaneVisit(key, backPaneToken)
+    }
+    internal fun bindBackPreviewNavigation(capture: ProbePaneNavigationCapture): AutoCloseable {
+        val binding = Any()
+        backBinding = binding
+        backNavigation = capture
+        pendingBackCapture = null
+        return AutoCloseable { if (backBinding === binding) { backNavigation = null; pendingBackCapture = null; backBinding = Any() } }
+    }
+    private fun captureBackEntry(targetKey: Any, parentKey: Any, action: () -> Unit): Boolean {
+        if (!visible || bypassBackCapture) return false
+        val from = backPreviewPane
+        if (from.key == targetKey) return false
+        if (pendingBackCapture != null) return true
+        val capture = backNavigation ?: return false
+        val target = ProbePaneVisit(targetKey, Any())
+        val pending = Any()
+        val binding = backBinding
+        val visibility = visibilityGeneration
+        val generation = pageGeneration
+        pendingBackCapture = pending
+        val deferred = capture.beforeEnter(from, target, parentKey,
+            onRejected = { if (pendingBackCapture === pending) pendingBackCapture = null }) {
+            if (pendingBackCapture === pending) {
+                pendingBackCapture = null
+                if (visible && backBinding === binding && backNavigation === capture && visibilityGeneration == visibility &&
+                    pageGeneration == generation && backPreviewPane == from) {
+                    bypassBackCapture = true
+                    preparedBackVisit = target
+                    try { action() } finally { backPreviewPane; preparedBackVisit = null; bypassBackCapture = false }
+                }
+            }
+        }
+        if (deferred || pendingBackCapture !== pending) return true
+        pendingBackCapture = null
+        return false
+    }
+    private fun captureBackEntry(state: PlaylistUiState, action: () -> Unit): Boolean =
+        captureBackEntry(backPaneKey(state), backParentKey(state), action)
+    private fun returnedBackPane(from: ProbePaneVisit) {
+        pendingBackCapture = null
+        if (!visible && retainedEdgeBackPane && active?.playlist?.snapshot?.playlistId != mutableState.value.playlistId) {
+            retainedEdgeBackPane = false
+            pageGeneration += 1L
+            sessionJob?.cancel()
+            active = null
+        }
+        val target = backPreviewPane
+        if (target.key != from.key) backNavigation?.returned(from, target)
+    }
 
     fun onVisible() {
         if (visible) return
-        restoreHiddenMoveDraft()
+        val resumeSession = retainedEdgeBackPane && active?.scope != null && active?.generation == pageGeneration
+        retainedEdgeBackPane = false
+        if (!resumeSession) restoreHiddenMoveDraft()
         visible = true
         val generation = ++visibilityGeneration
+        if (resumeSession) {
+            val owned = checkNotNull(active)
+            owned.playlist?.snapshot?.playlistId?.let { observePlaylist(owned, it) }
+            mutableState.value.selected?.takeIf { mutableState.value.screen == PlaylistScreen.MEMBER }?.let(::selectMember)
+        }
         observerJob = scope.launch {
             try {
-                playlists.initialize()
-                val initializedLibrary = library.initialize()
+                val initializedLibrary = if (resumeSession) latestLibrary else {
+                    playlists.initialize()
+                    library.initialize()
+                }
                 if (!isVisible(generation)) return@launch
                 latestLibrary = initializedLibrary
-                startSession(mutableState.value.playlistId)
+                if (!resumeSession) startSession(mutableState.value.playlistId)
                 coroutineScope {
                     launch {
                         playlists.observeOverview().collect { overview ->
@@ -120,16 +214,27 @@ class PlaylistsViewModel(
         }
     }
 
-    fun onHidden() {
+    fun onHidden(retainEdgeBack: Boolean = false) {
+        retainedEdgeBackPane = retainEdgeBack
+        pendingBackCapture = null
         visible = false
         visibilityGeneration += 1L
-        pageGeneration += 1L
+        if (!retainEdgeBack) pageGeneration += 1L
         observerJob?.cancel()
         observerJob = null
-        sessionJob?.cancel()
-        active = null
+        if (retainEdgeBack) {
+            // The admitted drag keeps an idle snapshot; observers and work cannot run hidden.
+            active?.work?.cancel()
+            active?.favoriteObserver?.cancel()
+            active?.playlistObserver?.cancel()
+        } else {
+            sessionJob?.cancel()
+            active = null
+        }
         favoriteRetry = null
-        mutableState.update { state -> state.copy(loading = false, saving = false, favoritePending = false, playPending = false,
+        mutableState.update { state -> if (retainEdgeBack) state.copy(
+            loading = false, saving = false, favoritePending = false, playPending = false)
+            else state.copy(loading = false, saving = false, favoritePending = false, playPending = false,
             selected = null, favorite = null, playDraft = null, moveDraft = null, removeDraft = null, deleteDraft = null,
             screen = if (state.screen in setOf(PlaylistScreen.MEMBER, PlaylistScreen.MOVE, PlaylistScreen.REMOVE, PlaylistScreen.DELETE))
                 PlaylistScreen.DETAILS else state.screen,
@@ -158,20 +263,24 @@ class PlaylistsViewModel(
 
     fun showCatalog() {
         if (mutableState.value.saving) return
+        val from = backPreviewPane
         pendingExportOperation = null
         clearSavedDraft()
         mutableState.value = PlaylistUiState(overview = mutableState.value.overview)
         saved[PLAYLIST_ID] = null
         startSession(null)
+        returnedBackPane(from)
     }
 
     fun openPlaylist(snapshot: PlaylistSnapshot) {
         if (!visible || mutableState.value.loading || mutableState.value.saving) return
+        if (captureBackEntry(PlaylistUiState(screen = PlaylistScreen.DETAILS, playlistId = snapshot.playlistId)) { openPlaylist(snapshot) }) return
         openDetails(snapshot.playlistId, snapshot)
     }
 
     fun openFavorites() {
         if (!visible || mutableState.value.saving) return
+        if (captureBackEntry(PlaylistUiState(screen = PlaylistScreen.DETAILS, playlistId = PlaylistLimits.FAVORITES_ID), ::openFavorites)) return
         openDetails(PlaylistLimits.FAVORITES_ID)
     }
 
@@ -212,6 +321,7 @@ class PlaylistsViewModel(
         val owned = currentSession() ?: return
         val state = mutableState.value
         if (!state.canUseView || state.rows.none { it.member == row.member }) return
+        if (captureBackEntry(state.copy(screen = PlaylistScreen.MEMBER, selected = row)) { selectMember(row) }) return
         owned.favoriteObserver?.cancel()
         favoriteRetry = null
         mutableState.update { it.copy(screen = PlaylistScreen.MEMBER, selected = row, favorite = null, issue = null,
@@ -233,6 +343,7 @@ class PlaylistsViewModel(
 
     fun returnToDetails() {
         if (mutableState.value.saving) return
+        val from = backPreviewPane
         pendingExportOperation = null
         active?.favoriteObserver?.cancel()
         active?.favoriteObserver = null
@@ -242,6 +353,7 @@ class PlaylistsViewModel(
             removeDraft = null, moveDraft = null, folderDraft = null, keywordDraft = null, importDraft = null,
             importPage = null, exportDraft = null, playDraft = null, selected = null, favorite = null,
             favoritePending = false, previewStale = false, issue = null) }
+        returnedBackPane(from)
         val owned = currentSession() ?: return
         runWork(owned) { closePreviews(owned) }
     }
@@ -254,6 +366,8 @@ class PlaylistsViewModel(
         if (currentSession() == null || state.saving || state.loading) return
         val snapshot = state.view?.snapshot
         if (purpose == PlaylistNamePurpose.RENAME && (!state.canUseView || snapshot?.kind == PlaylistKind.FAVORITES)) return
+        val target = BackPaneKey(PlaylistScreen.NAME, state.playlistId, null, purpose.name, null)
+        if (captureBackEntry(target, backParentKey(state.copy(screen = PlaylistScreen.NAME))) { beginName(purpose) }) return
         val draft = PlaylistNameDraft(newId(), if (purpose == PlaylistNamePurpose.RENAME) checkNotNull(snapshot).playlistId else newId(),
             if (purpose == PlaylistNamePurpose.RENAME) checkNotNull(snapshot).revision else 0L,
             if (purpose == PlaylistNamePurpose.RENAME) checkNotNull(snapshot).name else "", purpose)
@@ -292,6 +406,7 @@ class PlaylistsViewModel(
         val state = mutableState.value
         val view = state.view ?: return
         if (!state.canUseView || view.snapshot.kind == PlaylistKind.FAVORITES) return
+        if (captureBackEntry(state.copy(screen = PlaylistScreen.DELETE), ::beginDelete)) return
         mutableState.update { it.copy(screen = PlaylistScreen.DELETE,
             deleteDraft = PlaylistDeleteDraft(newId(), view.snapshot.playlistId, view.snapshot.revision), issue = null) }
     }
@@ -310,6 +425,7 @@ class PlaylistsViewModel(
         val state = mutableState.value
         val member = state.selected?.member ?: return
         if (!state.canEditMembers) return
+        if (captureBackEntry(state.copy(screen = PlaylistScreen.REMOVE), ::beginRemove)) return
         mutableState.update { it.copy(screen = PlaylistScreen.REMOVE,
             removeDraft = PlaylistRemoveDraft(newId(), member.memberId, checkNotNull(state.view).snapshot.revision), issue = null) }
     }
@@ -332,6 +448,7 @@ class PlaylistsViewModel(
         val selected = state.selected ?: return
         val member = selected.member
         if (!state.canMoveMembers) return
+        if (captureBackEntry(state.copy(screen = PlaylistScreen.MOVE), ::beginMove)) return
         val snapshot = checkNotNull(state.view).snapshot
         val draft = PlaylistMoveDraft(newId(), member.memberId, member.ordinal, (member.ordinal + 1L).toString(),
             snapshot.revision, snapshot.playlistId, selected.title)
@@ -469,6 +586,9 @@ class PlaylistsViewModel(
 
     fun beginFolderCreate() {
         if (currentSession() == null || mutableState.value.loading || mutableState.value.saving) return
+        val state = mutableState.value
+        if (captureBackEntry(BackPaneKey(PlaylistScreen.FOLDER, state.playlistId, null, FolderPlaylistPurpose.CREATE.name, null),
+            backParentKey(state.copy(screen = PlaylistScreen.FOLDER)), ::beginFolderCreate)) return
         val id = newId()
         val name = PlaylistNameDraft(newId(), id, 0L, "", PlaylistNamePurpose.FOLDER)
         mutableState.update { it.copy(screen = PlaylistScreen.FOLDER, nameDraft = name,
@@ -484,6 +604,8 @@ class PlaylistsViewModel(
         val view = state.view ?: return
         val binding = view.snapshot.folderBinding ?: return
         if (!state.canUseView || view.snapshot.kind != PlaylistKind.FOLDER) return
+        if (captureBackEntry(BackPaneKey(PlaylistScreen.FOLDER, state.playlistId, null, purpose.name, null),
+            backParentKey(state.copy(screen = PlaylistScreen.FOLDER))) { beginFolderUpdate(purpose) }) return
         mutableState.update { it.copy(screen = PlaylistScreen.FOLDER, nameDraft = null, issue = null,
             folderDraft = PlaylistFolderDraft(newId(), purpose, view.snapshot.playlistId, view.snapshot.revision,
                 if (purpose == FolderPlaylistPurpose.SYNCHRONIZE) PlaylistFolderChoice(binding, null) else null)) }
@@ -545,6 +667,7 @@ class PlaylistsViewModel(
 
     fun beginKeywordCreate() {
         if (currentSession() == null || mutableState.value.loading || mutableState.value.saving) return
+        if (captureBackEntry(mutableState.value.copy(screen = PlaylistScreen.KEYWORD), ::beginKeywordCreate)) return
         val name = PlaylistNameDraft(newId(), newId(), 0L, "", PlaylistNamePurpose.KEYWORD)
         mutableState.update { it.copy(screen = PlaylistScreen.KEYWORD, nameDraft = name,
             keywordDraft = PlaylistKeywordDraft(), issue = null) }
@@ -632,12 +755,16 @@ class PlaylistsViewModel(
         val state = mutableState.value
         if (state.loading || state.saving || snapshot.kind != PlaylistKind.ORDINARY || active?.addSelection == null) return
         if (state.catalogPage?.playlists?.none { it == snapshot } != false) return
+        if (captureBackEntry(BackPaneKey(PlaylistScreen.ADD_CONFIRM, null, null, null, snapshot.playlistId),
+            backParentKey(state.copy(screen = PlaylistScreen.ADD_CONFIRM))) { chooseAddTarget(snapshot) }) return
         mutableState.update { it.copy(screen = PlaylistScreen.ADD_CONFIRM, addDraft = PlaylistAddDraft(newId(), snapshot), issue = null) }
     }
 
     fun returnToAddTargets() {
         if (mutableState.value.saving) return
+        val from = backPreviewPane
         mutableState.update { it.copy(screen = PlaylistScreen.ADD_TARGETS, addDraft = null, issue = null) }
+        returnedBackPane(from)
     }
 
     fun confirmAdd() {
@@ -761,6 +888,7 @@ class PlaylistsViewModel(
     fun beginExport(format: PlaylistTransferFormat, encoding: PlaylistTransferEncoding = PlaylistTransferEncoding.UTF8) {
         val state = mutableState.value
         if (!state.canUseView || (format != PlaylistTransferFormat.M3U && encoding != PlaylistTransferEncoding.UTF8)) return
+        if (captureBackEntry(state.copy(screen = PlaylistScreen.EXPORT)) { beginExport(format, encoding) }) return
         val view = checkNotNull(state.view)
         val catalog = checkNotNull(state.catalog)
         pendingExportOperation = null
@@ -842,12 +970,7 @@ class PlaylistsViewModel(
                         val lastStart = ((checkNotNull(owned.playlist).snapshot.memberCount - 1L).coerceAtLeast(0L) /
                             PlaylistLimits.PAGE_SIZE) * PlaylistLimits.PAGE_SIZE
                         readMemberPage(owned, mutableState.value.pageStart.coerceAtMost(lastStart))
-                        launch {
-                            playlists.observePlaylist(playlistId).collect { snapshot ->
-                                if (current(owned)) mutableState.update { state -> state.copy(hasNewData = state.hasNewData ||
-                                    snapshot != owned.playlist?.snapshot) }
-                            }
-                        }
+                        observePlaylist(owned, playlistId)
                     }
                     if (mutableState.value.screen == PlaylistScreen.IMPORT && mutableState.value.importDraft?.document != null) {
                         readImportPreview(owned)
@@ -884,6 +1007,16 @@ class PlaylistsViewModel(
         if (page.view != view || page.playlists.size > PlaylistLimits.PAGE_SIZE) throw PlaylistException(PlaylistIssue.SOURCE_CHANGED)
         if (current(owned)) mutableState.update { it.copy(catalogPage = page, view = null, catalog = null, memberPage = null,
             rows = emptyList(), loading = false, showingPreviousData = false, issue = null) }
+    }
+
+    private fun observePlaylist(owned: VisiblePlaylistSession, playlistId: String) {
+        owned.playlistObserver?.cancel()
+        owned.playlistObserver = checkNotNull(owned.scope).launch {
+            playlists.observePlaylist(playlistId).collect { snapshot ->
+                if (current(owned)) mutableState.update { state -> state.copy(hasNewData = state.hasNewData ||
+                    snapshot != owned.playlist?.snapshot) }
+            }
+        }
     }
 
     private suspend fun readMemberPage(owned: VisiblePlaylistSession, offset: Long) {
@@ -1190,6 +1323,7 @@ class PlaylistsViewModel(
         var scope: CoroutineScope? = null
         var work: Job? = null
         var favoriteObserver: Job? = null
+        var playlistObserver: Job? = null
         var catalog: PlaylistCatalogView? = null
         var playlist: PlaylistViewToken? = null
         var library: io.github.onlinemo.meloxwatch.data.library.LibraryViewToken? = null
