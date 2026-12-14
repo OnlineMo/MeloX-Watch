@@ -28,6 +28,8 @@ import io.github.onlinemo.meloxwatch.model.ScreenShape
 import io.github.onlinemo.meloxwatch.model.SongTapPolicy
 import io.github.onlinemo.meloxwatch.model.UserPreferences
 import io.github.onlinemo.meloxwatch.model.UserPreferencesDraft
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -118,6 +120,27 @@ class PreferencesViewModel(
     private var mutationJob: Job? = null
     private var pickerReturnJob: Job? = null
     private var editorGeneration = Any()
+    private data class BackPaneKey(val picker: PreferencesPicker?)
+    private var backPaneVisit: Any = Any()
+    private var backNavigation: ProbePaneNavigationCapture? = null
+    private var backNavigationBinding = Any()
+    private var pendingBackCapture: Any? = null
+    internal val backPreviewPane: ProbePaneVisit get() = ProbePaneVisit(
+        BackPaneKey(_uiState.value.picker?.kind), backPaneVisit)
+
+    internal fun bindBackPreviewNavigation(capture: ProbePaneNavigationCapture): AutoCloseable {
+        val binding = Any()
+        backNavigationBinding = binding
+        backNavigation = capture
+        pendingBackCapture = null
+        return AutoCloseable {
+            if (backNavigationBinding === binding) {
+                backNavigation = null
+                pendingBackCapture = null
+                backNavigationBinding = Any()
+            }
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -132,6 +155,8 @@ class PreferencesViewModel(
     fun enterEditor() {
         if (_uiState.value.isEditing) return
         editorGeneration = Any()
+        pendingBackCapture = null
+        backPaneVisit = Any()
         updateEditor { current ->
             initializeDraft(
                 current.copy(
@@ -153,6 +178,8 @@ class PreferencesViewModel(
         pickerReturnJob?.cancel()
         pickerReturnJob = null
         editorGeneration = Any()
+        pendingBackCapture = null
+        backPaneVisit = Any()
         updateEditor { current ->
             PreferencesEditorState(
                 storage = repository.state.value,
@@ -166,18 +193,52 @@ class PreferencesViewModel(
 
     fun openPicker(kind: PreferencesPicker) {
         val current = _uiState.value
-        if (!current.canEdit || kind in setOf(PreferencesPicker.ROTARY_ACTION, PreferencesPicker.ROTARY_DIRECTION) &&
-            current.draft?.controls?.rotaryEnabled != true) return
+        if (!canOpenPicker(current, kind) || pendingBackCapture != null) return
+        val picker = PreferencesPickerTicket(kind)
+        val from = backPreviewPane
+        val target = ProbePaneVisit(BackPaneKey(kind), picker)
+        val capture = backNavigation
+        if (capture != null && from.key != target.key) {
+            val pending = Any()
+            val generation = editorGeneration
+            val binding = backNavigationBinding
+            pendingBackCapture = pending
+            val deferred = capture.beforeEnter(from, target, BackPaneKey(null),
+                onRejected = { if (pendingBackCapture === pending) pendingBackCapture = null }) {
+                if (pendingBackCapture === pending) {
+                    pendingBackCapture = null
+                    if (backNavigationBinding === binding && backNavigation === capture &&
+                        editorGeneration === generation && backPreviewPane == from &&
+                        canOpenPicker(_uiState.value, kind)) openPickerActual(picker)
+                }
+            }
+            if (deferred || pendingBackCapture !== pending) return
+            pendingBackCapture = null
+        }
+        openPickerActual(picker)
+    }
+
+    private fun canOpenPicker(current: PreferencesEditorState, kind: PreferencesPicker): Boolean =
+        current.canEdit && (kind !in setOf(PreferencesPicker.ROTARY_ACTION, PreferencesPicker.ROTARY_DIRECTION) ||
+            current.draft?.controls?.rotaryEnabled == true)
+
+    private fun openPickerActual(picker: PreferencesPickerTicket) {
+        pendingBackCapture = null
         pickerReturnJob?.cancel()
         pickerReturnJob = null
-        updateEditor { it.copy(picker = PreferencesPickerTicket(kind), feedback = null) }
+        backPaneVisit = picker
+        updateEditor { it.copy(picker = picker, feedback = null) }
     }
 
     fun closePicker(expected: PreferencesPickerTicket? = _uiState.value.picker) {
         if (expected == null || _uiState.value.picker !== expected) return
+        val from = backPreviewPane
+        pendingBackCapture = null
         pickerReturnJob?.cancel()
         pickerReturnJob = null
+        backPaneVisit = Any()
         updateEditor { it.copy(picker = null) }
+        backNavigation?.returned(from, backPreviewPane)
     }
 
     fun confirmPicker(ticket: PreferencesPickerTicket, change: () -> Unit) {
@@ -328,6 +389,7 @@ class PreferencesViewModel(
         val current = _uiState.value
         val storage = repository.state.value as? PreferencesState.Ready ?: return
         if (!current.isEditing || current.isSaving) return
+        pendingBackCapture = null
         updateEditor {
             current.copy(
                 storage = storage,
@@ -640,6 +702,7 @@ class PreferencesViewModel(
     private fun updateEditor(transform: (PreferencesEditorState) -> PreferencesEditorState) {
         _uiState.update(transform)
         val current = _uiState.value
+        if (!current.canEdit) pendingBackCapture = null
         savedStateHandle[KEY_ACTIVE] = current.isEditing
         val draft = current.draft
         if (current.isEditing && draft != null && current.baseRevision != null) {
