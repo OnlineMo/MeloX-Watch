@@ -37,6 +37,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchCheckRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchReferenceField
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
@@ -370,7 +371,7 @@ private fun PlaylistKeywordEditor(state: PlaylistUiState, model: PlaylistsViewMo
     val draft = state.keywordDraft ?: return
     PlaylistText(stringResource(R.string.playlist_create_keyword), primary = true)
     PlaylistNameField(state.nameDraft?.name.orEmpty(), !state.saving, model::changeName, model::previewKeyword)
-    PlaylistInput(draft.keyword, stringResource(R.string.playlist_keyword), !state.saving, KeyboardType.Text,
+    PlaylistReferenceField(draft.keyword, stringResource(R.string.playlist_keyword), !state.saving,
         model::changeKeyword, model::previewKeyword)
     PlaylistText(stringResource(R.string.playlist_keyword_explanation))
     PlaylistButton(stringResource(R.string.playlist_preview_matches), !state.loading && !state.saving, model::previewKeyword)
@@ -485,7 +486,19 @@ private fun playlistKindText(kind: PlaylistKind): Int = when (kind) {
 
 @Composable
 private fun PlaylistNameField(name: String, enabled: Boolean, change: (String) -> Unit, done: () -> Unit) {
-    PlaylistInput(name, stringResource(R.string.playlist_name), enabled, KeyboardType.Text, change, done)
+    PlaylistReferenceField(name, stringResource(R.string.playlist_name), enabled, change, done)
+}
+
+@Composable
+private fun PlaylistReferenceField(value: String, label: String, enabled: Boolean,
+    change: (String) -> Unit, done: () -> Unit) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    WatchReferenceField(label, value, enabled, change, singleLine = false,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = {
+            keyboard?.hide()
+            done()
+        }), maxLines = Int.MAX_VALUE)
 }
 
 @Composable
