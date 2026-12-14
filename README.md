@@ -8,12 +8,12 @@
 
 其余逐项验收按社区待办继续推进，报告从 Fork 提交到 `contribution` 并经维护者审查。原128项功能和256项案例完整保留；社区交接与实验预览不等于完整版本已通过。
 
-ARM Release 实验预览 `preview-0.0.2` 已发布，提供以下两个固定手表 APK 下载入口；按设备实际支持的 ABI 选择：
+ARM Release 实验预览 `preview-0.0.3` 已发布，提供以下两个固定手表 APK 下载入口；按设备实际支持的 ABI 选择：
 
-- [ARM64（arm64-v8a）手表 APK](https://github.com/OnlineMo/MeloX-Watch/releases/download/preview-0.0.2/MeloX-Watch-arm64-v8a.apk)
-- [ARMv7（armeabi-v7a）手表 APK](https://github.com/OnlineMo/MeloX-Watch/releases/download/preview-0.0.2/MeloX-Watch-armeabi-v7a.apk)
+- [ARM64（arm64-v8a）手表 APK](https://github.com/OnlineMo/MeloX-Watch/releases/download/preview-0.0.3/MeloX-Watch-arm64-v8a.apk)
+- [ARMv7（armeabi-v7a）手表 APK](https://github.com/OnlineMo/MeloX-Watch/releases/download/preview-0.0.3/MeloX-Watch-armeabi-v7a.apk)
 
-手机伴侣 APK 不公开，[手机临时 Web 界面](https://onlinemo.github.io/MeloX-Watch/companion/)继续提供预览入口。[历史 Debug 预览](https://github.com/OnlineMo/MeloX-Watch/releases/tag/preview-0.0.1)保留。实验预览与完整首版、真机验收分别记录，详见 [TEST-PREVIEW-02](docs/governance/TEST-PREVIEW-02.md)。
+手机伴侣 APK 不公开，[手机临时 Web 界面](https://onlinemo.github.io/MeloX-Watch/companion/)继续提供预览入口。[历史 Debug 预览](https://github.com/OnlineMo/MeloX-Watch/releases/tag/preview-0.0.1)保留。实验预览与完整首版、真机验收分别记录，详见 [TEST-PREVIEW-03](docs/governance/TEST-PREVIEW-03.md)。
 
 OPPO Watch X2 作为首个真机测试基准。兼容性按实际 API/ABI、窗口形状与输入能力验证，清单分别记录设计目标、模拟验证和真机验收结果；其他设备的支持结论以对应测试为准。
 
