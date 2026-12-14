@@ -103,6 +103,8 @@ class PlaylistsViewModel(
     private var pendingBackCapture: Any? = null
     private var bypassBackCapture = false
     private var retainedEdgeBackPane = false
+    internal val backPreviewBlocked: Boolean get() = active?.work?.isActive == true ||
+        mutableState.value.let { it.loading || it.saving || it.favoritePending || it.playPending }
     internal val backPreviewPane: ProbePaneVisit get() {
         // Paging and edits retain the visit; only logical navigation adopts a prepared token.
         val key = backPaneKey()

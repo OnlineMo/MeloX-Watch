@@ -218,6 +218,10 @@ class PlaylistEntryViewModel(
     private var pendingBackCapture: Any? = null
     private var bypassBackCapture = false
     private var retainedEdgeBackPane = false
+    internal val backPreviewBlocked: Boolean get() = chooser?.work?.isActive == true || referenceWork?.isActive == true ||
+        flight != null || documentJob?.isActive == true || documentCleanup?.isActive == true || cleanupJob?.isActive == true ||
+        addJob?.isActive == true || mutableState.value.let { it.loading || it.saving || it.addPreparing ||
+            it.pickerPending || it.documentRequest != null }
     internal val backPreviewPane: ProbePaneVisit get() {
         val key = backPaneKey()
         val prepared = preparedBackVisit?.takeIf { it.key == key }
