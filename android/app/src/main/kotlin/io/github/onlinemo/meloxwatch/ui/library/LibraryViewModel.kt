@@ -854,11 +854,13 @@ class LibraryViewModel internal constructor(
             mutableNavigation.value.retire()
             // Distinct owners preserve a leave/reenter even when StateFlow coalesces both screens.
             mutableNavigation.value = LibraryNavigationOwner()
-            mutableState.value = next.copy(groupPageOwner = mutableNavigation.value.takeIf {
+            val published = next.copy(groupPageOwner = mutableNavigation.value.takeIf {
                 next.groupPage?.view == view && next.groupPage != null && next.groupPageKind == groupKind(next)
             })
-            val key = backPaneKey(mutableState.value)
+            val key = backPaneKey(published)
+            // Synchronous readers of this emission must see the prepared visit, never a temporary token.
             backPane = acceptedBackEntry?.takeIf { it.key == key } ?: ProbePaneVisit(key, Any())
+            mutableState.value = published
             if (returningBackPreview != 0 && previousPane.key != key)
                 backCapture?.takeIf { it.open }?.capture?.returned(previousPane, backPane)
             return

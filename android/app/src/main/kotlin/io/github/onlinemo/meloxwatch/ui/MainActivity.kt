@@ -421,6 +421,7 @@ class MainActivity : ComponentActivity() {
     private var backPreviewContext: Any? = null
     private var backPreviewCapture: Job? = null
     private val backPaneReaders = HashMap<ProbePage, () -> ProbePaneVisit>()
+    private val settledBackPanes = HashMap<ProbePage, Pair<ProbePaneVisit?, Boolean>>()
     private val backPaneBindings = ArrayList<AutoCloseable>()
     private class BackCaptureAction(
         val save: (androidx.compose.ui.graphics.ImageBitmap, io.github.onlinemo.meloxwatch.ui.watch.WatchListAnchor?) -> Boolean,
@@ -446,6 +447,7 @@ class MainActivity : ComponentActivity() {
         edgeBackReturnedPane = null
         edgeBackCompletedPane = null
         lastPaneReturn = null
+        settledBackPanes.clear()
         backPreviewContext = null
         backPreviews.setContext(null)
         liveListAnchor = null
@@ -468,6 +470,7 @@ class MainActivity : ComponentActivity() {
             window.displayState.value != WatchDisplayState.ACTIVE || probeViewModel.uiState.value.page != from) return false
         val pane = backPaneReaders[from]?.invoke()
         if (expectedPane != null && pane != expectedPane) return true.also { action.onRejected() }
+        if (!isCurrentPaneSettled(from)) return true.also { action.resume() }
         // A preview is an aid to continuous gestures; it cannot disable a normal business entry.
         val source = backPreviewSource ?: return true.also { action.resume() }
         val context = backPreviewContext ?: return true.also { action.resume() }
@@ -538,7 +541,31 @@ class MainActivity : ComponentActivity() {
         backPaneReaders[page] = read
         backPaneBindings.add(bind(paneNavigation(page)))
     }
+    private enum class BackPaneOwner { ONLINE, PLAYLISTS, PLAYLIST_ENTRY }
+    private data class OwnedBackPaneKey(val owner: BackPaneOwner, val key: Any)
+    private fun ownedPane(owner: BackPaneOwner, pane: ProbePaneVisit) =
+        ProbePaneVisit(OwnedBackPaneKey(owner, pane.key), pane.token)
+    private fun bindMappedPaneNavigation(page: () -> ProbePage,
+        mapVisit: (ProbePaneVisit) -> ProbePaneVisit, mapKey: (Any) -> Any,
+        bind: (ProbePaneNavigationCapture) -> AutoCloseable) {
+        backPaneBindings.add(bind(object : ProbePaneNavigationCapture {
+            override fun beforeEnter(from: ProbePaneVisit, target: ProbePaneVisit, parentKey: Any,
+                onRejected: () -> Unit, resume: () -> Unit): Boolean {
+                val actualFrom = mapVisit(from)
+                val actualTarget = mapVisit(target)
+                // Multiple models may render one shared root; changing its data is not a Back entry.
+                if (actualFrom.key == actualTarget.key) return false
+                return paneNavigation(page()).beforeEnter(actualFrom, actualTarget, mapKey(parentKey), onRejected, resume)
+            }
+            override fun returned(from: ProbePaneVisit, target: ProbePaneVisit) {
+                paneNavigation(page()).returned(mapVisit(from), mapVisit(target))
+            }
+        }))
+    }
     internal fun currentBackPane(page: ProbePage): ProbePaneVisit? = backPaneReaders[page]?.invoke()
+    internal fun isCurrentPaneSettled(page: ProbePage): Boolean = settledBackPanes[page]?.let {
+        it.first == currentBackPane(page) && it.second
+    } ?: true
     internal fun localPaneNavigation(page: ProbePage): ProbePaneNavigationCapture = paneNavigation(page)
     internal fun bindBackPaneReader(page: ProbePage, read: () -> ProbePaneVisit): AutoCloseable {
         backPaneReaders[page] = read
@@ -583,6 +610,10 @@ class MainActivity : ComponentActivity() {
         if (probeViewModel.uiState.value.page == page) backPreviews.notePane(page, pane)
         if (page == ProbePage.APPEARANCE && pane != "language" && probeViewModel.uiState.value.page == page)
             backPreviews.rebindOuterPane(page, pane)
+        if (page == ProbePage.SEARCH && pane in setOf(OnlineScreen.HOME, OnlineScreen.SEARCH, OnlineScreen.CATALOG) ||
+            page == ProbePage.BACKUP && pane == BackupUiPage.HOME) {
+            if (probeViewModel.uiState.value.page == page) backPreviews.rebindOuterPane(page, pane)
+        }
     }
     private var consumingWakeTouch = false
     private var toastPresentation: WatchToastPresentation? = null
@@ -600,6 +631,8 @@ class MainActivity : ComponentActivity() {
     internal fun isPaneReturning(page: ProbePage, from: ProbePaneVisit?, to: ProbePaneVisit?): Boolean =
         lastPaneReturn?.let { it.page == page && it.from == from && it.target == to } == true
     internal fun paneNavigationSettled(page: ProbePage, pane: ProbePaneVisit?, settled: Boolean) {
+        if (probeViewModel.uiState.value.page == page && currentBackPane(page) == pane)
+            settledBackPanes[page] = pane to settled
         if (settled && edgeBackCompletedPane?.let { it.page == page && it.target == pane } == true)
             edgeBackCompletedPane = null
         if (settled && lastPaneReturn?.let { it.page == page && it.target == pane } == true) lastPaneReturn = null
@@ -610,6 +643,11 @@ class MainActivity : ComponentActivity() {
     internal val edgeBackInProgress: Boolean get() = edgeBackAdmission?.isInProgress == true
     internal val edgeBackAvailable: Boolean get() = edgeBackAdmission?.available == true
     internal val edgeBackOffsetPx: Float get() = edgeBackAdmission?.offsetPx ?: 0f
+    internal fun retainsPageBack(page: ProbePage): Boolean = edgeBackInProgress &&
+        probeViewModel.uiState.value.page == page && featureForeground &&
+        uiPresentationBinding?.isCurrent == true && watchWindowRuntime?.visibility?.value?.visible == true &&
+        watchWindowRuntime?.displayState?.value == WatchDisplayState.ACTIVE
+    internal fun retainsPlaylistBack(): Boolean = retainsPageBack(ProbePage.PLAYLISTS)
     internal val edgeBackUiEpoch: Any get() = edgeBackAdmission?.uiEpoch ?: initialEdgeUiEpoch
     private var uiPresentationBinding: ProbeUiPresentation.Binding? = null
     private var transferPresentationBinding: AutoCloseable? = null
@@ -820,6 +858,31 @@ class MainActivity : ComponentActivity() {
         ProbePage.entries.filter { it.isPreferencesEditorPage() }.forEach { page ->
             backPaneReaders[page] = { preferencesViewModel.backPreviewPane }
         }
+        bindPaneNavigation(ProbePage.BACKUP, { backupViewModel.backPreviewPane }, backupViewModel::bindBackPreviewNavigation)
+        bindPaneNavigation(ProbePage.QUEUE, { queueViewModel.backPreviewPane }, queueViewModel::bindBackPreviewNavigation)
+        fun onlinePage(): ProbePage = probeViewModel.uiState.value.page.takeIf {
+            it in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH)
+        } ?: ProbePage.ONLINE
+        fun mapOnline(pane: ProbePaneVisit): ProbePaneVisit =
+            if (onlinePage() == ProbePage.SEARCH && onlineViewModel.isBackPreviewSharedSearchRoot(pane.key))
+                libraryViewModel.backPreviewPane else ownedPane(BackPaneOwner.ONLINE, pane)
+        bindMappedPaneNavigation(::onlinePage, ::mapOnline,
+            { key -> if (onlinePage() == ProbePage.SEARCH && onlineViewModel.isBackPreviewSharedSearchRoot(key))
+                libraryViewModel.backPreviewPane.key else OwnedBackPaneKey(BackPaneOwner.ONLINE, key) },
+            onlineViewModel::bindBackPreviewNavigation)
+        listOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH).forEach { page ->
+            backPaneReaders[page] = { mapOnline(onlineViewModel.backPreviewPane) }
+        }
+        fun playlistsPane() = ownedPane(BackPaneOwner.PLAYLISTS, playlistsViewModel.backPreviewPane)
+        fun mapPlaylistEntry(pane: ProbePaneVisit): ProbePaneVisit =
+            if (playlistEntryViewModel.isBackPreviewRoot(pane.key)) playlistsPane()
+            else ownedPane(BackPaneOwner.PLAYLIST_ENTRY, pane)
+        bindMappedPaneNavigation({ ProbePage.PLAYLISTS }, { ownedPane(BackPaneOwner.PLAYLISTS, it) },
+            { OwnedBackPaneKey(BackPaneOwner.PLAYLISTS, it) }, playlistsViewModel::bindBackPreviewNavigation)
+        bindMappedPaneNavigation({ ProbePage.PLAYLISTS }, ::mapPlaylistEntry,
+            { key -> if (playlistEntryViewModel.isBackPreviewRoot(key)) playlistsPane().key
+                else OwnedBackPaneKey(BackPaneOwner.PLAYLIST_ENTRY, key) }, playlistEntryViewModel::bindBackPreviewNavigation)
+        backPaneReaders[ProbePage.PLAYLISTS] = { mapPlaylistEntry(playlistEntryViewModel.backPreviewPane) }
         systemDeletionPresentation = app.fileOperations.systemDeletion.bindPresentation(lifecycleScope,
             eligible = { featureForeground && exactActivity.isCurrent && exactWindow.visibility.value.visible &&
                 probeViewModel.uiState.value.page == ProbePage.LIBRARY },
@@ -1117,7 +1180,7 @@ class MainActivity : ComponentActivity() {
         val visible = contentPresented && !edgeBackInProgress
         if (::queueViewModel.isInitialized && !visible) queueViewModel.cancelDrawingReads()
         val page = probeViewModel.uiState.value.page
-        if (::queueViewModel.isInitialized && (!visible || page != ProbePage.QUEUE)) queueViewModel.discardRetiredEditor()
+        if (::queueViewModel.isInitialized && (!contentPresented || page != ProbePage.QUEUE)) queueViewModel.discardRetiredEditor()
         sourcesViewModel.notePageSelected(page == ProbePage.LIBRARY && libraryViewModel.uiState.value.screen == LibraryScreen.SOURCES ||
             page == ProbePage.SETTINGS_LIBRARY,
             libraryViewModel.navigation.value, sourcesHostPage(page))
@@ -1146,7 +1209,7 @@ class MainActivity : ComponentActivity() {
         if (::backupViewModel.isInitialized) {
             backupViewModel.setPageSelected(page == ProbePage.BACKUP)
             if (!visible || page != ProbePage.BACKUP || backupViewModel.state.value.targetPickerPending) {
-                backupViewModel.setVisible(false)
+                backupViewModel.setVisible(false, retainEdgeBack = retainsPageBack(ProbePage.BACKUP))
             }
         }
     }
@@ -1312,7 +1375,7 @@ class MainActivity : ComponentActivity() {
         val source = sourcesViewModel.uiState.value
         val lists = playlistsViewModel.uiState.value
         return when (actual.page) {
-            ProbePage.QUEUE -> queueViewModel.uiState.value.editor != null
+            ProbePage.QUEUE -> queueViewModel.uiState.value.editor?.submitted == true
             ProbePage.RADIO -> radioViewModel.state.value.confirmation != null || radioViewModel.state.value.cleanupPending
             ProbePage.ONLINE, ProbePage.LISTEN_NOW -> onlineViewModel.edgeBackBlocked
             ProbePage.SEARCH -> onlineViewModel.edgeBackBlocked || local.playDraft != null || local.playPreparing
@@ -1325,15 +1388,14 @@ class MainActivity : ComponentActivity() {
                 local.screen == LibraryScreen.SOURCES && (source.selected != null || source.importPreview != null ||
                     source.removePreview != null || source.relinkPreview != null || source.relinkUndoPreview != null ||
                     source.filterDraft != null || source.awaitingPicker || source.drainingPicker)
-            ProbePage.PLAYLISTS -> lists.screen !in setOf(PlaylistScreen.CATALOG, PlaylistScreen.DETAILS) ||
-                lists.nameDraft != null || lists.playDraft != null || lists.playPending ||
-                playlistEntryViewModel.uiState.value.screen != PlaylistPickerScreen.NONE
+            ProbePage.PLAYLISTS -> lists.playDraft != null || lists.playPending ||
+                playlistsViewModel.backPreviewBlocked || playlistEntryViewModel.backPreviewBlocked
             ProbePage.SETTINGS_LIBRARY -> source.filterDraft != null || source.awaitingPicker || source.drainingPicker
             ProbePage.HELP -> aboutViewModel.state.value.pickerRequest != null || aboutViewModel.state.value.waitingForPicker
             ProbePage.METING -> metingSettingsViewModel.state.value.draft != null || metingSettingsViewModel.state.value.deleteConfirmation ||
                 metingSettingsViewModel.state.value.report != null
             ProbePage.DSP -> dspViewModel.state.value.previewEnabled
-            ProbePage.BACKUP -> backupViewModel.state.value.page != BackupUiPage.HOME || backupViewModel.state.value.targetPickerPending ||
+            ProbePage.BACKUP -> backupViewModel.state.value.targetPickerPending ||
                 backupViewModel.state.value.pickerPending
             ProbePage.LYRICS_FONTS, ProbePage.LYRICS_ASSOCIATION, ProbePage.LYRICS_OFFSET,
                 ProbePage.LOCAL_LYRICS_LOOKUP, ProbePage.LOCAL_ARTWORK_LOOKUP -> true
@@ -1365,7 +1427,7 @@ class MainActivity : ComponentActivity() {
             { if (route == ProbePage.LIBRARY && localScreen == LibraryScreen.SOURCES || route == ProbePage.SETTINGS_LIBRARY) sourcesViewModel.onHidden() },
             { if (route == ProbePage.LIBRARY && (localHome || localScreen in setOf(LibraryScreen.HISTORY, LibraryScreen.STATISTICS)) ||
                 route == ProbePage.LISTEN_NOW && onlineViewModel.state.value.screen == OnlineScreen.HOME) listeningViewModel.onHidden() },
-            { if (route == ProbePage.PLAYLISTS) playlistsViewModel.onHidden() },
+            { if (route == ProbePage.PLAYLISTS) playlistsViewModel.onHidden(retainEdgeBack = retainsPlaylistBack()) },
             transferViewModel::visibilityChanged)
     }
 
@@ -1790,7 +1852,7 @@ private fun ProbeApp(
         val visible = edgeUiVisible && state.page == ProbePage.PLAYLISTS && windowVisibility.visible
         if (sharedReadPageCurrent() && visible) playlistsViewModel.onVisible()
         onStopOrDispose {
-            if (sharedReadWindowCurrent() && visible) playlistsViewModel.onHidden()
+            if (sharedReadWindowCurrent() && visible) playlistsViewModel.onHidden(retainEdgeBack = activity.retainsPlaylistBack())
         }
     }
     LaunchedEffect(state.page, library.screen, library.detail) {
@@ -2003,7 +2065,7 @@ private fun ProbeApp(
             }
             state.page == ProbePage.BACKUP && backup.working -> backupViewModel.cancel()
             state.page.isPreferencesEditorPage() && preferences.isSaving -> Unit
-            state.page == ProbePage.BACKUP && backup.page != BackupUiPage.HOME -> backupViewModel.home()
+            state.page == ProbePage.BACKUP && backup.page != BackupUiPage.HOME -> backupViewModel.back()
             state.page in ProbeLyricsEntryRoutes && entryState.saving -> Unit
             state.page == ProbePage.LYRICS_OFFSET -> {
                 lyricsEntryViewModel.cancelOffset()
@@ -2168,7 +2230,7 @@ private fun ProbeApp(
     val currentBackingContext by rememberUpdatedState(backingContext)
     val currentNavigationSettled by rememberUpdatedState(navigationSettled)
     // Immutable pixels may survive this app's dim/wake cycle; real Window hiding still clears them.
-    val previewContext = remember(activityBinding, edgeGeometry, edgeDensity, backingDirection,
+    val previewContext = remember(activityBinding, edgeGeometry, edgeDensity.density, backingDirection,
         backingConfiguration.isScreenRound, physicalCircle, fullWindowCircle, visualAccountRevision) { Any() }
     val currentPreviewContext by rememberUpdatedState(previewContext)
     SideEffect { if (presented && navigationSettled && !activity.edgeBackInProgress)
@@ -2362,7 +2424,7 @@ private fun ProbeApp(
                 } finally {
                     if (entryStarted) {
                         entryStarted = false
-                        playlistEntryViewModel.onHidden()
+                        playlistEntryViewModel.onHidden(retainEdgeBack = activity.retainsPlaylistBack())
                     }
                 }
             }
@@ -2426,7 +2488,7 @@ private fun ProbeApp(
                 // The target chooser retains the route and ticket while the backup controls retire.
                 // A queued result resumes only after the actual backup page is presented again.
                 backupViewModel.setVisible(selected && exactPage?.visibleNow == true && active && presented &&
-                    !backupViewModel.state.value.targetPickerPending)
+                    !backupViewModel.state.value.targetPickerPending, retainEdgeBack = activity.retainsPageBack(ProbePage.BACKUP))
             }
         }
         val entryPresentation = rememberProbeLyricsEntry(exactPage, page, lyricsEntryViewModel, viewModel)
@@ -2434,6 +2496,9 @@ private fun ProbeApp(
             val queuePanels = rememberSaveableStateHolder()
             val libraryPanels = rememberSaveableStateHolder()
             val preferencesPanels = rememberSaveableStateHolder()
+            val playlistPanels = rememberSaveableStateHolder()
+            val onlinePanels = rememberSaveableStateHolder()
+            val backupPanels = rememberSaveableStateHolder()
             val appearancePanels = rememberSaveableStateHolder()
             val preferencesPickerVisit = remember(preferences.picker) {
                 preferences.picker?.let { java.util.UUID.randomUUID().toString() }
@@ -2551,7 +2616,26 @@ private fun ProbeApp(
                 LocalWatchLyricsMotionDrawing provides lyricsMotionDrawing.takeIf { page == ProbePage.LYRICS }) {
             WatchToastScene(toast, visiblePage, protectsRoundRows, toastVisual) {
             if (page == ProbePage.BACKUP) {
-                val targetRequest = backupViewModel.pendingRelinkTargetRequest
+                val backupPane = ProbeBackupPaneState(backup, backupViewModel.pendingRelinkTargetRequest, library,
+                    activity.currentBackPane(page))
+                SideEffect { if (visiblePage) activity.noteIdlePane(page, backup.page) }
+                ProbePaneTransition(backupPane, visiblePage,
+                    contentKey = { it.visit?.key ?: it.state.page },
+                    isReturning = { from, to -> activity.isPaneReturning(page, from.visit, to.visit) },
+                    skipTransition = { from, to -> activity.completedPaneReturn(page, from.visit, to.visit) },
+                    onSettled = { activity.paneNavigationSettled(page, backupPane.visit, it) }) { shown, paneActive ->
+                val backup = shown.state
+                val library = shown.library
+                val targetRequest = shown.targetRequest
+                val visiblePage = visiblePage && paneActive
+                backupPanels.SaveableStateProvider("${backup.page}:${targetRequest?.missingTrackId}") {
+                Box(Modifier.fillMaxSize().drawWithContent {
+                    drawContent()
+                    if (visiblePage && !activity.edgeBackInProgress) {
+                        activity.noteEdgeBackPaneTargetAnchor(page, shown.visit, exactSelection, null)
+                        activity.onEdgeBackPaneTargetDrawn(page, shown.visit, exactSelection)
+                    }
+                }) {
                 if (targetRequest != null) {
                     ProbePageContent(screenShape, "${targetRequest.missingTrackId}:${library.page?.view?.viewId}" to library.pageStart,
                         visible = visiblePage, ownerKey = exactPage?.identity, physicalCircle = physicalCircle,
@@ -2586,6 +2670,9 @@ private fun ProbeApp(
                         }
                     }
                 } else WatchBackupSettings(backup, screenShape, visiblePage, backupActions, onBack = back)
+                }
+                }
+                }
             } else if (page == ProbePage.LYRICS) {
                 ProbeLyricsScreen(app, exactPage, entryPresentation, lyricsEntryViewModel, state, screenShape,
                     presented = active && presented,
@@ -2617,6 +2704,9 @@ private fun ProbeApp(
                     page == ProbePage.APPEARANCE -> if (appearanceLanguagePickerToken == null) appearanceSection.name else "language"
                     page == ProbePage.HELP -> "${about.page}:${about.guideStep}:${about.licenseId}"
                     page == ProbePage.LIBRARY -> libraryPanelKey
+                    page == ProbePage.PLAYLISTS -> "${playlists.screen}:${playlistEntry.screen}"
+                    page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH) -> online.screen
+                    page == ProbePage.QUEUE -> queue.editor?.action ?: "rows"
                     else -> page
                 }
                 SideEffect { if (visiblePage) activity.noteIdlePane(page, paneKey) }
@@ -2636,19 +2726,33 @@ private fun ProbeApp(
                         library.level == LibraryLevel.LOCAL_HOME -> 1
                         else -> 2
                     }
+                    page == ProbePage.PLAYLISTS -> if (playlistEntry.screen != PlaylistPickerScreen.NONE) 3
+                        else if (playlists.screen == PlaylistScreen.CATALOG) 0
+                        else if (playlists.screen == PlaylistScreen.DETAILS) 1 else 2
+                    page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH) -> when (online.screen) {
+                        OnlineScreen.HOME -> 0
+                        OnlineScreen.SEARCH, OnlineScreen.CATALOG -> if (page == ProbePage.SEARCH) 0 else 1
+                        else -> 2
+                    }
+                    page == ProbePage.QUEUE -> if (queue.editor == null) 0 else 1
                     else -> 0
                 }
                 val revealFirstItemId = if (page == ProbePage.LIBRARY &&
                     libraryShowsSourcesContent(library, visibleFileManagement, hasFileOperationsModel = true))
                     sources.playPreviewSelection?.entry?.queueEntryId else null
                 val pane = ProbeInnerPaneState(paneKey, paneDepth, libraryPanelKey, resetScroll, revealFirstItemId, preferences,
-                    appearance, appearanceSection, about, library, appearanceLanguagePickerToken, activity.currentBackPane(page))
+                    appearance, appearanceSection, about, library, appearanceLanguagePickerToken, activity.currentBackPane(page),
+                    queue, online, playlists, playlistEntry)
                 val listContent: @Composable (ProbeInnerPaneState, Boolean) -> Unit = { shown, paneActive ->
                     val preferences = shown.preferences
                     val appearance = shown.appearance
                     val appearanceSection = shown.appearanceSection
                     val about = shown.about
                     val library = shown.library
+                    val queue = shown.queue
+                    val online = shown.online
+                    val playlists = shown.playlists
+                    val playlistEntry = shown.playlistEntry
                     val resetScroll = shown.resetScroll
                     val visiblePage = visiblePage && paneActive
                     val listNavigation = libraryNavigation.takeIf { page == ProbePage.LIBRARY }
@@ -3223,14 +3327,12 @@ private fun ProbeApp(
                         }
                     }
                 }
-                if (page == ProbePage.QUEUE) {
-                    // 显式编辑页单独保存位置，返回浏览时保留原歌曲行锚点。
-                    val draft = queue.editor
-                    val lane = if (draft == null || draft.action == QueueEditAction.CHOOSE_ENTRY) "rows" else "editor"
-                    queuePanels.SaveableStateProvider(lane) { listContent(pane, true) }
-                } else if (page == ProbePage.LIBRARY || page == ProbePage.HELP || page == ProbePage.APPEARANCE ||
+                if (page in setOf(ProbePage.QUEUE, ProbePage.PLAYLISTS, ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH) ||
+                    page == ProbePage.LIBRARY || page == ProbePage.HELP || page == ProbePage.APPEARANCE ||
                     page.isPreferencesEditorPage()) ProbePaneTransition(pane, visiblePage,
-                    contentKey = { it.backPreviewPane?.key ?: it.key }, isReturning = { from, to -> to.depth < from.depth ||
+                    contentKey = { if (page == ProbePage.QUEUE &&
+                        (it.queue.editor == null || it.queue.editor.action == QueueEditAction.CHOOSE_ENTRY)) "queue:rows"
+                        else it.backPreviewPane?.key ?: it.key }, isReturning = { from, to -> to.depth < from.depth ||
                         activity.isPaneReturning(page, from.backPreviewPane, to.backPreviewPane) },
                     skipTransition = { from, to -> activity.completedPaneReturn(page, from.backPreviewPane, to.backPreviewPane) },
                     onSettled = {
@@ -3238,7 +3340,22 @@ private fun ProbeApp(
                         activity.paneNavigationSettled(page, pane.backPreviewPane, it)
                     }) { shown, paneActive ->
                     val paneContent: @Composable () -> Unit = { listContent(shown, paneActive) }
-                    if (page == ProbePage.LIBRARY) {
+                    if (page == ProbePage.QUEUE) {
+                        val editor = shown.queue.editor
+                        val lane = if (editor == null || editor.action == QueueEditAction.CHOOSE_ENTRY) "rows" else "editor:${editor.action}"
+                        queuePanels.SaveableStateProvider(lane, paneContent)
+                    } else if (page == ProbePage.PLAYLISTS) {
+                        val entry = shown.playlistEntry
+                        val lists = shown.playlists
+                        val lane = "${entry.screen}:${entry.folder?.nodeId}:${entry.referenceHistoryPlaylistId}:" +
+                            "${entry.recovery?.view?.snapshot?.playlistId}:${entry.recovery?.member?.memberId}:" +
+                            "${lists.screen}:${lists.playlistId}:${lists.selected?.member?.memberId}:" +
+                            "${lists.nameDraft?.purpose}:${lists.nameDraft?.playlistId}:${lists.folderDraft?.purpose}"
+                        playlistPanels.SaveableStateProvider(lane, paneContent)
+                    } else if (page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH)) {
+                        val state = shown.online
+                        onlinePanels.SaveableStateProvider("${state.screen}:${state.kind}:${state.selected?.id}:${state.snapshot?.id}", paneContent)
+                    } else if (page == ProbePage.LIBRARY) {
                     // 鲜读完成前不领取旧分组的滚动槽，避免临时空列表把保存锚点钳到顶部。
                     val groupWaiting = library.isGroupBrowse && (library.page == null ||
                         (library.screen in setOf(LibraryScreen.ALBUMS, LibraryScreen.ARTISTS) || library.isArtistGroup) &&
@@ -3314,6 +3431,7 @@ private fun ProbeApp(
         val scope = activity.currentEdgeBackDrawingScope()
         val selected = exactSelection
         if (frame == null || scope == null || selected == null || !selected.selectedNow(state.page) ||
+            !currentNavigationSettled || !activity.isCurrentPaneSettled(state.page) ||
             frame.viewportWidth.toDouble() != geometry.widthPx || frame.viewportHeight.toDouble() != geometry.heightPx ||
             currentBackingContext !== backingContext || currentPreviewContext !== previewContext ||
             !activity.hasBackPreviewContext(previewContext)) null
@@ -3972,6 +4090,17 @@ private data class ProbeInnerPaneState(
     val library: io.github.onlinemo.meloxwatch.ui.library.LibraryUiState,
     val languageToken: Any?,
     val backPreviewPane: ProbePaneVisit?,
+    val queue: QueueViewerState,
+    val online: io.github.onlinemo.meloxwatch.ui.online.OnlineUiState,
+    val playlists: io.github.onlinemo.meloxwatch.ui.playlists.PlaylistUiState,
+    val playlistEntry: PlaylistEntryUiState,
+)
+
+private data class ProbeBackupPaneState(
+    val state: io.github.onlinemo.meloxwatch.ui.backup.BackupUiState,
+    val targetRequest: io.github.onlinemo.meloxwatch.ui.backup.BackupRelinkTargetRequest?,
+    val library: io.github.onlinemo.meloxwatch.ui.library.LibraryUiState,
+    val visit: ProbePaneVisit?,
 )
 
 private class ProbeAppearancePaneVisits {
