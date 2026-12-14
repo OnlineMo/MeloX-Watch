@@ -9,6 +9,8 @@ import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import io.github.onlinemo.meloxwatch.MeloXApplication
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
 import io.github.onlinemo.meloxwatch.data.backup.BackupStartupState
 import io.github.onlinemo.meloxwatch.data.preferences.PreferencesState
 import io.github.onlinemo.meloxwatch.data.preferences.ResetConfirmation
@@ -233,8 +235,39 @@ class LibraryViewModelSearchTest {
         assertEquals(0, controlled.activeCount)
         val rootOwner = first.navigation.value
 
+        var continuation: (() -> Unit)? = null
+        var targetVisit: ProbePaneVisit? = null
+        var deferEntry = true
+        val returned = mutableListOf<Pair<ProbePaneVisit, ProbePaneVisit>>()
+        val capture = object : ProbePaneNavigationCapture {
+            override fun beforeEnter(from: ProbePaneVisit, target: ProbePaneVisit, parentKey: Any,
+                onRejected: () -> Unit, resume: () -> Unit): Boolean {
+                if (!deferEntry) return false
+                assertEquals(first.backPreviewPane, from)
+                assertEquals(from.key, parentKey)
+                targetVisit = target
+                continuation = resume
+                return true
+            }
+            override fun returned(from: ProbePaneVisit, target: ProbePaneVisit) { returned += from to target }
+        }
+        val oldCapture = first.bindBackPreviewNavigation(capture)
         first.showLocalHome()
+        assertEquals(LibraryLevel.ROOT, first.uiState.value.level)
+        assertTrue(rootOwner.isCurrent)
+        assertEquals(0, controlled.activeCount)
+        oldCapture.close()
+        checkNotNull(continuation).invoke()
+        assertEquals(LibraryLevel.ROOT, first.uiState.value.level)
+        val currentCapture = first.bindBackPreviewNavigation(capture)
+
+        first.showLocalHome()
+        oldCapture.close()
+        checkNotNull(continuation).invoke()
         val home = awaitState(first) { !it.loading && it.level == LibraryLevel.LOCAL_HOME && it.page != null }
+        checkNotNull(continuation).invoke()
+        assertEquals(targetVisit, first.backPreviewPane)
+        deferEntry = false
         assertFalse(rootOwner.isCurrent)
         val homeOwner = first.navigation.value
         first.show(LibraryScreen.ALL)
@@ -249,8 +282,15 @@ class LibraryViewModelSearchTest {
         assertEquals(lastPage.page?.tracks, first.uiState.value.page?.tracks)
         assertEquals(100L, first.uiState.value.pageStart)
         assertEquals(101L, first.uiState.value.page?.view?.totalCount)
+        assertEquals(1, returned.size)
+        assertEquals(first.backPreviewPane, returned.single().second)
 
+        deferEntry = true
+        first.show(LibraryScreen.ALBUMS)
         first.onHidden()
+        checkNotNull(continuation).invoke()
+        assertEquals(LibraryLevel.LOCAL_HOME, first.uiState.value.level)
+        currentCapture.close()
         awaitCondition { controlled.activeCount == 0 }
         val restored = model(SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) }))
         assertEquals(LibraryLevel.LOCAL_HOME, restored.uiState.value.level)

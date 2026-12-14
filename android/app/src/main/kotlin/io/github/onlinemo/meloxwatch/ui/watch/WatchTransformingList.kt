@@ -322,7 +322,7 @@ internal fun rememberWatchBackSceneListState(anchor: WatchListAnchor): WatchList
     return remember(plain, transformed, mode, scope) { WatchListState(plain, transformed, mode, scope) }
 }
 
-private data class WatchListGeometry(
+internal data class WatchListGeometry(
     val circle: BackgroundRoundClip,
     val origin: Offset,
     val width: Float,
@@ -382,7 +382,10 @@ private data class WatchListGeometry(
         val bottom = minOf(bounds.bottom + extra, origin.y + height)
         if (right - left < minimum || bottom - top < minimum) return false
         // A square nearest the physical circle center gives the widest usable clipped area.
-        val touchTop = (circle.centerY - minimum / 2f).coerceIn(top, bottom - minimum)
+        // The height check can round up while subtracting minimum rounds down by one ULP.
+        // Preserve the accepted zero-width interval instead of throwing during a draw.
+        val lastTouchTop = maxOf(top, bottom - minimum)
+        val touchTop = (circle.centerY - minimum / 2f).coerceIn(top, lastTouchTop)
         val distance = maxOf(kotlin.math.abs(touchTop - circle.centerY),
             kotlin.math.abs(touchTop + minimum - circle.centerY))
         if (distance >= circle.radius) return false

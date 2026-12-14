@@ -17,6 +17,8 @@ import io.github.onlinemo.meloxwatch.model.QueueMode
 import io.github.onlinemo.meloxwatch.model.TrackKey
 import io.github.onlinemo.meloxwatch.playback.PlaylistQueueAction
 import io.github.onlinemo.meloxwatch.playback.PlaylistQueueCommand
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -176,15 +178,45 @@ class PlaylistsViewModelTest {
     @Test(timeout = 30_000L)
     fun movePreviewNeverWritesUntilSaveAndConflictKeepsTheDestinationAndOperationIdentity() = runBlocking {
         val fixture = PlaylistUiTestFixture(this)
+        var binding: AutoCloseable? = null
         try {
             fixture.showDetails()
+            var continuation: () -> Unit = {}
+            var targetVisit: ProbePaneVisit? = null
+            var deferEntry = true
+            val returned = mutableListOf<Pair<ProbePaneVisit, ProbePaneVisit>>()
+            binding = fixture.model.bindBackPreviewNavigation(object : ProbePaneNavigationCapture {
+                override fun beforeEnter(from: ProbePaneVisit, target: ProbePaneVisit, parentKey: Any,
+                    onRejected: () -> Unit, resume: () -> Unit): Boolean {
+                    if (!deferEntry) return false
+                    assertEquals(fixture.model.backPreviewPane, from)
+                    assertEquals(from.key, parentKey)
+                    targetVisit = target
+                    continuation = resume
+                    return true
+                }
+                override fun returned(from: ProbePaneVisit, target: ProbePaneVisit) { returned += from to target }
+            })
             fixture.model.selectMember(fixture.model.uiState.value.rows.first())
+            assertEquals(PlaylistScreen.DETAILS, fixture.model.uiState.value.screen)
+            continuation()
+            assertEquals(targetVisit, fixture.model.backPreviewPane)
+            continuation()
+            val memberPane = fixture.model.backPreviewPane
+            val originalView = fixture.model.uiState.value.view
+            fixture.model.onHidden(retainEdgeBack = true)
+            assertEquals(memberPane, fixture.model.backPreviewPane)
+            fixture.model.onVisible()
+            assertEquals(memberPane, fixture.model.backPreviewPane)
+            assertSame(originalView, fixture.model.uiState.value.view)
+            deferEntry = false
             fixture.model.beginMove()
             fixture.model.moveUp()
             assertEquals("1", fixture.model.uiState.value.moveDraft?.destination)
             fixture.model.moveDown()
             assertEquals("2", fixture.model.uiState.value.moveDraft?.destination)
             fixture.model.returnToDetails()
+            assertEquals(1, returned.size)
             assertTrue(fixture.ports.playlists.requests.isEmpty())
             fixture.model.selectMember(fixture.model.uiState.value.rows.first())
             fixture.model.beginMove()
@@ -202,6 +234,7 @@ class PlaylistsViewModelTest {
             assertEquals(2, fixture.ports.playlists.requests.size)
             assertEquals(fixture.ports.playlists.requests[0], fixture.ports.playlists.requests[1])
         } finally {
+            binding?.close()
             fixture.close()
         }
     }

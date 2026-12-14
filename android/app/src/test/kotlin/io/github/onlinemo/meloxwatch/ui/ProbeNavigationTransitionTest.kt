@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
@@ -33,6 +34,8 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
+import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackGeometry
+import kotlinx.coroutines.CoroutineScope
 
 /** 实际动画容器只跳过已经完成的返回手势；后续相同父页关系仍采用普通过渡。 */
 @RunWith(RobolectricTestRunner::class)
@@ -45,9 +48,16 @@ class ProbeNavigationTransitionTest {
     private var page by mutableStateOf(ProbePage.SETTINGS_AUDIO)
     private var completedReturn by mutableStateOf<Pair<ProbePage, ProbePage>?>(null)
     private var settled = false
+    private var backOwner: ProbeEdgeBackAdmission? = null
+    private var backFixture: ProbePageRuntimeTestFixture? = null
+    private var settlementScope: CoroutineScope? = null
 
     @After fun closeHost() {
-        compose.runOnUiThread { controller?.close(); controller = null }
+        compose.runOnUiThread {
+            backOwner?.close(); backOwner = null
+            backFixture?.close(); backFixture = null
+            controller?.close(); controller = null
+        }
     }
 
     @Test(timeout = 60_000L)
@@ -56,7 +66,26 @@ class ProbeNavigationTransitionTest {
             val host = Robolectric.buildActivity(ComponentActivity::class.java)
             controller = host
             host.setup()
+            val fixture = ProbePageRuntimeTestFixture { backOwner?.isInProgress == true }
+            backFixture = fixture
+            fixture.state = fixture.state.copy(page = page)
+            fixture.runtime.onUiStateChanged()
+            fixture.selection.refresh()
+            val activityIdentity = Any()
+            backOwner = ProbeEdgeBackAdmission(
+                readScope = { ProbeEdgeBackScope(page, activityIdentity, fixture.runtime.sourceEpoch.value,
+                    fixture.runtime.windowEpoch.value) },
+                blocked = { false }, hideUi = {}, restoreUi = {},
+                dispatchBack = {
+                    page = ProbePage.SETTINGS
+                    fixture.state = fixture.state.copy(page = page)
+                    fixture.runtime.onUiStateChanged()
+                }, onBackCompleted = { from, to ->
+                    assertTrue(from.activity === to.activity && from.window === to.window)
+                    completedReturn = from.route to to.route
+                })
             host.get().setContent {
+                settlementScope = rememberCoroutineScope()
                 Box(Modifier.size(192.dp).testTag("root")) {
                     ProbeNavigationTransition(page, presented = true,
                         returning = ProbePage.SETTINGS_AUDIO to ProbePage.SETTINGS,
@@ -72,9 +101,13 @@ class ProbeNavigationTransitionTest {
         compose.mainClock.autoAdvance = false
         val startTime = compose.mainClock.currentTime
         compose.runOnIdle {
-            completedReturn = ProbePage.SETTINGS_AUDIO to ProbePage.SETTINGS
-            page = ProbePage.SETTINGS
+            val owner = checkNotNull(backOwner)
+            val fixture = checkNotNull(backFixture)
+            val token = checkNotNull(owner.begin(fixture.selection, WatchEdgeBackGeometry(192.0, 192.0, 24.0)))
+            assertTrue(owner.drag(token, 124.0))
+            assertTrue(owner.settle(token, navigate = true, scope = checkNotNull(settlementScope)))
         }
+        advanceAndDraw(350L)
         advanceAndDraw(32L)
         try {
             compose.onNodeWithTag(ProbePage.SETTINGS.name).assertIsDisplayed()

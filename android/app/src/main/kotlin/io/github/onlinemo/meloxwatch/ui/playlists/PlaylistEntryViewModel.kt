@@ -47,6 +47,8 @@ import io.github.onlinemo.meloxwatch.data.playlistsexchange.PlaylistExchangeIssu
 import io.github.onlinemo.meloxwatch.model.QueueMode
 import io.github.onlinemo.meloxwatch.model.QueueSnapshot
 import io.github.onlinemo.meloxwatch.model.TrackKey
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -195,12 +197,94 @@ class PlaylistEntryViewModel(
     private var referenceUndoAttempt: Pair<String, PlaylistReferenceUndoPreview>? = null
     private var pickerOwner: Job? = null
     private val pickerOwnerMutex = Mutex()
+    private data class BackPaneKey(val screen: PlaylistPickerScreen, val folderSource: String?, val folderNode: String?,
+        val playlistId: String?, val memberId: String?)
+    private fun backPaneKey(state: PlaylistEntryUiState = mutableState.value): BackPaneKey {
+        val recovery = when (state.screen) { PlaylistPickerScreen.REPLACEMENT,
+            PlaylistPickerScreen.REASSOCIATION, PlaylistPickerScreen.REAUTHORIZE -> state.recovery; else -> null }
+        val folder = when (state.screen) { PlaylistPickerScreen.FOLDER, PlaylistPickerScreen.IMPORT_ROOT -> state.folder; else -> null }
+        return BackPaneKey(state.screen, folder?.sourceId, folder?.nodeId,
+            recovery?.view?.snapshot?.playlistId ?: when (state.screen) {
+                PlaylistPickerScreen.REFERENCE_HISTORY, PlaylistPickerScreen.REFERENCE_UNDO -> state.referenceHistoryPlaylistId
+                else -> null },
+            recovery?.member?.memberId)
+    }
+    private val backRootKey = BackPaneKey(PlaylistPickerScreen.NONE, null, null, null, null)
+    private var lastBackPaneKey = backPaneKey()
+    private var backPaneToken: Any = Any()
+    private var preparedBackVisit: ProbePaneVisit? = null
+    private var backNavigation: ProbePaneNavigationCapture? = null
+    private var backBinding = Any()
+    private var pendingBackCapture: Any? = null
+    private var bypassBackCapture = false
+    private var retainedEdgeBackPane = false
+    internal val backPreviewBlocked: Boolean get() = chooser?.work?.isActive == true || referenceWork?.isActive == true ||
+        flight != null || documentJob?.isActive == true || documentCleanup?.isActive == true || cleanupJob?.isActive == true ||
+        addJob?.isActive == true || mutableState.value.let { it.loading || it.saving || it.addPreparing ||
+            it.pickerPending || it.documentRequest != null }
+    internal val backPreviewPane: ProbePaneVisit get() {
+        val key = backPaneKey()
+        val prepared = preparedBackVisit?.takeIf { it.key == key }
+        if (key != lastBackPaneKey || prepared != null) {
+            lastBackPaneKey = key
+            backPaneToken = prepared?.token ?: Any()
+            if (prepared != null) preparedBackVisit = null
+        }
+        return ProbePaneVisit(key, backPaneToken)
+    }
+    internal fun isBackPreviewRoot(key: Any): Boolean = key == backRootKey
+    internal fun bindBackPreviewNavigation(capture: ProbePaneNavigationCapture): AutoCloseable {
+        val binding = Any()
+        backBinding = binding
+        backNavigation = capture
+        pendingBackCapture = null
+        return AutoCloseable { if (backBinding === binding) { backNavigation = null; pendingBackCapture = null; backBinding = Any() } }
+    }
+    private fun captureBackEntry(targetKey: Any, action: () -> Unit): Boolean {
+        if (!visible || surface != PlaylistEntrySurface.PLAYLISTS || bypassBackCapture) return false
+        val from = backPreviewPane
+        if (from.key == targetKey) return false
+        if (pendingBackCapture != null) return true
+        val capture = backNavigation ?: return false
+        val target = ProbePaneVisit(targetKey, Any())
+        val pending = Any()
+        val binding = backBinding
+        val visibility = visibilityGeneration
+        val intent = intentGeneration
+        val picker = chooserGeneration
+        val reference = referenceGeneration
+        pendingBackCapture = pending
+        val deferred = capture.beforeEnter(from, target, backRootKey,
+            onRejected = { if (pendingBackCapture === pending) pendingBackCapture = null }) {
+            if (pendingBackCapture === pending) {
+                pendingBackCapture = null
+                if (visible && surface == PlaylistEntrySurface.PLAYLISTS && backBinding === binding && backNavigation === capture &&
+                    visibilityGeneration == visibility && intentGeneration == intent && chooserGeneration == picker &&
+                    referenceGeneration == reference && backPreviewPane == from) {
+                    bypassBackCapture = true
+                    preparedBackVisit = target
+                    try { action() } finally { backPreviewPane; bypassBackCapture = false }
+                }
+            }
+        }
+        if (deferred || pendingBackCapture !== pending) return true
+        pendingBackCapture = null
+        return false
+    }
+    private fun returnedBackPane(from: ProbePaneVisit) {
+        pendingBackCapture = null
+        preparedBackVisit = null
+        val target = backPreviewPane
+        if (target.key != from.key) backNavigation?.returned(from, target)
+    }
 
     fun onVisible(nextSurface: PlaylistEntrySurface) {
         if (visible && surface == nextSurface) return
         if (visible) onHidden()
+        val resumeQueue = retainedEdgeBackPane && surface == nextSurface
         if (surface == PlaylistEntrySurface.PLAYLISTS && nextSurface != surface) leavePlaylists()
         visible = true
+        retainedEdgeBackPane = false
         surface = nextSurface
         visibleSurface.value = nextSurface
         val generation = ++visibilityGeneration
@@ -237,7 +321,7 @@ class PlaylistEntryViewModel(
         }
         if (playingSurface()) startPlayingLibraryObserver(generation)
         if (surface == PlaylistEntrySurface.PLAYLISTS || playingSurface()) {
-            startQueueObserver(generation)
+            startQueueObserver(generation, retainExisting = resumeQueue)
         }
         if (surface == PlaylistEntrySurface.LIBRARY) watchFavorite(libraryFavorite)
     }
@@ -248,8 +332,8 @@ class PlaylistEntryViewModel(
         }
     }
 
-    private fun startQueueObserver(generation: Long) {
-        mutableState.update { it.copy(queue = null, mode = null, queueIssue = null) }
+    private fun startQueueObserver(generation: Long, retainExisting: Boolean = false) {
+        if (!retainExisting) mutableState.update { it.copy(queue = null, mode = null, queueIssue = null) }
         queueObserver = scope.launch {
             try {
                 queues.snapshots().distinctUntilChanged { left, right -> sameQueueIntent(left, right) }.collect { snapshot ->
@@ -298,7 +382,10 @@ class PlaylistEntryViewModel(
         }
     }
 
-    fun onHidden() {
+    fun onHidden(retainEdgeBack: Boolean = false) {
+        retainedEdgeBackPane = retainEdgeBack
+        pendingBackCapture = null
+        preparedBackVisit = null
         visible = false
         visibleSurface.value = null
         visibilityGeneration += 1L
@@ -309,9 +396,13 @@ class PlaylistEntryViewModel(
         resolvedPlaying = null
         playingLibraryRevision = null
         stopFavorite()
-        closePicker()
+        if (retainEdgeBack) {
+            // A settled chooser keeps its idle lease for cancellation; real departure closes it.
+            chooser?.work?.cancel()
+            referenceWork?.takeIf { it.isActive }?.cancel()
+        } else closePicker()
         if (pendingAdd == null) addJob?.cancel()
-        mutableState.update { it.copy(queue = null, mode = null, playingTrack = null, directMetadata = null, queueIssue = null) }
+        if (!retainEdgeBack) mutableState.update { it.copy(queue = null, mode = null, playingTrack = null, directMetadata = null, queueIssue = null) }
     }
 
     fun setPlayingEntry(entryId: String?) {
@@ -599,6 +690,8 @@ class PlaylistEntryViewModel(
         val draft = state.importDraft ?: return
         if (!canStartIntent() || state.screen != PlaylistScreen.IMPORT || state.saving || state.loading ||
             draft.format != format || draft.encoding != encoding) return
+        if (format != PlaylistTransferFormat.JSON && captureBackEntry(
+                BackPaneKey(PlaylistPickerScreen.IMPORT_ROOT, null, null, null, null)) { chooseImport(format, encoding) }) return
         val anchor = DocumentAnchor.Import(draft.operationId, draft.newPlaylistId, draft.target, format, encoding)
         requestAnchor = anchor
         intentGeneration += 1L
@@ -770,6 +863,7 @@ class PlaylistEntryViewModel(
         val state = model.uiState.value
         val draft = state.folderDraft ?: return
         if (!canStartIntent(waitForPickerExit = true) || state.screen != PlaylistScreen.FOLDER || state.saving || state.loading || draft.purpose != purpose) return
+        if (captureBackEntry(BackPaneKey(PlaylistPickerScreen.FOLDER, null, null, null, null)) { chooseFolder(purpose) }) return
         startChooser(ChooserAnchor.Folder(draft.operationId, draft.purpose, draft.playlistId, draft.expectedRevision), PlaylistPickerScreen.FOLDER)
     }
 
@@ -777,6 +871,8 @@ class PlaylistEntryViewModel(
 
     fun recover(target: PlaylistRecoveryTarget) {
         if (!canStartIntent(waitForPickerExit = true) || model.recoveryTarget(target.action) != target) return
+        val screen = if (target.action == PlaylistRecoveryAction.REAUTHORIZE) PlaylistPickerScreen.REAUTHORIZE else PlaylistPickerScreen.REPLACEMENT
+        if (captureBackEntry(BackPaneKey(screen, null, null, target.view.snapshot.playlistId, target.member.memberId)) { recover(target) }) return
         startChooser(ChooserAnchor.Recovery(target), if (target.action == PlaylistRecoveryAction.REAUTHORIZE)
             PlaylistPickerScreen.REAUTHORIZE else PlaylistPickerScreen.REPLACEMENT)
     }
@@ -859,6 +955,7 @@ class PlaylistEntryViewModel(
     fun browseFolder(folder: LibraryFolder) {
         val owned = chooser ?: return
         if (!currentChooser(owned) || mutableState.value.loading || mutableState.value.folders?.folders?.none { it == folder } != false) return
+        if (captureBackEntry(backPaneKey(mutableState.value.copy(folder = folder))) { browseFolder(folder) }) return
         runChooserWork(owned) {
             val exact = library.folder(checkNotNull(owned.view), folder.nodeId)
             if (exact != folder) throw PlaylistException(PlaylistIssue.SOURCE_CHANGED)
@@ -870,10 +967,12 @@ class PlaylistEntryViewModel(
         val owned = chooser ?: return
         val folder = mutableState.value.folder ?: return
         if (!currentChooser(owned) || mutableState.value.loading) return
+        val from = backPreviewPane
         runChooserWork(owned) {
             val parent = folder.parentNodeId?.let { library.folder(checkNotNull(owned.view), it) }
             if (folder.parentNodeId != null && parent == null) throw PlaylistException(PlaylistIssue.SOURCE_CHANGED)
             readFolders(owned, parent, null)
+            if (currentChooser(owned)) returnedBackPane(from)
         }
     }
 
@@ -966,6 +1065,7 @@ class PlaylistEntryViewModel(
         val anchor = owned.anchor as? ChooserAnchor.Recovery ?: return
         val state = mutableState.value
         if (!currentChooser(owned) || state.loading || state.saving || state.replacements?.tracks?.none { it == track } != false) return
+        if (captureBackEntry(backPaneKey(state.copy(screen = PlaylistPickerScreen.REASSOCIATION))) { previewReplacement(track) }) return
         runChooserWork(owned) {
             closeReassociationPreview(owned)
             val preview = reassociation.preview(anchor.target, track.trackKey)
@@ -990,7 +1090,9 @@ class PlaylistEntryViewModel(
         val owned = chooser ?: return
         val anchor = owned.anchor as? ChooserAnchor.Recovery ?: return
         if (!currentChooser(owned) || mutableState.value.saving || mutableState.value.loading) return
+        val from = backPreviewPane
         startChooser(anchor, PlaylistPickerScreen.REPLACEMENT, mutableState.value.search)
+        returnedBackPane(from)
     }
 
     fun confirmReassociation() {
@@ -1019,7 +1121,10 @@ class PlaylistEntryViewModel(
         if (!canStartIntent(waitForPickerExit = true) || mutableState.value.screen != PlaylistPickerScreen.NONE ||
             mutableState.value.saving || !state.canUseView || snapshot.kind != PlaylistKind.ORDINARY ||
             state.screen !in setOf(PlaylistScreen.DETAILS, PlaylistScreen.MEMBER)) return
+        if (captureBackEntry(BackPaneKey(PlaylistPickerScreen.REFERENCE_HISTORY, null, null, snapshot.playlistId, null), ::openReferenceHistory)) return
+        val prepared = preparedBackVisit
         closePicker()
+        preparedBackVisit = prepared
         mutableState.update { it.copy(screen = PlaylistPickerScreen.REFERENCE_HISTORY, issue = null, notice = null,
             referenceHistoryPlaylistId = snapshot.playlistId, referenceHistory = null) }
         readReferenceHistory(null)
@@ -1056,6 +1161,7 @@ class PlaylistEntryViewModel(
         val state = mutableState.value
         if (!currentReferencePage(expected) || expected.screen != PlaylistPickerScreen.REFERENCE_HISTORY ||
             state.loading || state.saving || record.undone || expected.history?.records?.none { it == record } != false) return
+        if (captureBackEntry(backPaneKey(state.copy(screen = PlaylistPickerScreen.REFERENCE_UNDO))) { previewReferenceUndo(expected, record) }) return
         runReferenceWork { generation, playlistId ->
             val preview = reassociation.previewUndo(playlistId, record.operationId)
             currentCoroutineContext().ensureActive()
@@ -1106,10 +1212,12 @@ class PlaylistEntryViewModel(
         val state = mutableState.value
         if (!currentReferencePage(expected) || expected.screen != PlaylistPickerScreen.REFERENCE_UNDO ||
             state.saving || state.loading) return
+        val from = backPreviewPane
         referenceUndoAttempt = null
         referenceGeneration += 1L
         mutableState.update { it.copy(screen = PlaylistPickerScreen.REFERENCE_HISTORY, referencePageGeneration = referenceGeneration,
             referenceUndoPreview = null, referenceUndoConfirmed = false, referenceUndoConflict = false, issue = null) }
+        returnedBackPane(from)
     }
 
     fun closeReferenceHistory(expected: PlaylistReferencePageBinding) {
@@ -1175,6 +1283,7 @@ class PlaylistEntryViewModel(
     }
 
     fun closePicker(): Boolean {
+        val from = backPreviewPane
         val open = mutableState.value.screen != PlaylistPickerScreen.NONE
         retirePickerWork()
         referenceUndoAttempt = null
@@ -1184,6 +1293,8 @@ class PlaylistEntryViewModel(
             screen = PlaylistPickerScreen.NONE, loading = false, saving = false, folder = null,
             folders = null, replacements = null, recovery = null, reauthorization = null, reassociation = null,
             reassociationConfirmed = false, previewStale = false) }
+        if (open && (visible || retainedEdgeBackPane)) returnedBackPane(from)
+        else { pendingBackCapture = null; preparedBackVisit = null }
         return open
     }
 

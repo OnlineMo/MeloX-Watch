@@ -15,6 +15,8 @@ import io.github.onlinemo.meloxwatch.ui.ProbeViewModel
 import io.github.onlinemo.meloxwatch.ui.ProbeEdgeBackAdmission
 import io.github.onlinemo.meloxwatch.ui.ProbeEdgeBackScope
 import io.github.onlinemo.meloxwatch.ui.ProbePageRuntimeTestFixture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -51,7 +53,32 @@ class OnlineViewModelEdgeBackTest {
     @Test(timeout = 30_000L) fun aCancelledVisitKeepsSelectionAndOriginalPageAndCompletionReturnsOneLevelWithoutRequery() = runBlocking {
         val model = fixture.visibleModel()
         val catalog = loadCatalog(model)
+        var continuation: () -> Unit = {}
+        var targetVisit: ProbePaneVisit? = null
+        val returned = mutableListOf<Pair<ProbePaneVisit, ProbePaneVisit>>()
+        val capture = object : ProbePaneNavigationCapture {
+            override fun beforeEnter(from: ProbePaneVisit, target: ProbePaneVisit, parentKey: Any,
+                onRejected: () -> Unit, resume: () -> Unit): Boolean {
+                assertEquals(model.backPreviewPane, from)
+                assertEquals(from.key, parentKey)
+                targetVisit = target
+                continuation = resume
+                return true
+            }
+            override fun returned(from: ProbePaneVisit, target: ProbePaneVisit) { returned += from to target }
+        }
+        val firstBinding = model.bindBackPreviewNavigation(capture)
         model.choose(catalog.rows.single())
+        assertEquals(OnlineScreen.CATALOG, model.state.value.screen)
+        firstBinding.close()
+        continuation()
+        assertEquals(OnlineScreen.CATALOG, model.state.value.screen)
+        val binding = model.bindBackPreviewNavigation(capture)
+        model.choose(catalog.rows.single())
+        firstBinding.close()
+        continuation()
+        assertEquals(targetVisit, model.backPreviewPane)
+        continuation()
         val selected = model.state.value.selected
         val calls = fixture.calls.toList()
         var admission: ProbeEdgeBackAdmission? = null
@@ -99,7 +126,10 @@ class OnlineViewModelEdgeBackTest {
             assertEquals(catalog.pageStart, model.state.value.pageStart)
             assertSame(catalog.rows, model.state.value.rows)
             assertEquals(calls, fixture.calls.toList())
+            assertEquals(1, returned.size)
+            assertEquals(model.backPreviewPane, returned.single().second)
         } finally {
+            binding.close()
             try { admission?.close(); model.setVisible(false) } finally { pages.close() }
         }
     }

@@ -42,6 +42,7 @@ REUSE_PATHS = frozenset({
     '.ci/preview/test_release_protection_client.py',
     '.ci/preview/proposals/release-preview.yml.txt',
     'docs/governance/TEST-PREVIEW-02.md',
+    'docs/governance/TEST-PREVIEW-03.md',
     'docs/13-仓库状态.md',
 })
 

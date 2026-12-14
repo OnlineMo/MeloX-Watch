@@ -17,6 +17,8 @@ import io.github.onlinemo.meloxwatch.model.FrozenQueueView
 import io.github.onlinemo.meloxwatch.model.QueueMode
 import io.github.onlinemo.meloxwatch.ui.ProbePage
 import io.github.onlinemo.meloxwatch.ui.ProbePageRuntimeTestFixture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -178,14 +180,40 @@ class PlaylistEntryViewModelTest {
     @Test(timeout = 30_000L)
     fun m3uRequiresAnExplicitIndexedAuthorizedRootAndNeverUsesTheDocumentParent() = runBlocking {
         val fixture = PlaylistEntryTestFixture(this)
+        var binding: AutoCloseable? = null
         try {
             fixture.showCatalog()
             fixture.ui.model.beginImport(PlaylistTransferFormat.M3U8)
+            var continuation: () -> Unit = {}
+            var targetVisit: ProbePaneVisit? = null
+            var deferEntry = true
+            binding = fixture.entry.bindBackPreviewNavigation(object : ProbePaneNavigationCapture {
+                override fun beforeEnter(from: ProbePaneVisit, target: ProbePaneVisit, parentKey: Any,
+                    onRejected: () -> Unit, resume: () -> Unit): Boolean {
+                    if (!deferEntry) return false
+                    assertTrue(fixture.entry.isBackPreviewRoot(from.key))
+                    assertTrue(fixture.entry.isBackPreviewRoot(parentKey))
+                    targetVisit = target
+                    continuation = resume
+                    return true
+                }
+                override fun returned(from: ProbePaneVisit, target: ProbePaneVisit) = Unit
+            })
             fixture.entry.chooseImport(PlaylistTransferFormat.M3U8, PlaylistTransferEncoding.UTF8)
+            assertEquals(PlaylistPickerScreen.NONE, fixture.entry.uiState.value.screen)
+            continuation()
             fixture.await { it.folders != null && !it.loading }
+            assertEquals(targetVisit, fixture.entry.backPreviewPane)
+            continuation()
+            deferEntry = false
             assertNull(fixture.entry.uiState.value.documentRequest)
             fixture.entry.browseFolder(fixture.library.root)
             fixture.await { it.folder == fixture.library.root && !it.loading }
+            val pane = fixture.entry.backPreviewPane
+            fixture.entry.onHidden(retainEdgeBack = true)
+            assertEquals(pane, fixture.entry.backPreviewPane)
+            fixture.entry.onVisible(PlaylistEntrySurface.PLAYLISTS)
+            assertEquals(pane, fixture.entry.backPreviewPane)
             fixture.entry.selectFolder()
             val request = checkNotNull(fixture.await { it.documentRequest != null && !it.loading }.documentRequest)
             assertEquals(PlaylistFolderBinding("tree", "indexed-root"), request.root?.binding)
@@ -196,7 +224,7 @@ class PlaylistEntryViewModelTest {
             val registration = fixture.documents.registered.single()
             assertEquals(uri, registration.uri)
             assertEquals(request.root?.binding, registration.root)
-        } finally { fixture.close() }
+        } finally { binding?.close(); fixture.close() }
     }
 
     @Test(timeout = 30_000L)

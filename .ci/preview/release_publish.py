@@ -21,7 +21,8 @@ from release_protection_client import ProtectionClient, protection_error_details
 import release_build as build
 
 ABIS = ('arm64-v8a', 'armeabi-v7a')
-TAG = 'preview-0.0.2'
+PREVIEW_VERSION = '0.0.3'
+TAG = 'preview-' + PREVIEW_VERSION
 VERIFIED_FILES = {'preview-manifest.json', 'snapshot.bundle', 'snapshot-manifest.json', 'debug-evidence.json', 'SHA256SUMS'} | {
     'MeloX-Watch-' + abi + '.apk' for abi in ABIS}
 
@@ -41,7 +42,7 @@ def snapshot(directory):
     descriptor = json.loads((directory/'snapshot-manifest.json').read_text(encoding='utf-8'))
     require(descriptor['source_sha'] == os.environ['GITHUB_SHA'] and
         descriptor.get('release_source_sha') == descriptor['source_sha'], 'Preview snapshot source changed')
-    require(descriptor['version']['versionName'] == '0.0.2', 'Wrong Release preview version')
+    require(descriptor['version']['versionName'] == PREVIEW_VERSION, 'Wrong Release preview version')
     import_snapshot(directory, descriptor)
     validate_snapshot(descriptor)
     evidence_file = directory/'debug-evidence.json'
@@ -126,7 +127,7 @@ def read_verified(directory, producing_attempt):
         'run_attempt': producing_attempt, 'device_acceptance': False, 'formal_release_approval': False}
     for key, value in expected.items():
         require(type(manifest.get(key)) is type(value) and manifest[key] == value, 'Verified preview identity differs: ' + key)
-    require(manifest['version']['versionName'] == '0.0.2' and [p['abi'] for p in manifest['packages']] == list(ABIS),
+    require(manifest['version']['versionName'] == PREVIEW_VERSION and [p['abi'] for p in manifest['packages']] == list(ABIS),
         'Verified preview package set differs')
     for name, field in (('snapshot.bundle', 'snapshot_bundle_sha256'),
                         ('snapshot-manifest.json', 'snapshot_manifest_sha256'),
@@ -209,7 +210,7 @@ def publish(artifact_id):
         require(client.get('/git/ref/heads/main')['object']['sha'] == source, 'Publication source changed')
         protection_client.verify(source, TAG)
         release = client.request('POST', '/repos/OnlineMo/MeloX-Watch/releases',
-            {'tag_name': TAG, 'target_commitish': manifest['snapshot_sha'], 'name': 'MeloX Watch 0.0.2 · Release 预览',
+            {'tag_name': TAG, 'target_commitish': manifest['snapshot_sha'], 'name': 'MeloX Watch ' + PREVIEW_VERSION + ' · Release 预览',
              'draft': True, 'prerelease': True, 'body': text, 'make_latest': 'false'})
     files = {p['file']: directory/p['file'] for p in manifest['packages']}
     present = verify_existing_assets(client, release['id'], files)
