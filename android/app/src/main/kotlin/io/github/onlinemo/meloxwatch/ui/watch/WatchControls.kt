@@ -453,7 +453,7 @@ enum class WatchGlyph {
     MENU, BACK, PLAY, PAUSE, PREVIOUS, NEXT, QUEUE, MUSIC, LIBRARY, ALBUM, ARTIST, FOLDER,
     LYRICS, SETTINGS, VOLUME, TIMER, TRANSFER, BACKUP, SEARCH, HELP, INFO, CHEVRON,
     HEART, HEART_FILLED, SHUFFLE, REPEAT, REPEAT_ONE, SEQUENCE, MOON, OUTPUT, RADIO, SORT,
-    CHECK, CLOSE, PLUS, MINUS, LOCATE, DOWNLOAD, EYE,
+    CHECK, CLOSE, PLUS, MINUS, LOCATE, DOWNLOAD, EYE, TAP, WATCH, BATTERY,
 }
 
 @Composable
@@ -678,6 +678,7 @@ private fun DrawScope.drawWatchGlyph(glyph: WatchGlyph, color: Color) {
         WatchGlyph.CHECK, WatchGlyph.CLOSE, WatchGlyph.PLUS, WatchGlyph.DOWNLOAD, WatchGlyph.EYE,
         WatchGlyph.BACK, WatchGlyph.CHEVRON, WatchGlyph.PLAY, WatchGlyph.PAUSE, WatchGlyph.MUSIC,
         WatchGlyph.LIBRARY, WatchGlyph.ALBUM, WatchGlyph.ARTIST, WatchGlyph.FOLDER, WatchGlyph.SETTINGS,
-        WatchGlyph.SEARCH, WatchGlyph.HELP, WatchGlyph.MINUS -> Unit
+        WatchGlyph.SEARCH, WatchGlyph.HELP, WatchGlyph.MINUS, WatchGlyph.TAP, WatchGlyph.WATCH,
+        WatchGlyph.BATTERY -> Unit
     }
 }

@@ -618,8 +618,22 @@ private fun LazyListScope.libraryLocalHomeContent(
     val hasStatus = libraryHasStatus(state)
     if (hasStatus) item(key = "library:state") { LibraryStatus(state, model, showOverview = false) }
     state.page?.let { page -> item(key = "library:hub:play-all") {
-        LibraryButton(stringResource(R.string.library_play_all, page.view.totalCount), state.canPlay && !commandPending) {
-            model.preparePlay(null, onCommit = onPlay)
+        val playLabel = stringResource(R.string.online_play_all)
+        val shuffleLabel = stringResource(R.string.watch_browse_shuffle)
+        val playActionLabel = stringResource(R.string.library_play_all, page.view.totalCount)
+        val shuffleActionLabel = stringResource(R.string.watch_browse_shuffle_action)
+        val enabled = state.canPlay && !commandPending
+        val play: @Composable (Modifier) -> Unit = { modifier ->
+            WatchActionCapsule(playLabel, WatchGlyph.PLAY,
+                { model.preparePlay(null, onCommit = onPlay) }, modifier, enabled, actionLabel = playActionLabel)
+        }
+        val shuffle: @Composable (Modifier) -> Unit = { modifier ->
+            WatchActionCapsule(shuffleLabel, WatchGlyph.SHUFFLE,
+                { model.preparePlay(null, LibraryQueueAction.REPLACE_SHUFFLED_LIST, onPlay) }, modifier, enabled,
+                actionLabel = shuffleActionLabel)
+        }
+        Box(Modifier.fillMaxWidth().padding(horizontal = watchSpacing(4.dp)).padding(bottom = watchSpacing(8.dp))) {
+            WatchReferenceCapsuleGroup(listOf(playLabel, shuffleLabel), listOf(play, shuffle))
         }
     } }
     if (state.playPreparing || state.playDraft != null || state.playIssue != null) {
