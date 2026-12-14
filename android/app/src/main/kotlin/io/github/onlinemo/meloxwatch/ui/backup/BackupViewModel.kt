@@ -218,7 +218,7 @@ class BackupViewModel(
 
     private fun open(page: BackupUiPage) {
         if (!canAct()) return
-        if (captureEntry(BackPaneKey(page), backPreviewPane.key) { openActual(page) }) return
+        if (captureEntry(BackPaneKey(page), BackPaneKey(BackupUiPage.HOME)) { openActual(page) }) return
         openActual(page)
     }
 
@@ -416,7 +416,7 @@ class BackupViewModel(
 
     fun selectMissing(file: BackupMissingFile) {
         if (!canAct() || mutableState.value.missingFiles.none { it.hintId == file.hintId && it.trackId == file.trackId }) return
-        if (captureEntry(BackPaneKey(BackupUiPage.RELINK, file.trackId, file.hintId), backPreviewPane.key) { selectMissingActual(file) }) return
+        if (captureEntry(BackPaneKey(BackupUiPage.RELINK, file.trackId, file.hintId), BackPaneKey(BackupUiPage.MISSING_FILES)) { selectMissingActual(file) }) return
         selectMissingActual(file)
     }
 

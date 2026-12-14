@@ -112,12 +112,13 @@ class BackupCoordinatorIntegrationTest {
         val calls = mutableListOf<Pair<() -> Unit, () -> Unit>>()
         val targets = mutableListOf<ProbePaneVisit>()
         val returns = mutableListOf<Pair<ProbePaneVisit, ProbePaneVisit>>()
+        val rootKey = model.backPreviewPane.key
         val capture = object : ProbePaneNavigationCapture {
             override fun beforeEnter(from: ProbePaneVisit, target: ProbePaneVisit, parentKey: Any,
                 onRejected: () -> Unit, resume: () -> Unit): Boolean {
                 calls.add(onRejected to resume)
                 targets.add(target)
-                assertEquals(from.key, parentKey)
+                assertEquals(rootKey, parentKey)
                 return true
             }
             override fun returned(from: ProbePaneVisit, target: ProbePaneVisit) { returns.add(from to target) }
