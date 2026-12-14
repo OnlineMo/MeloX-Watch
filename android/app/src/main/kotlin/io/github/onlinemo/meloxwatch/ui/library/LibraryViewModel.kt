@@ -48,6 +48,8 @@ import io.github.onlinemo.meloxwatch.model.TrackKey
 import io.github.onlinemo.meloxwatch.model.UserPreferences
 import io.github.onlinemo.meloxwatch.playback.LibraryQueueAction
 import io.github.onlinemo.meloxwatch.playback.LibraryQueueCommand
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -235,6 +237,78 @@ class LibraryViewModel internal constructor(
     private var pendingGroupAnchor = restoredGroupAnchor()
     private var parentScreen = LibraryScreen.entries.firstOrNull { it.name == saved.get<String>("library.parent") } ?: LibraryScreen.ALL
     private var lastFileRefresh: Pair<String, TrackKey>? = null
+    private data class BackPaneKey(val screen: LibraryScreen, val level: LibraryLevel, val browseParent: LibraryLevel,
+        val context: LibraryListContext, val query: LibraryQuery, val detail: TrackKey?,
+        val panel: LibraryDetailPanel, val section: LibraryDetailSection)
+    private class BackCaptureBinding(val capture: ProbePaneNavigationCapture) { var open = true }
+    private var backCapture: BackCaptureBinding? = null
+    private var pendingBackCapture: Any? = null
+    private var acceptedBackEntry: ProbePaneVisit? = null
+    private var returningBackPreview = 0
+    private var backPane = ProbePaneVisit(backPaneKey(mutableState.value), Any())
+
+    /** Logical identity excludes result windows; a reopened pane still gets its own visit token. */
+    internal val backPreviewPane: ProbePaneVisit get() {
+        val key = backPaneKey(mutableState.value)
+        if (backPane.key != key) backPane = ProbePaneVisit(key, Any())
+        return backPane
+    }
+
+    internal fun bindBackPreviewNavigation(capture: ProbePaneNavigationCapture): AutoCloseable {
+        backCapture?.open = false
+        pendingBackCapture = null
+        val binding = BackCaptureBinding(capture)
+        backCapture = binding
+        return AutoCloseable {
+            binding.open = false
+            if (backCapture === binding) { backCapture = null; pendingBackCapture = null }
+        }
+    }
+
+    private fun backPaneKey(state: LibraryUiState, detail: TrackKey? = state.detail?.trackKey): BackPaneKey =
+        BackPaneKey(state.screen, state.level,
+            state.browseParent.takeIf { state.level == LibraryLevel.BROWSE } ?: LibraryLevel.LOCAL_HOME,
+            state.context, if (state.screen == LibraryScreen.SEARCH) LibraryQuery() else state.query,
+            if (state.screen == LibraryScreen.DETAIL) detail ?: detailKey() else null,
+            state.detailPanel.takeIf { state.screen == LibraryScreen.DETAIL } ?: LibraryDetailPanel.TRACK,
+            state.detailSection.takeIf { state.screen == LibraryScreen.DETAIL } ?: LibraryDetailSection.INFO)
+
+    private fun homeBackPane(level: LibraryLevel): BackPaneKey =
+        backPaneKey(LibraryUiState(screen = LibraryScreen.ALL, level = level))
+
+    /** Delay the whole entry, including origin edits and loaders, until the visible source is copied. */
+    private fun captureBackEntry(targetKey: Any, parentKey: Any, resume: () -> Unit): Boolean {
+        val binding = backCapture ?: return false
+        if (!binding.open || !visible || returningBackPreview != 0 || acceptedBackEntry != null) return false
+        val from = backPreviewPane
+        if (from.key == targetKey || parentKey == targetKey) return false
+        if (pendingBackCapture != null) return true
+        val ticket = Any()
+        val target = ProbePaneVisit(targetKey, Any())
+        val owner = mutableNavigation.value
+        val visibility = visibilityRevision
+        pendingBackCapture = ticket
+        var resumed = false
+        val deferred = binding.capture.beforeEnter(from, target, parentKey) {
+            if (pendingBackCapture !== ticket || backCapture !== binding || !binding.open || !visible ||
+                visibilityRevision != visibility || !owner.isCurrent || mutableNavigation.value !== owner ||
+                backPreviewPane != from) {
+                if (pendingBackCapture === ticket) pendingBackCapture = null
+                return@beforeEnter
+            }
+            pendingBackCapture = null
+            acceptedBackEntry = target
+            try { resumed = true; resume() } finally { acceptedBackEntry = null }
+        }
+        if (!deferred && pendingBackCapture === ticket) pendingBackCapture = null
+        return deferred || resumed
+    }
+
+    private inline fun <T> withoutBackEntryCapture(action: () -> T): T {
+        pendingBackCapture = null
+        returningBackPreview++
+        try { return action() } finally { returningBackPreview-- }
+    }
 
     fun onVisible() {
         if (visible) return
@@ -324,6 +398,7 @@ class LibraryViewModel internal constructor(
     }
 
     fun onHidden() {
+        pendingBackCapture = null
         cancelPlay()
         visible = false
         visibilityRevision += 1L
@@ -361,7 +436,9 @@ class LibraryViewModel internal constructor(
     }
 
     fun showBrowseHome() {
-        if (mutableState.value.browseParent == LibraryLevel.ROOT) showHub() else showLocalHome()
+        withoutBackEntryCapture {
+            if (mutableState.value.browseParent == LibraryLevel.ROOT) showHub() else showLocalHome()
+        }
     }
 
     fun show(screen: LibraryScreen) = show(screen, LibraryLevel.BROWSE,
@@ -371,9 +448,17 @@ class LibraryViewModel internal constructor(
             LibraryLevel.BROWSE -> mutableState.value.browseParent
         } else LibraryLevel.LOCAL_HOME)
 
-    private fun show(screen: LibraryScreen, level: LibraryLevel, browseParent: LibraryLevel = LibraryLevel.LOCAL_HOME) {
+    private fun show(screen: LibraryScreen, level: LibraryLevel, browseParent: LibraryLevel = LibraryLevel.LOCAL_HOME,
+        capturedQuery: LibraryQuery? = null) {
         if (screen == LibraryScreen.SEARCH) { beginSearch(); return }
         val state = mutableState.value
+        val targetContext = if (screen == LibraryScreen.RECENT) LibraryListContext.RECENT else LibraryListContext.ALL
+        val targetQuery = capturedQuery ?: if (screen == LibraryScreen.RECENT)
+            LibraryQuery(addedSinceEpochMs = System.currentTimeMillis() - RECENT_WINDOW_MS) else LibraryQuery()
+        val target = backPaneKey(state.copy(screen = screen, level = level, browseParent = browseParent,
+            context = targetContext, query = targetQuery, detail = null))
+        val parent = homeBackPane(if (level == LibraryLevel.LOCAL_HOME) LibraryLevel.ROOT else browseParent)
+        if (level != LibraryLevel.ROOT && captureBackEntry(target, parent) { show(screen, level, browseParent, targetQuery) }) return
         // 本地首页与全部歌曲复用同一完整视图；根目录只观察概览，不持有歌曲视图。
         val reuseView = state.level != level && level != LibraryLevel.ROOT && state.level != LibraryLevel.ROOT &&
             screen == LibraryScreen.ALL &&
@@ -385,14 +470,8 @@ class LibraryViewModel internal constructor(
         groupOrigins.clear()
         pendingGroupAnchor = null
         parentScreen = LibraryScreen.ALL
-        val context = when (screen) {
-            LibraryScreen.RECENT -> LibraryListContext.RECENT
-            else -> LibraryListContext.ALL
-        }
-        val query = when (screen) {
-            LibraryScreen.RECENT -> LibraryQuery(addedSinceEpochMs = System.currentTimeMillis() - RECENT_WINDOW_MS)
-            else -> LibraryQuery()
-        }
+        val context = targetContext
+        val query = targetQuery
         selectScreen { it.copy(screen = screen, level = level, browseParent = browseParent, context = context, query = query,
             group = null, groupAfterKey = null, browseScrollId = UUID.randomUUID().toString(), browseRevision = null,
             detail = null, folder = null, sortEdit = null, searchDraft = "", searchSubmitted = false, searchInputValid = true,
@@ -430,6 +509,7 @@ class LibraryViewModel internal constructor(
     private fun beginSearch() {
         val state = mutableState.value
         if (state.screen == LibraryScreen.SEARCH) return
+        if (captureSearchEntry { beginSearch() }) return
         stopArtworkForNavigation()
         if (searchOrigin != null) {
             selectScreen { it.copy(screen = LibraryScreen.SEARCH, level = LibraryLevel.BROWSE, detail = null, sortEdit = null) }
@@ -450,7 +530,18 @@ class LibraryViewModel internal constructor(
             loading = false, showingPreviousData = false, hasNewData = false, issue = null) }
     }
 
+    private fun captureSearchEntry(resume: () -> Unit): Boolean {
+        val state = mutableState.value
+        if (state.screen == LibraryScreen.SEARCH) return false
+        val next = state.copy(screen = LibraryScreen.SEARCH, level = LibraryLevel.BROWSE,
+            browseParent = if (searchOrigin == null && state.level == LibraryLevel.ROOT) LibraryLevel.ROOT else state.browseParent,
+            context = if (searchOrigin == null) LibraryListContext.SEARCH else state.context,
+            query = if (searchOrigin == null) LibraryQuery() else state.query, detail = null)
+        return captureBackEntry(backPaneKey(next), backPreviewPane.key, resume)
+    }
+
     fun updateSearch(value: String) {
+        if (captureSearchEntry { updateSearch(value) }) return
         beginSearch()
         val valid = value.length <= MAX_SEARCH_LENGTH
         val state = mutableState.value
@@ -467,6 +558,7 @@ class LibraryViewModel internal constructor(
     fun clearSearch() = updateSearch("")
 
     fun submitSearch() {
+        if (captureSearchEntry { submitSearch() }) return
         beginSearch()
         val state = mutableState.value
         if (!state.searchInputValid || state.searchDraft.isBlank()) return
@@ -475,7 +567,9 @@ class LibraryViewModel internal constructor(
         openView()
     }
 
-    fun cancelSearch() {
+    fun cancelSearch() = withoutBackEntryCapture { cancelSearchImmediately() }
+
+    private fun cancelSearchImmediately() {
         val origin = searchOrigin ?: return
         stopArtworkForNavigation()
         searchOrigin = null
@@ -501,6 +595,10 @@ class LibraryViewModel internal constructor(
             !owner.isCurrent || owner !== mutableNavigation.value || owner !== state.groupPageOwner ||
             groupKind(state) != kind || state.groupPageKind != kind || groups.view != currentView ||
             fromView != currentView || group !in groups.groups) return
+        val targetQuery = if (kind == LibraryGroupKind.ALBUM) LibraryQuery(albumKey = group.key) else LibraryQuery(artistKey = group.key)
+        val target = backPaneKey(state.copy(screen = LibraryScreen.ALL, level = LibraryLevel.BROWSE, query = targetQuery,
+            context = if (kind == LibraryGroupKind.ALBUM) LibraryListContext.ALBUM else LibraryListContext.ARTIST, detail = null))
+        if (captureBackEntry(target, backPreviewPane.key) { openGroup(group, kind, fromView, owner) }) return
         stopArtworkForNavigation()
         groupOrigins.addLast(LibraryGroupOrigin(state.screen, state.group, state.groupAfterKey, state.browseScrollId,
             state.browseRevision, state.page?.tracks?.firstOrNull()?.trackKey))
@@ -508,7 +606,7 @@ class LibraryViewModel internal constructor(
         pendingGroupAnchor = null
         parentScreen = if (kind == LibraryGroupKind.ALBUM) LibraryScreen.ALBUMS else LibraryScreen.ARTISTS
         // 艺人只决定专辑的发现与返回来源，专辑按完整 albumKey 读取全部曲目。
-        val query = if (kind == LibraryGroupKind.ALBUM) LibraryQuery(albumKey = group.key) else LibraryQuery(artistKey = group.key)
+        val query = targetQuery
         selectScreen { it.copy(screen = LibraryScreen.ALL, level = LibraryLevel.BROWSE, query = query,
             context = if (kind == LibraryGroupKind.ALBUM) LibraryListContext.ALBUM else LibraryListContext.ARTIST,
             group = LibraryGroupSelection(kind, group.key, group.title, group.subtitle), groupAfterKey = null,
@@ -520,6 +618,17 @@ class LibraryViewModel internal constructor(
     }
 
     fun openFolder(folder: LibraryFolder) {
+        val state = mutableState.value
+        val query = LibraryQuery(sourceId = folder.sourceId, folderNodeId = folder.nodeId)
+        val target = backPaneKey(state.copy(screen = LibraryScreen.FOLDERS, level = LibraryLevel.BROWSE,
+            context = LibraryListContext.FOLDER, query = query, detail = null))
+        val parent = if (folder.parentNodeId == null)
+            backPaneKey(state.copy(screen = LibraryScreen.FOLDERS, level = LibraryLevel.BROWSE,
+                browseParent = LibraryLevel.LOCAL_HOME, context = LibraryListContext.ALL, query = LibraryQuery(), detail = null))
+        else backPaneKey(state.copy(screen = LibraryScreen.FOLDERS, level = LibraryLevel.BROWSE,
+            context = LibraryListContext.FOLDER,
+            query = LibraryQuery(sourceId = folder.sourceId, folderNodeId = folder.parentNodeId), detail = null))
+        if (captureBackEntry(target, parent) { openFolder(folder) }) return
         stopArtworkForNavigation()
         groupOrigins.clear()
         pendingGroupAnchor = null
@@ -532,17 +641,21 @@ class LibraryViewModel internal constructor(
 
     fun upFolder() {
         val currentView = view ?: return
-        val current = mutableState.value.folder ?: run { show(LibraryScreen.FOLDERS); return }
+        val current = mutableState.value.folder ?: run { withoutBackEntryCapture { show(LibraryScreen.FOLDERS) }; return }
         pageTask { token ->
             val parent = current.parentNodeId?.let { library.folder(currentView, it) }
             if (token == generation && visible) {
-                if (parent == null) show(LibraryScreen.FOLDERS) else openFolder(parent)
+                withoutBackEntryCapture { if (parent == null) show(LibraryScreen.FOLDERS) else openFolder(parent) }
             }
         }
     }
 
     fun openDetail(track: LibraryTrack) {
         if (!mutableState.value.canPlay) return
+        val target = backPaneKey(mutableState.value.copy(screen = LibraryScreen.DETAIL, level = LibraryLevel.BROWSE,
+            detail = track, detailSection = LibraryDetailSection.INFO, detailPanel = LibraryDetailPanel.TRACK))
+        val parent = backPaneKey(mutableState.value.copy(level = LibraryLevel.BROWSE, detail = null))
+        if (captureBackEntry(target, parent) { openDetail(track) }) return
         stopArtworkForNavigation()
         parentScreen = mutableState.value.screen
         selectScreen { it.copy(screen = LibraryScreen.DETAIL, level = LibraryLevel.BROWSE, detail = track,
@@ -557,6 +670,12 @@ class LibraryViewModel internal constructor(
     }
 
     fun openTrackFromHistory(key: TrackKey) {
+        val state = mutableState.value
+        val target = backPaneKey(state.copy(screen = LibraryScreen.DETAIL, level = LibraryLevel.BROWSE,
+            context = LibraryListContext.ALL, query = LibraryQuery(), detail = null), key)
+        val parent = backPaneKey(state.copy(level = LibraryLevel.BROWSE, context = LibraryListContext.ALL,
+            query = LibraryQuery(), detail = null))
+        if (captureBackEntry(target, parent) { openTrackFromHistory(key) }) return
         stopArtworkForNavigation()
         groupOrigins.clear()
         pendingGroupAnchor = null
@@ -569,7 +688,9 @@ class LibraryViewModel internal constructor(
         openView(anchor = key)
     }
 
-    fun back(): Boolean {
+    fun back(): Boolean = withoutBackEntryCapture { backImmediately() }
+
+    private fun backImmediately(): Boolean {
         val state = mutableState.value
         if (state.displayNameBusy) return true
         if (state.screen == LibraryScreen.DETAIL && state.detailPanel != LibraryDetailPanel.TRACK) {
@@ -619,10 +740,15 @@ class LibraryViewModel internal constructor(
 
     fun openDetailLyrics(key: TrackKey) {
         if (!visible || mutableState.value.detail?.trackKey != key || mutableState.value.screen != LibraryScreen.DETAIL) return
+        val state = mutableState.value
+        if (captureBackEntry(backPaneKey(state.copy(detailPanel = LibraryDetailPanel.LYRICS)),
+                backPaneKey(state.copy(detailPanel = LibraryDetailPanel.TRACK))) { openDetailLyrics(key) }) return
         selectScreen { it.copy(detailPanel = LibraryDetailPanel.LYRICS) }
     }
 
-    fun closeDetailPanel() {
+    fun closeDetailPanel() = withoutBackEntryCapture { closeDetailPanelImmediately() }
+
+    private fun closeDetailPanelImmediately() {
         if (mutableState.value.displayNameBusy) return
         selectScreen { it.copy(detailPanel = LibraryDetailPanel.TRACK, displayNameEdit = null, displayNameIssue = null) }
     }
@@ -630,6 +756,8 @@ class LibraryViewModel internal constructor(
     fun beginDisplayName(key: TrackKey) {
         val state = mutableState.value
         if (!visible || state.screen != LibraryScreen.DETAIL || state.detail?.trackKey != key || state.displayNameBusy) return
+        if (captureBackEntry(backPaneKey(state.copy(detailPanel = LibraryDetailPanel.DISPLAY_NAME)),
+                backPaneKey(state.copy(detailPanel = LibraryDetailPanel.TRACK))) { beginDisplayName(key) }) return
         val epoch = app.backupMutationBarrier.captureReadyEpoch() ?: return
         selectScreen { it.copy(detailPanel = LibraryDetailPanel.DISPLAY_NAME, displayNameEdit = null, displayNameBusy = true,
             displayNameIssue = null) }
@@ -700,6 +828,7 @@ class LibraryViewModel internal constructor(
 
     @androidx.annotation.MainThread
     private fun selectScreen(change: (LibraryUiState) -> LibraryUiState) {
+        val previousPane = backPreviewPane
         val previous = mutableState.value
         val changed = change(previous)
         val currentGroup = changed.isGroupBrowse || changed.group != null || searchOrigin?.let {
@@ -710,18 +839,27 @@ class LibraryViewModel internal constructor(
         if (previous.screen != next.screen || previous.level != next.level || previous.query != next.query || previous.context != next.context ||
             previous.detailPanel != next.detailPanel ||
             previous.detailSection != next.detailSection || previous.detail?.trackKey != next.detail?.trackKey) {
+            if (acceptedBackEntry == null) pendingBackCapture = null
             mutableNavigation.value.retire()
             // Distinct owners preserve a leave/reenter even when StateFlow coalesces both screens.
             mutableNavigation.value = LibraryNavigationOwner()
             mutableState.value = next.copy(groupPageOwner = mutableNavigation.value.takeIf {
                 next.groupPage?.view == view && next.groupPage != null && next.groupPageKind == groupKind(next)
             })
+            val key = backPaneKey(mutableState.value)
+            backPane = acceptedBackEntry?.takeIf { it.key == key } ?: ProbePaneVisit(key, Any())
+            if (returningBackPreview != 0 && previousPane.key != key)
+                backCapture?.takeIf { it.open }?.capture?.returned(previousPane, backPane)
             return
         }
         mutableState.value = next
+        acceptedBackEntry?.takeIf { it.key == backPaneKey(next) }?.let { backPane = it }
     }
 
     override fun onCleared() {
+        backCapture?.open = false
+        backCapture = null
+        pendingBackCapture = null
         mutableNavigation.value.retire()
         cancelArtworkPreview()
         if (refreshOwner.isInitialized()) refresh.onBackground()
