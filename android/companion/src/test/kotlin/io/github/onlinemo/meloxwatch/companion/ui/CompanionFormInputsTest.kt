@@ -188,6 +188,45 @@ class CompanionFormInputLifecycleTest {
         assertTrue(hidden.factory.pageRequests.isEmpty())
     }
 
+    @Test(timeout = 20_000L) fun cancellingTrackSelectionRestoresTheSamePlaylistMembersWithoutSubmittingAnEdit() {
+        val f = fixture(connected = true)
+        f.model.refresh(TransferCatalogKind.PLAYLISTS)
+        awaitUi { !f.model.state.value.busy && f.model.state.value.pageWindow.current != null }
+        val playlist = checkNotNull(f.model.state.value.pageWindow.current).page.rows.single() as TransferCatalogRow.Playlist
+        f.model.selectPlaylist(playlist)
+        awaitUi { !f.model.state.value.busy && f.model.state.value.pageWindow.current?.page?.kind == TransferCatalogKind.PLAYLIST_MEMBERS }
+        val parent = checkNotNull(f.model.state.value.pageWindow.current)
+        val members = parent.page.rows.map { (it as TransferCatalogRow.Member).memberId }
+        f.model.choosePlaylistTracks()
+        awaitUi { !f.model.state.value.busy && f.model.state.value.pageWindow.current?.page?.kind == TransferCatalogKind.TRACKS }
+        assertEquals(CompanionTrackSelection.PLAYLIST_ADD, f.model.state.value.trackSelection)
+        val record = f.record.readBytes()
+        f.model.cancelTrackSelection()
+        awaitUi { !f.model.state.value.busy && f.model.state.value.pageWindow.current?.page?.kind == TransferCatalogKind.PLAYLIST_MEMBERS }
+        val restored = checkNotNull(f.model.state.value.pageWindow.current)
+        assertEquals(CompanionScreen.PLAYLIST, f.model.state.value.screen)
+        assertEquals(CompanionTrackSelection.NONE, f.model.state.value.trackSelection)
+        assertTrue(f.model.state.value.selectedTracks.isEmpty())
+        assertEquals(playlist.playlistId, f.model.state.value.pageWindow.parentId)
+        assertEquals(parent.target, restored.target)
+        assertEquals(parent.sessionId, restored.sessionId)
+        assertEquals(members, restored.page.rows.map { (it as TransferCatalogRow.Member).memberId })
+        assertArrayEquals(record, f.record.readBytes())
+        assertEquals(listOf(TransferCatalogKind.PLAYLISTS, TransferCatalogKind.PLAYLIST_MEMBERS,
+            TransferCatalogKind.TRACKS, TransferCatalogKind.PLAYLIST_MEMBERS), f.factory.pageRequests)
+        f.model.cancelTrackSelection()
+        assertSame(restored, f.model.state.value.pageWindow.current)
+        assertEquals(4, f.factory.pageRequests.size)
+        f.model.choosePlaylistTracks()
+        awaitUi { !f.model.state.value.busy && f.model.state.value.pageWindow.current?.page?.kind == TransferCatalogKind.TRACKS }
+        f.model.background()
+        awaitUi { !f.model.state.value.stopping && !f.model.state.value.busy }
+        val requests = f.factory.pageRequests.size
+        f.model.cancelTrackSelection()
+        assertEquals(requests, f.factory.pageRequests.size)
+        assertEquals(0, f.factory.edits)
+    }
+
     @Test(timeout = 15_000L) fun rawNameSurvivesNavigationAndRetainedViewModelWhileOldCallbacksRetire() {
         val f = fixture()
         val oldUi = f.mount()
