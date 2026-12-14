@@ -56,6 +56,7 @@ import io.github.onlinemo.meloxwatch.model.QueueRepeatMode
 import io.github.onlinemo.meloxwatch.model.QueueSnapshot
 import io.github.onlinemo.meloxwatch.model.TrackKey
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlassAction
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchItemInteraction
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
@@ -143,19 +144,21 @@ fun LazyListScope.queueContent(
             QueueText(stringResource(R.string.queue_page_range, state.pageStart + 1L,
                 state.pageStart + state.entries.size.toLong(), snapshot.entryCount))
         }
-        item(key = "queue:previous") {
-            QueueButton(
-                stringResource(R.string.queue_previous_page),
-                enabled = state.hasPreviousPage,
-                onClick = model::previousPage,
-            )
-        }
-        item(key = "queue:next") {
-            QueueButton(
-                stringResource(R.string.queue_next_page),
-                enabled = state.hasNextPage,
-                onClick = model::nextPage,
-            )
+        if (state.pageStart > 0L || snapshot.entryCount - state.pageStart > state.entries.size.toLong()) {
+            item(key = "queue:previous") {
+                WatchGlassAction(
+                    stringResource(R.string.queue_previous_page),
+                    enabled = state.hasPreviousPage,
+                    onClick = model::previousPage,
+                )
+            }
+            item(key = "queue:next") {
+                WatchGlassAction(
+                    stringResource(R.string.queue_next_page),
+                    enabled = state.hasNextPage,
+                    onClick = model::nextPage,
+                )
+            }
         }
     }
     if (snapshot != null) item(key = "queue:summary") {
