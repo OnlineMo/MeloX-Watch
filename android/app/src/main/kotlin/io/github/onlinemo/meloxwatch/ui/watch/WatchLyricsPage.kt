@@ -506,7 +506,7 @@ private fun WatchLyricsStatusPage(
                             Spacer(Modifier.height(watchSpacing(5.dp)))
                             if (density.fontScale <= 1f) WatchActionCapsule(chooseLabel, null, onChoose,
                                 Modifier.width(actionWidth), enabled = visible)
-                            else WatchActionRow(chooseLabel, enabled = visible, onClick = onChoose)
+                            else WatchGlassGlyphAction(chooseLabel, null, enabled = visible, accent = true, onClick = onChoose)
                         }
                         if (!header && onMenu == null && onSettings != null) {
                             WatchActionRow(settingsLabel, enabled = visible, onClick = onSettings)
@@ -563,7 +563,8 @@ private fun LyricsContext(
             WatchText(stringResource(R.string.lyrics_play_warning), Modifier.fillMaxWidth())
         }
     }
-    if (onChoose != null) WatchActionRow(stringResource(R.string.lyrics_choose), enabled = visible, onClick = onChoose)
+    if (onChoose != null) WatchGlassGlyphAction(stringResource(R.string.lyrics_choose), null,
+        enabled = visible, accent = true, onClick = onChoose)
     if (onSettings != null) WatchActionRow(stringResource(R.string.lyrics_settings), enabled = visible, onClick = onSettings)
 }
 
