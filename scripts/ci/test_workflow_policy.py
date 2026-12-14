@@ -47,7 +47,10 @@ class WorkflowBoundaryTests(unittest.TestCase):
         for expression in ('${{steps.protection-token.outputs.token}}',
                            '${{ steps["protection-token"].outputs.token }}',
                            "${{ format('{0}', steps.protection-token.outputs.token) }}",
+                           '${{ toJSON(steps) }}',
+                           "${{ steps[format('{0}-{1}', 'protection', 'token')].outputs.token }}",
                            '${{ secrets["PROTECTION_APP_PRIVATE_KEY"] }}',
+                           '${{ toJSON(secrets) }}',
                            '${{vars.PROTECTION_APP_ID}}'):
             changed = self.protected_publication()
             changed['jobs']['publish']['steps'].append({'run': 'echo extra', 'env': {'EXTRA': expression}})

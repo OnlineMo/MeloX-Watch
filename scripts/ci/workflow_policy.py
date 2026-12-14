@@ -33,7 +33,7 @@ PUBLICATION_STEP = {
 
 
 def references_secrets(text):
-    return re.search(r'\bsecrets\s*[.\[]', text) is not None
+    return re.search(r'\$\{\{(?:(?!\}\}).)*\bsecrets\b', text, re.S) is not None
 
 
 def expression_values(value):
@@ -73,7 +73,7 @@ def publication_without_protection_step(job):
     remaining = {**job, 'steps': steps[:index] + steps[index + 1:]}
     for value in expression_values(remaining):
         require('PROTECTION_APP_' not in value, 'Protection key or configuration escaped its reviewed step')
-        if 'protection-token' in value and re.search(r'\bsteps\s*[.\[]', value):
+        if '${{' in value and re.search(r'\bsteps\b', value):
             require(value in (PROTECTION_OUTPUT, PROTECTION_OUTCOME),
                     'Protection token expression escaped its reviewed consumer')
     return remaining
