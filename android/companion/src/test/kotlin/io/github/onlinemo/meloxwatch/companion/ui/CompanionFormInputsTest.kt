@@ -144,6 +144,50 @@ class CompanionFormInputLifecycleTest {
         }
     }
 
+    @Test(timeout = 20_000L) fun openingAuthorizedCatalogPagesLoadsTheSelectedDeviceWithoutAnotherRefresh() {
+        val f = fixture(connected = true)
+        val destinations = listOf(
+            CompanionScreen.LIBRARY to TransferCatalogKind.TRACKS,
+            CompanionScreen.PLAYLIST to TransferCatalogKind.PLAYLISTS,
+            CompanionScreen.DISPLAY to TransferCatalogKind.ALBUMS,
+        )
+        for ((screen, kind) in destinations) {
+            f.model.openScreen(screen)
+            awaitUi { !f.model.state.value.busy && f.model.state.value.pageWindow.current != null }
+            val cached = checkNotNull(f.model.state.value.pageWindow.current)
+            assertEquals(screen, f.model.state.value.screen)
+            assertEquals(kind, cached.page.kind)
+            assertEquals(f.target, cached.target)
+            assertEquals(f.model.state.value.connection.sessionId, cached.sessionId)
+        }
+        assertEquals(destinations.map { it.second }, f.factory.pageRequests)
+        f.model.openScreen(CompanionScreen.DISPLAY)
+        assertEquals(3, f.factory.pageRequests.size)
+        assertEquals(0, f.factory.edits)
+    }
+
+    @Test(timeout = 20_000L) fun openingCatalogWithoutAuthorizationOrInBackgroundMakesNoReadRequest() {
+        val offline = fixture()
+        offline.model.openScreen(CompanionScreen.LIBRARY)
+        assertEquals(CompanionScreen.LIBRARY, offline.model.state.value.screen)
+        assertEquals(null, offline.model.state.value.pageWindow.current)
+        assertEquals(0, offline.factory.opens)
+        val denied = fixture(connected = true, granted = setOf(TransferCapability.WRITE_PLAYLISTS))
+        val opened = denied.factory.opens
+        denied.model.openScreen(CompanionScreen.LIBRARY)
+        assertEquals(CompanionScreen.LIBRARY, denied.model.state.value.screen)
+        assertEquals(null, denied.model.state.value.pageWindow.current)
+        assertEquals(opened, denied.factory.opens)
+        assertTrue(denied.factory.pageRequests.isEmpty())
+        val hidden = fixture(connected = true)
+        hidden.model.background()
+        awaitUi { !hidden.model.state.value.stopping && !hidden.model.state.value.busy }
+        val previous = hidden.model.state.value.screen
+        hidden.model.openScreen(CompanionScreen.LIBRARY)
+        assertEquals(previous, hidden.model.state.value.screen)
+        assertTrue(hidden.factory.pageRequests.isEmpty())
+    }
+
     @Test(timeout = 15_000L) fun rawNameSurvivesNavigationAndRetainedViewModelWhileOldCallbacksRetire() {
         val f = fixture()
         val oldUi = f.mount()
@@ -390,13 +434,13 @@ class CompanionFormInputLifecycleTest {
         assertEquals(0, f.factory.edits)
     }
 
-    private fun fixture(connected: Boolean = false): Fixture {
+    private fun fixture(connected: Boolean = false, granted: Set<TransferCapability> = WireFactory.permissions): Fixture {
         val directory = temporary.newFolder()
         val target = TransferFingerprint.digest(byteArrayOf(1))
         val store = CompanionLocalStore(directory)
         store.update { it.copy(target = CompanionTarget(target, "Fixture watch")) }
         val documents = CompanionDocuments(RuntimeEnvironment.getApplication().contentResolver, store)
-        val factory = WireFactory()
+        val factory = WireFactory(granted)
         val transfer = CompanionTransferClient(factory)
         val models = ViewModelStore()
         val model = ViewModelProvider(models, viewModelFactory { initializer { CompanionViewModel(documents, transfer) } })[CompanionViewModel::class.java]
@@ -406,7 +450,7 @@ class CompanionFormInputLifecycleTest {
         awaitUi { model.state.value.local != null && !model.state.value.busy }
         if (connected) {
             model.editConnection { it.edited(address = "127.0.0.1", port = "8443", label = "Fixture watch",
-                fingerprint = target.forLocalDisplay(), code = "12345678", requested = WireFactory.permissions) }
+                fingerprint = target.forLocalDisplay(), code = "12345678", requested = granted) }
             model.pair()
             awaitUi { !model.state.value.busy && model.state.value.connection.phase == CompanionConnectionPhase.WAITING_FOR_WATCH }
             model.authenticate()
@@ -425,9 +469,10 @@ class CompanionFormInputLifecycleTest {
         }
     }
 
-    private class WireFactory : CompanionWireFactory {
+    private class WireFactory(private val granted: Set<TransferCapability>) : CompanionWireFactory {
         var opens = 0
         var edits = 0
+        val pageRequests = ArrayList<TransferCatalogKind>()
         var displayName = "Original display"
         private var current: CompanionWireConnection? = null
         override val retirementRequired: Boolean = false
@@ -442,13 +487,14 @@ class CompanionFormInputLifecycleTest {
                 override suspend fun exchange(request: TransferRequest): TransferResponse = when (request) {
                     is TransferRequest.Pair -> TransferResponse.PairPending(request.requestId)
                     is TransferRequest.Authenticate -> TransferResponse.Authenticated(request.requestId,
-                        TransferBearer.fromWire(ByteArray(32) { 9 }), permissions, TransferLimits.TOKEN_MS)
+                        TransferBearer.fromWire(ByteArray(32) { 9 }), granted, TransferLimits.TOKEN_MS)
                     is TransferRequest.CloseCatalogView -> TransferResponse.Cancelled(request.requestId)
                     is TransferRequest.ReadDisplay -> TransferResponse.DisplayState(request.requestId,
                         TransferDisplayState(request.kind, request.entityId, 7L, TransferLibraryRevision(7L, 3L), displayName, 2L))
                     else -> { edits++; throw TransferException(TransferIssue.INVALID_INPUT) }
                 }
                 override suspend fun page(request: TransferRequest.ReadPage): TransferCatalogPage {
+                    pageRequests += request.kind
                     val rows = when (request.kind) {
                         TransferCatalogKind.PLAYLISTS -> listOf(TransferCatalogRow.Playlist("playlist:fixture", "Original playlist", false, 11L, 2L))
                         TransferCatalogKind.PLAYLIST_MEMBERS -> listOf(

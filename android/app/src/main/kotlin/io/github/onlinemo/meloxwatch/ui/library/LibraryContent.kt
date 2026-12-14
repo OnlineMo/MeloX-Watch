@@ -4,7 +4,6 @@ import io.github.onlinemo.meloxwatch.ui.watch.watchHeaderBackdropChanges
 import io.github.onlinemo.meloxwatch.ui.watch.watchPlaybackArtwork
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -41,10 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import io.github.onlinemo.meloxwatch.data.local.DirectPlaybackMetadata
@@ -107,6 +102,7 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchSectionTitle
 import io.github.onlinemo.meloxwatch.ui.watch.WatchStaticListItem
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPlaybackDrawing
 import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
+import io.github.onlinemo.meloxwatch.ui.watch.watchIconSize
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsControls
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileSelectionTrackChoice
 import io.github.onlinemo.meloxwatch.ui.fileoperations.FileOperationsUiState
@@ -534,18 +530,8 @@ private fun LibraryLocalRootRow(state: LibraryUiState, onClick: () -> Unit) {
     val disclosureSize = watchSpacing(12.dp)
     val gap = watchSpacing(9.dp)
     val folder: @Composable () -> Unit = {
-        Canvas(Modifier.size(iconSize)) {
-            val path = Path().apply {
-                moveTo(size.width * 0.12f, size.height * 0.3f)
-                lineTo(size.width * 0.12f, size.height * 0.18f)
-                lineTo(size.width * 0.4f, size.height * 0.18f)
-                lineTo(size.width * 0.5f, size.height * 0.3f)
-                lineTo(size.width * 0.88f, size.height * 0.3f)
-                lineTo(size.width * 0.88f, size.height * 0.82f)
-                lineTo(size.width * 0.12f, size.height * 0.82f)
-                close()
-            }
-            drawPath(path, colors.accent, style = Stroke(2.dp.toPx()))
+        Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
+            WatchSymbol(WatchGlyph.FOLDER, colors.accent, Modifier.size(watchIconSize(20.dp)))
         }
     }
     val label: @Composable (Modifier) -> Unit = { modifier ->
@@ -572,15 +558,7 @@ private fun LibraryLocalRootRow(state: LibraryUiState, onClick: () -> Unit) {
                     folder()
                     label(Modifier.weight(1f))
                     if (connectLabel != null) Text(connectLabel, color = colors.secondary, style = connectStyle)
-                    Canvas(Modifier.size(disclosureSize)) {
-                        val color = colors.text.copy(alpha = 0.36f)
-                        val path = Path().apply {
-                            moveTo(size.width * 0.35f, size.height * 0.2f)
-                            lineTo(size.width * 0.65f, size.height * 0.5f)
-                            lineTo(size.width * 0.35f, size.height * 0.8f)
-                        }
-                        drawPath(path, color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-                    }
+                    WatchSymbol(WatchGlyph.CHEVRON, colors.text.copy(alpha = 0.36f), Modifier.size(disclosureSize))
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(gap)) {

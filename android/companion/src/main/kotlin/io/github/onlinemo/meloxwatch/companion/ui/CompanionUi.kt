@@ -99,7 +99,7 @@ internal fun CompanionUi(
         if (!samePage && companionNavigationAvailable(current)) {
             if (current.screen == CompanionScreen.LICENSES) licenses.hide()
             if (screen == CompanionScreen.CONNECTION || screen == CompanionScreen.LICENSES) transferPane = false
-            if (current.screen != screen) model.navigate(screen)
+            if (current.screen != screen) model.openScreen(screen)
         }
     }
     val selectTab: (CompanionTab) -> Unit = { selected ->
@@ -112,7 +112,7 @@ internal fun CompanionUi(
                 CompanionTab.LIBRARY -> CompanionScreen.LIBRARY
                 CompanionTab.THEME -> CompanionScreen.THEME
             }
-            if (current.screen != screen) model.navigate(screen)
+            if (current.screen != screen) model.openScreen(screen)
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize().background(CompanionInk.background)
@@ -198,13 +198,6 @@ internal fun CompanionUi(
             onTransfer = { navigationOpen = false; selectTab(CompanionTab.TRANSFER) })
     }
 }
-
-/** A retained selection or picker cannot be cleared by the existing navigation transition. */
-private fun companionNavigationAvailable(state: CompanionUiState): Boolean =
-    !state.busy && !state.stopping && !state.recovering && !state.pickerPending &&
-        state.trackSelection == CompanionTrackSelection.NONE &&
-        state.documentIssue != TransferIssue.RECOVERY_REQUIRED &&
-        state.connection.phase != CompanionConnectionPhase.RECOVERY_REQUIRED
 
 private fun companionDisplayTab(screen: CompanionScreen, transferPane: Boolean): CompanionTab = when (screen) {
     CompanionScreen.CONNECTION -> if (transferPane) CompanionTab.TRANSFER else CompanionTab.CONNECTION
