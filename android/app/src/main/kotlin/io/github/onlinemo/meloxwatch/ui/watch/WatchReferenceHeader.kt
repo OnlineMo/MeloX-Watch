@@ -64,7 +64,8 @@ internal fun supportsWatchReferenceHeader(width: Float, height: Float, round: Bo
 internal fun WatchScrollingHeader(title: String?, leftLabel: String, leftGlyph: WatchGlyph = WatchGlyph.BACK,
     onLeft: () -> Unit, clockDescription: (String) -> String, onScrollToTop: () -> Unit,
     visible: Boolean = true) {
-    WatchNavigationRow(leftLabel, leftGlyph, onClick = { if (visible) onLeft() })
+    WatchGlassGlyphAction(leftLabel, leftGlyph, enabled = visible, disclosure = true, glyphSize = 15.6.dp,
+        onClick = { if (visible) onLeft() })
     val clock = watchReferenceClock(visible)
     val powerStatus = watchPowerSaveStatusText(LocalWatchPowerSnapshot.current)
     WatchActionRow(stringResource(R.string.watch_power_clock_status, clockDescription(clock), powerStatus),

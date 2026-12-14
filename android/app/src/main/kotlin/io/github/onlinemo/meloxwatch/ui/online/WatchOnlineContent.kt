@@ -73,7 +73,9 @@ import io.github.onlinemo.meloxwatch.playback.resources.StreamingQuality
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
 import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchActionCapsule
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
+import io.github.onlinemo.meloxwatch.ui.watch.WatchGlassGlyphAction
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
 import io.github.onlinemo.meloxwatch.ui.watch.WatchContentRow
@@ -205,7 +207,10 @@ internal fun LazyListScope.onlineContent(state: OnlineUiState, model: OnlineView
                     if (snapshot.missingMetadataCount > 0L) WatchText(stringResource(R.string.online_missing_metadata))
                 }
                 if (!sharedSearch && state.kind != OnlineCatalogKind.PLAYLISTS && snapshot.count > 0L) item {
-                    WatchActionRow(stringResource(R.string.online_play_all), primary = true, enabled = !state.busy, onClick = model::playAll)
+                    if (LocalDensity.current.fontScale <= 1f) WatchActionCapsule(stringResource(R.string.online_play_all),
+                        WatchGlyph.PLAY, model::playAll, Modifier.fillMaxWidth(), enabled = !state.busy)
+                    else WatchGlassGlyphAction(stringResource(R.string.online_play_all), WatchGlyph.PLAY,
+                        enabled = !state.busy, glyphSize = 13.dp, accent = true, onClick = model::playAll)
                     WatchText(stringResource(R.string.online_complete_list_note))
                 }
                 if (snapshot.count == 0L) item { WatchText(stringResource(R.string.online_empty)) }
