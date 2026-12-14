@@ -4,7 +4,7 @@ import androidx.annotation.MainThread
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import android.graphics.Bitmap
+import androidx.core.graphics.scale
 import io.github.onlinemo.meloxwatch.ui.watch.WatchListAnchor
 
 /** Only already drawn app pixels are retained; this cache owns no page, loader or navigation stack. */
@@ -34,7 +34,7 @@ internal class ProbeBackPreviewCache {
             val width = (bitmap.width * ratio).toInt().coerceAtLeast(1)
             val height = (bitmap.height * ratio).toInt().coerceAtLeast(1)
             if (width == bitmap.width && height == bitmap.height) return false
-            bitmap = Bitmap.createScaledBitmap(bitmap.asAndroidBitmap(), width, height, true).asImageBitmap()
+            bitmap = bitmap.asAndroidBitmap().scale(width, height, filter = true).asImageBitmap()
             return true
         }
     }
