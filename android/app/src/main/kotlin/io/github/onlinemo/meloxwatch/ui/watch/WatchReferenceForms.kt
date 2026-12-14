@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -43,7 +44,8 @@ import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 /** The final reference's field keeps native input and font scaling inside the same card. */
 @Composable
 internal fun WatchReferenceField(label: String, value: String, enabled: Boolean, onChange: (String) -> Unit,
-    singleLine: Boolean = true, keyboardOptions: KeyboardOptions = KeyboardOptions.Default) {
+    singleLine: Boolean = true, keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default, maxLines: Int = if (singleLine) 1 else 4) {
     val colors = LocalWatchThemeColors.current
     val fonts = LocalWatchThemeFonts.current
     val focus = remember { FocusRequester() }
@@ -64,9 +66,9 @@ internal fun WatchReferenceField(label: String, value: String, enabled: Boolean,
             enabled = enabled && item?.enabled != false,
             textStyle = TextStyle(color = if (enabled) colors.text else colors.disabled, fontFamily = fonts.originalFamily,
                 fontWeight = fonts.originalWeight, fontSynthesis = FontSynthesis.None, fontSize = 14.5.sp, lineHeight = 18.sp),
-            cursorBrush = SolidColor(colors.accent), singleLine = singleLine, maxLines = if (singleLine) 1 else 4,
+            cursorBrush = SolidColor(colors.accent), singleLine = singleLine, maxLines = if (singleLine) 1 else maxLines,
             minLines = if (!singleLine && label.isEmpty()) 4 else 1,
-            keyboardOptions = keyboardOptions)
+            keyboardOptions = keyboardOptions, keyboardActions = keyboardActions)
     }
 }
 
