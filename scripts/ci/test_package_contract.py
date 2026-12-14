@@ -13,6 +13,7 @@ from build_applicability import application_changed, policy_changed
 from ci_common import OWNER_EMAIL, expected_identity
 from package_build import (CANDIDATE_SECONDS, COLLECTION_SECONDS, NORMAL_SECONDS,
                            source_hashes, stage_order, tasks_debug_assemble, tasks_debug_lint, tasks_debug_tests, tasks_outputs)
+from package_build import package_outputs
 from package_contract import (PROTOCOL_FILES, artifact_files, artifact_layout, current_schema, native_abis,
                               package_identity, project_plan, validate_artifacts)
 from package_migration import consumers, growth, writer_tasks
@@ -57,20 +58,22 @@ def debug_test_fixture(binding=None):
     return raw, validate_archive_bytes(raw, binding)
 
 
-def manifest(mode='release', signing='stable', binding=None):
+def manifest(mode='release', signing='stable', binding=None, schema_version=None):
     from test_apk_licenses import fixture_license_report
     binding = copy.deepcopy(BINDING if binding is None else binding)
     entries = []
-    for layout in artifact_layout(mode, PLAN):
+    schema_version = (3 if mode == 'release' else 2) if schema_version is None else schema_version
+    for layout in artifact_layout(mode, PLAN, schema_version=schema_version):
         identity = expected_identity(mode, VERSION, layout['role'])
         if layout['kind'] == 'instrumentation':
             identity = {**identity, 'package': identity['package'] + '.test', 'version_code': '0',
                         'version_name': '', 'debuggable': True, 'profileable': False,
                         'target_package': identity['package']}
-        entries.append({**layout, **identity, 'abis': [], 'sha256': 'b' * 64, 'signing': signing,
+        abis = [layout['variant']] if mode == 'release' and schema_version == 3 and layout['role'] == 'watch' else []
+        entries.append({**layout, **identity, 'abis': abis, 'sha256': 'b' * 64, 'signing': signing,
                         **({'unsigned_sha256': 'c' * 64, 'certificate_sha256': 'd' * 64} if signing == 'stable' else {})})
     _, evidence = debug_test_fixture(binding)
-    return {'schema_version': 2, **binding, **copy.deepcopy(PLAN), 'mode': mode,
+    return {'schema_version': schema_version, **binding, **copy.deepcopy(PLAN), 'mode': mode,
             'version': VERSION, 'artifacts': entries, 'test_scope': 'full-debug-once',
             'debug_test_evidence': evidence,
             'license_assets': {role: fixture_license_report() for role in ('watch', 'phone')}}
@@ -136,8 +139,12 @@ class PackageContractTests(unittest.TestCase):
         for mode, profileable in (('debug', False), ('release', False), ('diagnostic', True)):
             record = manifest(mode)
             validate_artifacts(record, mode, VERSION, PLAN, signing='stable')
-            self.assertEqual(record['artifacts'][1]['package'], expected_identity(mode, VERSION, 'phone')['package'])
-            for index, role in enumerate(('watch', 'phone')):
+            self.assertEqual(next(entry for entry in record['artifacts'] if entry['role'] == 'phone')['package'],
+                             expected_identity(mode, VERSION, 'phone')['package'])
+            for index, entry in enumerate(record['artifacts']):
+                if entry['kind'] != 'application':
+                    continue
+                role = entry['role']
                 with self.subTest(mode=mode, role=role):
                     self.assertIs(expected_identity(mode, VERSION, role)['profileable'], profileable)
                     self.assertIs(record['artifacts'][index]['profileable'], profileable)
@@ -161,7 +168,7 @@ class PackageContractTests(unittest.TestCase):
                            ('version_name', '1.2.2'), ('sha256', 'bad'), ('certificate_sha256', 'bad'),
                            ('debuggable', True), ('file', 'another.apk')]:
             candidate = copy.deepcopy(original)
-            candidate['artifacts'][1][key] = value
+            candidate['artifacts'][2][key] = value
             changed.append(candidate)
         for record in changed:
             with self.subTest(record=changed.index(record)), self.assertRaises(ValueError):
@@ -191,14 +198,30 @@ class PackageContractTests(unittest.TestCase):
     def test_owner_confirmation_hash_changes_with_either_apk_certificate_abi_or_protocol(self):
         entries = manifest()['artifacts']
         original = package_identity(entries, PLAN['protocol'])
-        for index, key, value in [(0, 'sha256', 'e' * 64), (1, 'sha256', 'e' * 64),
-                                  (1, 'certificate_sha256', 'e' * 64), (1, 'abis', ['x86_64'])]:
+        for index, key, value in [(0, 'sha256', 'e' * 64), (1, 'sha256', 'e' * 64), (2, 'sha256', 'e' * 64),
+                                  (2, 'certificate_sha256', 'e' * 64), (2, 'abis', ['x86_64'])]:
             changed = copy.deepcopy(entries)
             changed[index][key] = value
             self.assertNotEqual(original['package_set_sha256'], package_identity(changed, PLAN['protocol'])['package_set_sha256'])
         protocol = copy.deepcopy(PLAN['protocol'])
         protocol['schema'] = 3
         self.assertNotEqual(original['package_set_sha256'], package_identity(entries, protocol)['package_set_sha256'])
+
+    def test_current_release_requires_both_exact_watch_abis_and_explicit_legacy_schema(self):
+        current = manifest()
+        self.assertEqual([entry['file'] for entry in current['artifacts']],
+                         ['watch-release-arm64-v8a.apk', 'watch-release-armeabi-v7a.apk', 'phone-release.apk'])
+        for value in ([], ['x86_64'], ['arm64-v8a', 'armeabi-v7a']):
+            changed = copy.deepcopy(current)
+            changed['artifacts'][0]['abis'] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'declared ARM ABI'):
+                validate_artifacts(changed, 'release', VERSION, PLAN, signing='stable')
+        old = manifest(schema_version=2)
+        with self.assertRaisesRegex(ValueError, 'manifest version'):
+            validate_artifacts(old, 'release', VERSION, PLAN, signing='stable')
+        validate_artifacts(old, 'release', VERSION, PLAN, signing='stable', allow_legacy_release=True)
+        legacy = package_identity(old['artifacts'], PLAN['protocol'], schema_version=2)
+        self.assertNotEqual(legacy['package_set_sha256'], package_identity(current['artifacts'], PLAN['protocol'])['package_set_sha256'])
 
     def test_success_string_cannot_replace_both_current_debug_task_scopes(self):
         original = manifest()
@@ -226,6 +249,35 @@ class PackageContractTests(unittest.TestCase):
                 archive.writestr('lib/x86_64/libfixture.so', b'fixture data')
                 archive.writestr('lib/arm64-v8a/libfixture.so', b'fixture data')
             self.assertEqual(native_abis(path), ['arm64-v8a', 'x86_64'])
+
+    def test_export_output_selection_uses_native_abis_and_rejects_extra_or_duplicate_outputs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            watch = root / 'android/app/build/outputs/apk/watchAndroid/release'
+            phone = root / 'android/companion/build/outputs/apk/phoneAndroid/release'
+            watch.mkdir(parents=True)
+            phone.mkdir(parents=True)
+            def apk(path, abis):
+                with zipfile.ZipFile(path, 'w') as archive:
+                    archive.writestr('AndroidManifest.xml', b'fixture manifest')
+                    for abi in abis:
+                        archive.writestr('lib/' + abi + '/fixture.so', b'fixture native data')
+            apk(watch / 'misleading-v7.apk', ['arm64-v8a'])
+            apk(watch / 'misleading-v8.apk', ['armeabi-v7a'])
+            apk(phone / 'managed.apk', [])
+            selected = package_outputs(root, 'release', PLAN)
+            self.assertEqual(selected['watch-release-arm64-v8a.apk'].name, 'misleading-v7.apk')
+            self.assertEqual(selected['watch-release-armeabi-v7a.apk'].name, 'misleading-v8.apk')
+            apk(watch / 'extra.apk', ['arm64-v8a', 'armeabi-v7a'])
+            with self.assertRaisesRegex(ValueError, 'output inventory'):
+                package_outputs(root, 'release', PLAN)
+            (watch / 'extra.apk').unlink()
+            apk(watch / 'misleading-v8.apk', ['arm64-v8a'])
+            with self.assertRaisesRegex(ValueError, 'Duplicate APK'):
+                package_outputs(root, 'release', PLAN)
+            apk(watch / 'misleading-v8.apk', ['arm64-v8a', 'armeabi-v7a'])
+            with self.assertRaisesRegex(ValueError, 'one declared ARM ABI'):
+                package_outputs(root, 'release', PLAN)
 
     def test_schema_and_dependency_growth_preserves_every_old_binding(self):
         before = {'gradle/verification-metadata.xml': xml(), 'app/gradle.lockfile': b'x:old:1=debug\nempty=release\n',

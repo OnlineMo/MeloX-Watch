@@ -9,6 +9,7 @@ import zipfile
 from ci_common import ROOT, expected_identity, require, sha256
 
 ROLES = ('watch', 'phone')
+RELEASE_ABIS = ('arm64-v8a', 'armeabi-v7a')
 MODES = ('debug', 'release', 'diagnostic')
 SPECS = {
     'watch': {'module': 'app', 'flavor': 'watchAndroid'},
@@ -271,7 +272,16 @@ def tasks_for(mode, plan, *, tests=False, outputs=True):
     return tasks
 
 
-def artifact_layout(mode, plan):
+def artifact_layout(mode, plan, *, schema_version=None):
+    require(mode in MODES, 'Unknown package build variant')
+    schema_version = (3 if mode == 'release' else 2) if schema_version is None else schema_version
+    require(type(schema_version) is int and schema_version in ((2, 3) if mode == 'release' else (2,)),
+            'Package layout schema differs')
+    if mode == 'release' and schema_version == 3:
+        require(plan['application_roles'] == list(ROLES), 'Release requires both application roles')
+        return ([{'role': 'watch', 'kind': 'application', 'variant': abi,
+                  'file': 'watch-release-' + abi + '.apk'} for abi in RELEASE_ABIS] +
+                [{'role': 'phone', 'kind': 'application', 'variant': 'default', 'file': 'phone-release.apk'}])
     entries = [{'role': role, 'kind': 'application', 'file': role + '-' + mode + '.apk'} for role in plan['application_roles']]
     if mode == 'diagnostic':
         entries += [{'role': role, 'kind': 'instrumentation', 'file': role + '-diagnostic-test.apk'}
@@ -279,8 +289,8 @@ def artifact_layout(mode, plan):
     return entries
 
 
-def artifact_files(mode, plan):
-    return {entry['file'] for entry in artifact_layout(mode, plan)} | {'build-manifest.json', 'SHA256SUMS', 'debug-tests.zip'}
+def artifact_files(mode, plan, *, schema_version=None):
+    return {entry['file'] for entry in artifact_layout(mode, plan, schema_version=schema_version)} | {'build-manifest.json', 'SHA256SUMS', 'debug-tests.zip'}
 
 
 def native_abis(apk):
@@ -291,15 +301,18 @@ def native_abis(apk):
     return sorted(abis)
 
 
-def validate_artifacts(manifest, mode, version, plan, *, signing):
-    require(type(manifest.get('schema_version')) is int and manifest['schema_version'] == 2 and
+def validate_artifacts(manifest, mode, version, plan, *, signing, allow_legacy_release=False):
+    require(type(allow_legacy_release) is bool, 'Legacy Release admission must be explicit')
+    schema = manifest.get('schema_version')
+    admitted = (2, 3) if mode == 'release' and allow_legacy_release else ((3,) if mode == 'release' else (2,))
+    require(type(schema) is int and schema in admitted and
             manifest.get('mode') == mode and manifest.get('version') == version,
             'Multi-package build manifest version or mode differs')
     require(exact_data({key: manifest.get(key) for key in plan}, plan), 'Package/protocol source binding differs')
     from package_test_evidence import BINDING_KEYS, validate_summary
     validate_summary(manifest.get('debug_test_evidence'), {key: manifest.get(key) for key in BINDING_KEYS})
     entries = manifest.get('artifacts')
-    expected = artifact_layout(mode, plan)
+    expected = artifact_layout(mode, plan, schema_version=schema)
     require(type(entries) is list and len(entries) == len(expected), 'Required APK collection is incomplete')
     for entry, layout in zip(entries, expected):
         require(type(entry) is dict and all(entry.get(key) == value for key, value in layout.items()),
@@ -319,6 +332,8 @@ def validate_artifacts(manifest, mode, version, plan, *, signing):
                 all(type(abi) is str and re.fullmatch(r'[A-Za-z0-9_-]{1,32}', abi) for abi in abis) and
                 abis == sorted(set(abis)),
                 'Actual APK ABI inventory is invalid')
+        if mode == 'release' and schema == 3 and entry['role'] == 'watch':
+            require(abis == [entry['variant']], 'Release Watch APK must contain exactly its declared ARM ABI')
         if signing == 'stable':
             require(type(entry.get('certificate_sha256')) is str and HASH.fullmatch(entry['certificate_sha256']) and
                     type(entry.get('unsigned_sha256')) is str and HASH.fullmatch(entry['unsigned_sha256']),
@@ -326,10 +341,16 @@ def validate_artifacts(manifest, mode, version, plan, *, signing):
     return entries
 
 
-def package_identity(entries, protocol):
-    require([entry['role'] for entry in entries] == list(ROLES) and
-            all(entry['kind'] == 'application' for entry in entries), 'Accepted candidate must contain watch and phone APKs')
+def package_identity(entries, protocol, *, schema_version=3):
+    layout = artifact_layout('release', {'application_roles': list(ROLES)}, schema_version=schema_version)
+    require(type(entries) is list and len(entries) == len(layout) and
+            all(type(entry) is dict and all(entry.get(key) == value for key, value in expected.items())
+                for entry, expected in zip(entries, layout)), 'Accepted candidate APK collection differs')
     fields = ('role', 'file', 'package', 'version_name', 'version_code', 'abis', 'sha256', 'certificate_sha256')
+    if schema_version == 3:
+        fields = ('role', 'variant') + fields[1:]
+        require(all(entry['abis'] == [entry['variant']] for entry in entries if entry['role'] == 'watch'),
+                'Accepted Watch APK ABI differs')
     packages = [{key: entry[key] for key in fields} for entry in entries]
     canonical = json.dumps({'packages': packages, 'protocol': protocol}, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
     return {'packages': packages, 'protocol': protocol, 'package_set_sha256': hashlib.sha256(canonical).hexdigest()}

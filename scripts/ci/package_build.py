@@ -246,6 +246,7 @@ def start(mode, root=ROOT, legacy=None, *, lint_first=False):
              'overall_limit_seconds': limit, 'collection': admission, 'completed': [], 'status': 'active'}
     state['single_debug_graph'] = mode == 'debug' and admission is None and not lint_first
     state['debug_output_hashes'] = None
+    state['candidate_release_output_hashes'] = None
     state['debug_test_evidence'] = None
     require(time.monotonic() < state['deadline_monotonic_seconds'], 'Package admission exhausted its cost budget')
     digest = write_state(root, state)
@@ -369,14 +370,18 @@ def execute_stage(root, state, stage, before, legacy):
             tasks = tasks_debug_assemble(state['plan'])
         else:
             tasks = tasks_outputs(state)
+            if state['mode'] == 'candidate':
+                from package_contract import tasks_for
+                tasks = tasks_for('release', state['plan'], tests=False)
         environment = legacy.gradle_environment(unsigned=state['binding']['event'] != 'pull_request' or state['collection'] is not None)
-        for name in ('CI_DEPENDENCY_PACKAGE_REQUEST_SHA256', 'CI_DEPENDENCY_PACKAGE_VARIANTS', 'CI_PACKAGE_FRESH_ROOM_SCHEMA', 'CI_PACKAGE_DEBUG_BINDING', 'CI_PACKAGE_SINGLE_DEBUG_GRAPH'):
+        for name in ('CI_DEPENDENCY_PACKAGE_REQUEST_SHA256', 'CI_DEPENDENCY_PACKAGE_VARIANTS', 'CI_PACKAGE_FRESH_ROOM_SCHEMA', 'CI_PACKAGE_DEBUG_BINDING', 'CI_PACKAGE_SINGLE_DEBUG_GRAPH', 'ORG_GRADLE_PROJECT_meloxCandidateReleaseSplits'):
             environment.pop(name, None)
         if stage == 'test-debug':
             environment['CI_PACKAGE_DEBUG_BINDING'] = json.dumps(state['binding'], sort_keys=True, separators=(',', ':'), allow_nan=False)
             if state['single_debug_graph']:
                 environment['CI_PACKAGE_SINGLE_DEBUG_GRAPH'] = 'true'
         command = legacy.gradle_command(tasks)
+        base_command_length = len(command)
         if (stage == 'test-debug' and state['single_debug_graph']) or (
                 state['mode'] == 'candidate' and stage in ('test-debug', 'lint-build')):
             heap, reason = debug_gradle_heap(root, ordinary_debug=state['mode'] == 'debug')
@@ -398,8 +403,9 @@ def execute_stage(root, state, stage, before, legacy):
         if state['mode'] == 'debug' and state['collection'] is None and not main_push:
             command.append('--parallel')
         if state['mode'] == 'candidate' and stage == 'lint-build':
-            # Release and Diagnostic compilation otherwise overlap in the same bounded Kotlin daemon.
+            # Release splits share one optimized graph; Diagnostic keeps its original singleton ABI invocation.
             command.append('--max-workers=1')
+            command.append('-PmeloxCandidateReleaseSplits=true')
         if stage == 'test-debug':
             # Keep independent application scopes in one invocation; its failure still gates later stages.
             command.append('--continue')
@@ -408,9 +414,25 @@ def execute_stage(root, state, stage, before, legacy):
             run_options['limits'] = BuildLimits(phase_seconds=SINGLE_DEBUG_GRAPH_SECONDS)
         try:
             legacy.run_gradle(command, cwd=Path(root) / 'android', env=environment,
-                              phase='package-' + stage, build_sha=state['binding']['build_sha'],
+                              phase='package-release' if state['mode'] == 'candidate' and stage == 'lint-build' else 'package-' + stage,
+                              build_sha=state['binding']['build_sha'],
                               total_deadline=state['deadline_monotonic_seconds'],
                               overall_limit_seconds=state['overall_limit_seconds'], **run_options)
+            if state['mode'] == 'candidate' and stage == 'lint-build':
+                require(source_hashes(root) == state['source_input_hashes'], 'Release build changed its frozen source')
+                require(input_hashes(root) == before, 'Release build changed strict dependency/schema bytes')
+                state['candidate_release_output_hashes'] = release_output_hashes(root, state['plan'])
+                from package_contract import tasks_for
+                diagnostic = legacy.gradle_command(tasks_for('diagnostic', state['plan'], tests=False))
+                diagnostic += [option for option in command[base_command_length:]
+                               if option != '-PmeloxCandidateReleaseSplits=true']
+                diagnostic.append('-PmeloxCandidateReleaseSplits=false')
+                legacy.run_gradle(diagnostic, cwd=Path(root) / 'android', env=environment,
+                                  phase='package-diagnostic', build_sha=state['binding']['build_sha'],
+                                  total_deadline=state['deadline_monotonic_seconds'],
+                                  overall_limit_seconds=state['overall_limit_seconds'])
+                require(release_output_hashes(root, state['plan']) == state['candidate_release_output_hashes'],
+                        'Diagnostic build changed the original Release outputs')
         except Exception:
             if stage == 'test-debug' and state['single_debug_graph']:
                 try:
@@ -448,6 +470,44 @@ def debug_output_hashes(root, plan):
     return result
 
 
+def package_outputs(root, mode, plan):
+    """Match actual APK ABI inventory to the exact layout; names never establish an ABI."""
+    result = {}
+    for role in plan['application_roles']:
+        spec = SPECS[role]
+        kinds = ['application'] + (['instrumentation'] if mode == 'diagnostic' and role in plan['instrumentation_roles'] else [])
+        for kind in kinds:
+            relative = ('android/' + spec['module'] + '/build/outputs/apk/' +
+                        ('androidTest/' + spec['flavor'] + '/diagnostic' if kind == 'instrumentation'
+                         else spec['flavor'] + '/' + mode))
+            directory = safe_path(root, relative)
+            apks = [safe_path(root, path.relative_to(root).as_posix(), file=True) for path in directory.glob('*.apk')]
+            layouts = [entry for entry in artifact_layout(mode, plan) if entry['role'] == role and entry['kind'] == kind]
+            require(len(apks) == len(layouts), 'APK output inventory differs from its declared role and kind')
+            for apk in apks:
+                require(0 < apk.stat().st_size <= 256 * 1024 * 1024, 'APK output exceeds its bound')
+                if mode == 'release' and role == 'watch':
+                    abis = native_abis(apk)
+                    matches = [entry for entry in layouts if abis == [entry['variant']]]
+                    require(len(matches) == 1, 'Release Watch output must contain one declared ARM ABI')
+                    layout = matches[0]
+                else:
+                    layout = layouts[0]
+                require(layout['file'] not in result, 'Duplicate APK output variant')
+                result[layout['file']] = apk
+    require(set(result) == {entry['file'] for entry in artifact_layout(mode, plan)}, 'Required APK output variant is missing')
+    return result
+
+
+def release_output_hashes(root, plan):
+    outputs = list(package_outputs(root, 'release', plan).values())
+    for role in plan['application_roles']:
+        spec = SPECS[role]
+        outputs.append(safe_path(root, 'android/' + spec['module'] + '/build/reports/lint-results-' +
+                                 spec['flavor'] + 'Release.xml', file=True))
+    return {path.relative_to(root).as_posix(): sha256(path) for path in outputs}
+
+
 def tasks_debug_tests(plan):
     from package_contract import tasks_for
     return tasks_for('debug', plan, tests=True, outputs=False)
@@ -477,6 +537,10 @@ def export(root, state):
     if state['single_debug_graph']:
         require(state['debug_output_hashes'] is not None and debug_output_hashes(root, state['plan']) == state['debug_output_hashes'],
                 'Single-graph Debug outputs changed before export')
+    if state['mode'] == 'candidate':
+        require(state.get('candidate_release_output_hashes') is not None and
+                release_output_hashes(root, state['plan']) == state['candidate_release_output_hashes'],
+                'Candidate Release outputs changed before export')
     debug_archive = safe_path(root, DEBUG_REPORT + '/' + ARCHIVE_FILE, file=True)
     validate_debug(debug_archive, state['binding'], state['debug_test_evidence'])
     tools = build_tools(state['toolchain'])
@@ -496,16 +560,11 @@ def export(root, state):
         shutil.copyfile(debug_archive, destination / ARCHIVE_FILE)
         entries = []
         license_assets = {}
+        outputs = package_outputs(root, variant, state['plan'])
         for layout in artifact_layout(variant, state['plan']):
             role = layout['role']
             spec = SPECS[role]
-            relative = ('android/' + spec['module'] + '/build/outputs/apk/' +
-                        ('androidTest/' + spec['flavor'] + '/diagnostic' if layout['kind'] == 'instrumentation'
-                         else spec['flavor'] + '/' + variant))
-            directory = safe_path(root, relative)
-            apks = list(directory.glob('*.apk'))
-            require(len(apks) == 1, 'Expected one universal APK for each declared role and kind')
-            apk = safe_path(root, apks[0].relative_to(root).as_posix(), file=True)
+            apk = outputs[layout['file']]
             expected = expected_identity(variant, state['version'], role)
             if layout['kind'] == 'instrumentation':
                 actual = inspect_test_apk(apk, tools, expected['package'])
@@ -517,6 +576,8 @@ def export(root, state):
                     source = 'android/' + spec['module'] + '/src/main/' + asset
                     require(state['source_input_hashes'].get(source) == digest,
                             'APK license bytes differ from their frozen source input')
+                require(role not in license_assets or exact_data(license_assets[role], notices),
+                        'Watch ABI variants must retain identical license assets')
                 license_assets[role] = notices
             entry = {**layout, **actual, 'abis': native_abis(apk), 'sha256': sha256(apk)}
             if state['binding']['event'] == 'pull_request':
@@ -528,7 +589,7 @@ def export(root, state):
                 entry['signing'] = 'unsigned'
             shutil.copyfile(apk, destination / layout['file'])
             entries.append(entry)
-        manifest = {'schema_version': 2, **state['binding'], **state['plan'], 'mode': variant,
+        manifest = {'schema_version': 3 if variant == 'release' else 2, **state['binding'], **state['plan'], 'mode': variant,
                     'version': state['version'], 'toolchain': state['toolchain'], 'artifacts': entries,
                     'source_input_hashes': state['source_input_hashes'], 'strict_input_hashes': state['input_hashes'],
                     'room_declarations': state['room_declarations'],
