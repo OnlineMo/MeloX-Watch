@@ -43,6 +43,25 @@ def release_history(client):
     return history, tags
 
 
+def release_preview_max_code(client):
+    """Release previews share the installed package code, but not the formal v* name sequence."""
+    maximum = 0
+    for tag in client.pages('/tags'):
+        name = tag['name']
+        # The first rolling preview has its own .dev identity and Debug certificate.
+        if not name.startswith('preview-') or name == 'preview-0.0.1':
+            continue
+        require(re.fullmatch(r'preview-(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', name) is not None,
+                'Noncanonical existing Release preview tag')
+        blob = client.get('/contents/version.properties?ref=' + name)
+        require(blob['type'] == 'file' and blob['encoding'] == 'base64', 'Invalid Release preview version file')
+        version = parse_version(base64.b64decode(blob['content'], validate=False).decode('utf-8'))
+        require('preview-' + version['versionName'] == name and int(version['versionCode']) > 0,
+                'Release preview tag and version metadata disagree')
+        maximum = max(maximum, int(version['versionCode']))
+    return maximum
+
+
 def validate_snapshot(descriptor, cwd=ROOT):
     source, snapshot = descriptor['source_sha'], descriptor['snapshot_sha']
     require(SHA_PATTERN.fullmatch(source) and SHA_PATTERN.fullmatch(snapshot), 'Invalid candidate commit identity')
@@ -110,9 +129,11 @@ def prepare():
     prerelease = os.environ.get('PRERELEASE') == 'true'
     require(requested != '0.1.0' or prerelease, 'The first 0.1.0 must be a prerelease')
     history, tags = release_history(client)
+    preview_max_code = release_preview_max_code(client)
     require('v' + requested not in tags, 'Version tag already exists; recover original bytes or use a higher version')
     count = int(git('rev-list', '--count', source))
-    code = next_release(requested, history, count, properties(ROOT / 'version.properties'))
+    code = next_release(requested, history, count, properties(ROOT / 'version.properties'),
+                        historical_code_floor=preview_max_code)
     git('switch', '--detach', source)
     (ROOT / 'version.properties').write_text(
         '# Candidate snapshot; never merge into development branches.\n'
@@ -123,7 +144,7 @@ def prepare():
     git('-c', 'commit.gpgsign=false', 'commit', '-m', 'chore(release): v' + requested, env=identity)
     descriptor = {'schema_version': 2, 'repository': REPOSITORY, 'source_sha': source, **plan,
                   'snapshot_sha': git('rev-parse', 'HEAD'), 'main_commit_count': count,
-                  'previous_max_code': max((code for _, code in history), default=0),
+                  'previous_max_code': max(preview_max_code, max((code for _, code in history), default=0)),
                   'version': {'versionName': requested, 'versionCode': str(code)}, 'prerelease': prerelease,
                   'run_id': run_id, 'run_attempt': attempt,
                   'toolchain_sha256': sha256(ROOT / '.ci/toolchain.properties'),

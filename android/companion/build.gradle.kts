@@ -46,6 +46,7 @@ android {
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
+            ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
             signingConfig = null
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

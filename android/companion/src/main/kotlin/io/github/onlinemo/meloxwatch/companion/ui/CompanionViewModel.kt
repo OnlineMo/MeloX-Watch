@@ -939,13 +939,22 @@ internal class CompanionViewModel(
 
     fun cancelTrackSelection() {
         val old = state.value
+        if (old.trackSelection == CompanionTrackSelection.NONE) return
         val screen = if (old.trackSelection == CompanionTrackSelection.PLAYLIST_ADD) CompanionScreen.PLAYLIST else CompanionScreen.DISPLAY
         val kind = if (screen == CompanionScreen.PLAYLIST) TransferCatalogKind.PLAYLIST_MEMBERS else old.group?.state?.kind?.let(::membersKind) ?: TransferCatalogKind.ALBUMS
         val parent = if (screen == CompanionScreen.PLAYLIST) old.playlist?.row?.playlistId else old.group?.state?.entityId
+        val target = if (screen == CompanionScreen.PLAYLIST) old.playlist?.target else old.group?.target
+        val sessionId = if (screen == CompanionScreen.PLAYLIST) old.playlist?.sessionId else old.group?.sessionId
         endTrackSelection()
         viewGeneration = Math.addExact(viewGeneration, 1L)
         if (work != null) stop()
         updateState { it.copy(screen = screen, pageWindow = if (parent == null) emptyWindow(if (screen == CompanionScreen.PLAYLIST) TransferCatalogKind.PLAYLISTS else TransferCatalogKind.ALBUMS) else emptyWindow(kind, parentId = parent)) }
+        // The selection query retired the parent view; an explicit return reads its same authorized target again.
+        val current = state.value
+        if (foreground && current.available && current.allowed(TransferCapability.READ_LIBRARY) && parent != null &&
+            target != null && sessionId != null && current.connection.target?.fingerprint == target && current.connection.sessionId == sessionId) {
+            refresh(kind, "", parent)
+        }
     }
 
     fun toggleTrack(row: TransferCatalogRow.Track) {

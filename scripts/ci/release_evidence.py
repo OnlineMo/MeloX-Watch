@@ -187,7 +187,11 @@ def verify_protections(client, approval, tag):
             continue
         kinds = {rule['type'] for rule in value['rules']}
         require('creation' not in kinds, 'Tag creation is blocked by an active ruleset')
-        if {'update', 'deletion'} <= kinds and not value.get('bypass_actors'):
+        # Unknown actor metadata cannot prove that every actor is constrained by this rule.
+        bypass_actors = value.get('bypass_actors')
+        require(type(bypass_actors) is list and not bypass_actors,
+                'Tag bypass actor metadata must be a visible empty list')
+        if {'update', 'deletion'} <= kinds:
             protected = True
     require(protected, 'Immutable tag protection with no bypass is missing')
     return {'github_actions_app_id': actions_app_id, 'branches': ['main', 'contribution'], 'tag': tag}
