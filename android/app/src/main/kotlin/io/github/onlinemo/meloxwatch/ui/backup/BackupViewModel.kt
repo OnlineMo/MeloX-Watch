@@ -57,6 +57,7 @@ class BackupViewModel(
     private var backBinding: BackBinding? = null
     private var pendingBackCapture: Any? = null
     private var backPane = ProbePaneVisit(BackPaneKey(BackupUiPage.HOME), Any())
+    private var preparedBackVisit: ProbePaneVisit? = null
     private var missingParent = BackupUiPage.HOME
     // Retiring an idle preview during gesture hiding cannot revoke its already admitted pure Back.
     private var hiddenIdleBack = false
@@ -64,18 +65,23 @@ class BackupViewModel(
         val current = mutableState.value
         val key = BackPaneKey(current.page, current.selectedMissing?.trackId.takeIf { current.page == BackupUiPage.RELINK },
             current.selectedMissing?.hintId.takeIf { current.page == BackupUiPage.RELINK })
-        if (backPane.key != key) backPane = ProbePaneVisit(key, Any())
+        val prepared = preparedBackVisit?.takeIf { it.key == key }
+        if (backPane.key != key || prepared != null) {
+            backPane = prepared ?: ProbePaneVisit(key, Any())
+            if (prepared != null) preparedBackVisit = null
+        }
         return backPane
     }
 
     internal fun bindBackPreviewNavigation(capture: ProbePaneNavigationCapture): AutoCloseable {
         backBinding?.open = false
         pendingBackCapture = null
+        preparedBackVisit = null
         val binding = BackBinding(capture)
         backBinding = binding
         return AutoCloseable {
             binding.open = false
-            if (backBinding === binding) { backBinding = null; pendingBackCapture = null }
+            if (backBinding === binding) { backBinding = null; pendingBackCapture = null; preparedBackVisit = null }
         }
     }
 
@@ -99,8 +105,8 @@ class BackupViewModel(
                 if (backBinding === binding && binding.open && epoch == capturedEpoch && draftRevision == revision &&
                     canAct() && backPreviewPane == from) {
                     resumed = true
-                    resume()
-                    if (backPreviewPane.key == target.key) backPane = target
+                    preparedBackVisit = target
+                    try { resume() } finally { backPreviewPane; preparedBackVisit = null }
                 }
             }
         }
@@ -119,6 +125,7 @@ class BackupViewModel(
         if (!selected) {
             hiddenIdleBack = false
             pendingBackCapture = null
+            preparedBackVisit = null
             draftRevision++
             picker?.retired = true
             queuedPick = null
@@ -129,12 +136,16 @@ class BackupViewModel(
         }
     }
 
-    fun setVisible(value: Boolean) {
+    fun setVisible(value: Boolean, retainEdgeBack: Boolean = false) {
         val actual = value && pageSelected
-        if (visible == actual) return
-        hiddenIdleBack = !actual && pageSelected && mutableState.value.canEdit && operation == null && retirement == null
+        if (visible == actual) {
+            if (!actual && !retainEdgeBack) hiddenIdleBack = false
+            return
+        }
+        hiddenIdleBack = !actual && retainEdgeBack && pageSelected && mutableState.value.canEdit && operation == null && retirement == null
         visible = actual
         pendingBackCapture = null
+        preparedBackVisit = null
         epoch++
         observer?.cancel()
         observer = null
@@ -176,7 +187,7 @@ class BackupViewModel(
         val current = mutableState.value
         val admittedIdleReturn = !visible && hiddenIdleBack && current.ready &&
             !current.pickerPending && !current.targetPickerPending && operation == null
-        if (!admittedIdleReturn && (!current.canEdit || operation != null || retirement != null)) return true
+        if (!admittedIdleReturn && (!visible || !current.canEdit || operation != null || retirement != null)) return true
         hiddenIdleBack = false
         val from = backPreviewPane
         if (page == BackupUiPage.RELINK) returnTo(BackupUiPage.MISSING_FILES)
@@ -567,6 +578,7 @@ class BackupViewModel(
         backBinding?.open = false
         backBinding = null
         pendingBackCapture = null
+        preparedBackVisit = null
         pageSelected = false
         visible = false
         epoch++

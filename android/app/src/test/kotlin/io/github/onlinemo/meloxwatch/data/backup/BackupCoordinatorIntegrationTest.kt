@@ -152,6 +152,11 @@ class BackupCoordinatorIntegrationTest {
             val exportPane = model.backPreviewPane
             model.setVisible(false)
             assertTrue(model.back())
+            assertEquals(BackupUiPage.EXPORT, model.state.value.page)
+            assertTrue(returns.isEmpty())
+            model.setVisible(true)
+            model.setVisible(false, retainEdgeBack = true)
+            assertTrue(model.back())
             assertEquals(BackupUiPage.HOME, model.state.value.page)
             assertEquals(exportPane to model.backPreviewPane, returns.single())
             assertEquals(originalPane.key, model.backPreviewPane.key)

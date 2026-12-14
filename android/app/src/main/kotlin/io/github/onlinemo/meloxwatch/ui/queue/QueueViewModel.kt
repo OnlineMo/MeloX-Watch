@@ -173,8 +173,8 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
         val target = ProbePaneVisit(BackPaneKey(draft.action, draft.entry?.queueEntryId), Any())
         val binding = backBinding?.takeIf { it.open }
         if (binding == null || from.key == target.key) {
-            mutableUiState.value = state.copy(editor = draft, editMessage = if (clearMessage) null else state.editMessage)
             backPane = target
+            mutableUiState.value = state.copy(editor = draft, editMessage = if (clearMessage) null else state.editMessage)
             return
         }
         if (pendingBackCapture != null) return
@@ -191,8 +191,8 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
                     backPreviewPane == from && actual.editor === state.editor && allowed(actual) &&
                     actual.snapshot?.generationId == draft.base.generationId && actual.snapshot?.queueRevision == draft.base.queueRevision) {
                     resumed = true
-                    mutableUiState.value = actual.copy(editor = draft, editMessage = if (clearMessage) null else actual.editMessage)
                     backPane = target
+                    mutableUiState.value = actual.copy(editor = draft, editMessage = if (clearMessage) null else actual.editMessage)
                 }
             }
         }
@@ -201,8 +201,8 @@ class QueueViewModel(application: Application) : AndroidViewModel(application) {
             if (!resumed && visible && allowed(mutableUiState.value) && backPreviewPane == from &&
                 mutableUiState.value.snapshot?.generationId == draft.base.generationId &&
                 mutableUiState.value.snapshot?.queueRevision == draft.base.queueRevision) {
-                mutableUiState.value = mutableUiState.value.let { it.copy(editor = draft, editMessage = if (clearMessage) null else it.editMessage) }
                 backPane = target
+                mutableUiState.value = mutableUiState.value.let { it.copy(editor = draft, editMessage = if (clearMessage) null else it.editMessage) }
             }
         }
     }
