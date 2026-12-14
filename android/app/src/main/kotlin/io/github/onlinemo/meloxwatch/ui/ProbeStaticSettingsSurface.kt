@@ -29,7 +29,7 @@ internal fun LazyListScope.probeStaticSettingsRows(page: ProbePage, enabled: Boo
     if (page == ProbePage.SETTINGS) section("settings:group:player", R.string.watch_settings_player)
     navigation("settings:audio", R.string.watch_settings_audio, WatchGlyph.VOLUME, ProbePage.SETTINGS_AUDIO)
     navigation("settings:behavior", R.string.watch_settings_behavior, WatchGlyph.REPEAT, ProbePage.SETTINGS_PLAYBACK)
-    navigation("settings:controls", R.string.watch_settings_controls, WatchGlyph.PLAY, ProbePage.SETTINGS_CONTROLS)
+    navigation("settings:controls", R.string.watch_settings_controls, WatchGlyph.TAP, ProbePage.SETTINGS_CONTROLS)
     if (page == ProbePage.SETTINGS_PLAYER) return
     section("settings:group:appearance", R.string.watch_settings_appearance)
     item(key = "settings:themes-background") {
@@ -39,7 +39,7 @@ internal fun LazyListScope.probeStaticSettingsRows(page: ProbePage, enabled: Boo
         }
     }
     item(key = "settings:player-appearance") {
-        WatchNavigationRow(stringResource(R.string.watch_settings_player_appearance), WatchGlyph.PLAY,
+        WatchNavigationRow(stringResource(R.string.watch_settings_player_appearance), WatchGlyph.EYE,
             enabled = enabled, detail = stringResource(R.string.watch_settings_appearance_detail)) {
             onAppearance(AppearanceSection.BACKGROUND)
         }
@@ -51,15 +51,15 @@ internal fun LazyListScope.probeStaticSettingsRows(page: ProbePage, enabled: Boo
     navigation("settings:library", R.string.watch_settings_sources_scan, WatchGlyph.LIBRARY,
         ProbePage.SETTINGS_LIBRARY, R.string.watch_settings_sources_detail)
     section("settings:group:watch", R.string.watch_settings_watch)
-    navigation("settings:watch", R.string.watch_settings_haptics_display, WatchGlyph.INFO, ProbePage.SETTINGS_WATCH)
+    navigation("settings:watch", R.string.watch_settings_haptics_display, WatchGlyph.WATCH, ProbePage.SETTINGS_WATCH)
     item(key = "settings:battery") {
         val power = LocalWatchPowerSnapshot.current
-        WatchNavigationRow(stringResource(R.string.watch_power_title), WatchGlyph.MOON, enabled = enabled,
+        WatchNavigationRow(stringResource(R.string.watch_power_title), WatchGlyph.BATTERY, enabled = enabled,
             detail = stringResource(R.string.watch_power_summary, watchBatteryLevelText(power), watchPowerSaveStatusText(power))) {
             onNavigate(ProbePage.SETTINGS_BATTERY)
         }
     }
     section("settings:group:data", R.string.watch_settings_data_group)
     navigation("settings:storage", R.string.watch_settings_data, WatchGlyph.FOLDER, ProbePage.SETTINGS_DATA)
-    navigation("settings:about", R.string.watch_settings_about, WatchGlyph.INFO, ProbePage.HELP)
+    navigation("settings:about", R.string.watch_settings_about, WatchGlyph.MUSIC, ProbePage.HELP)
 }

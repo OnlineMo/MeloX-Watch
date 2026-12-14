@@ -47,7 +47,9 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.layout
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchPowerSnapshot
 import androidx.compose.ui.semantics.Role
@@ -171,7 +173,7 @@ internal fun LyricsTextBlock(
     } else false
     val focused = if (visible) {
         val value by interaction.collectIsFocusedAsState()
-        value
+        value && LocalInputModeManager.current.inputMode == InputMode.Keyboard
     } else false
     val shape = RoundedCornerShape(8.dp)
     val alignment = if (options.alignment == LyricsAlignment.CENTER) TextAlign.Center else TextAlign.Start
@@ -251,7 +253,7 @@ internal fun LyricsTextBlock(
         modifier.fillMaxWidth().heightIn(min = if (actionLabel != null) 48.dp else 0.dp)
             .clip(shape)
             .background(if (pressed) colors.pressed else if (transparent) Color.Transparent else colors.surface)
-            .border(if (focused) 2.dp else 0.dp, if (focused) colors.focus else Color.Transparent, shape)
+            .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier)
             .semantics(mergeDescendants = true) {
                 if (actionLabel != null && onPreview == null) disabled()
                 if (active) {
