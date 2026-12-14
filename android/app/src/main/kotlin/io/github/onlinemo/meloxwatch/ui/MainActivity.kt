@@ -563,6 +563,15 @@ class MainActivity : ComponentActivity() {
         }))
     }
     internal fun currentBackPane(page: ProbePage): ProbePaneVisit? = backPaneReaders[page]?.invoke()
+    internal fun capturedPaneSaveableKey(visit: ProbePaneVisit?, fallback: String): String {
+        val key = visit?.key ?: return fallback
+        if (key is OwnedBackPaneKey && key.owner == BackPaneOwner.ONLINE) {
+            onlineViewModel.backPreviewSaveableKey(key.key)?.let { return "online:$it" }
+        }
+        // These captured logical keys contain immutable enum, identifier and query values only.
+        // Their value includes every field used by the animation's content key, never a live visit token.
+        return key.toString()
+    }
     internal fun isCurrentPaneSettled(page: ProbePage): Boolean = settledBackPanes[page]?.let {
         it.first == currentBackPane(page) && it.second
     } ?: true
@@ -2628,7 +2637,9 @@ private fun ProbeApp(
                 val library = shown.library
                 val targetRequest = shown.targetRequest
                 val visiblePage = visiblePage && paneActive
-                backupPanels.SaveableStateProvider("${backup.page}:${targetRequest?.missingTrackId}") {
+                val backupLane = activity.capturedPaneSaveableKey(shown.visit,
+                    "backup:${backup.page}:${backup.selectedMissing?.trackId}:${backup.selectedMissing?.hintId}")
+                backupPanels.SaveableStateProvider("$backupLane:target:${targetRequest?.missingTrackId}") {
                 Box(Modifier.fillMaxSize().drawWithContent {
                     drawContent()
                     if (visiblePage && !activity.edgeBackInProgress) {
@@ -3342,29 +3353,40 @@ private fun ProbeApp(
                     val paneContent: @Composable () -> Unit = { listContent(shown, paneActive) }
                     if (page == ProbePage.QUEUE) {
                         val editor = shown.queue.editor
-                        val lane = if (editor == null || editor.action == QueueEditAction.CHOOSE_ENTRY) "rows" else "editor:${editor.action}"
+                        val lane = if (editor == null || editor.action == QueueEditAction.CHOOSE_ENTRY) "rows"
+                            else activity.capturedPaneSaveableKey(shown.backPreviewPane,
+                                "editor:${editor.action}:${editor.entry?.queueEntryId}")
                         queuePanels.SaveableStateProvider(lane, paneContent)
                     } else if (page == ProbePage.PLAYLISTS) {
                         val entry = shown.playlistEntry
                         val lists = shown.playlists
-                        val lane = "${entry.screen}:${entry.folder?.nodeId}:${entry.referenceHistoryPlaylistId}:" +
+                        val lane = activity.capturedPaneSaveableKey(shown.backPreviewPane,
+                            ("${entry.screen}:${entry.folder?.sourceId}:${entry.folder?.nodeId}:${entry.referenceHistoryPlaylistId}:" +
                             "${entry.recovery?.view?.snapshot?.playlistId}:${entry.recovery?.member?.memberId}:" +
                             "${lists.screen}:${lists.playlistId}:${lists.selected?.member?.memberId}:" +
-                            "${lists.nameDraft?.purpose}:${lists.nameDraft?.playlistId}:${lists.folderDraft?.purpose}"
+                            "${lists.nameDraft?.purpose}:${lists.nameDraft?.playlistId}:${lists.folderDraft?.purpose}:" +
+                            "${lists.addDraft?.target?.playlistId}"))
                         playlistPanels.SaveableStateProvider(lane, paneContent)
                     } else if (page in setOf(ProbePage.ONLINE, ProbePage.LISTEN_NOW, ProbePage.SEARCH)) {
                         val state = shown.online
-                        onlinePanels.SaveableStateProvider("${state.screen}:${state.kind}:${state.selected?.id}:${state.snapshot?.id}", paneContent)
+                        val lane = activity.capturedPaneSaveableKey(shown.backPreviewPane,
+                            "online:${state.screen}:${state.kind}:${state.searchDraft}:${state.selected?.id}:${state.snapshot?.id}")
+                        onlinePanels.SaveableStateProvider(lane, paneContent)
                     } else if (page == ProbePage.LIBRARY) {
                     // 鲜读完成前不领取旧分组的滚动槽，避免临时空列表把保存锚点钳到顶部。
                     val groupWaiting = library.isGroupBrowse && (library.page == null ||
                         (library.screen in setOf(LibraryScreen.ALBUMS, LibraryScreen.ARTISTS) || library.isArtistGroup) &&
                             library.groupPage == null || library.browseWindowIdentity == null)
-                    if (groupWaiting) paneContent() else libraryPanels.SaveableStateProvider(shown.librarySlot, paneContent)
+                    val richSlot = shown.librarySlot.startsWith("DETAIL:") || shown.librarySlot.startsWith("SINGLE:") ||
+                        shown.librarySlot.startsWith("GROUP:")
+                    val slot = if (richSlot) shown.librarySlot else activity.capturedPaneSaveableKey(shown.backPreviewPane, shown.librarySlot)
+                    if (groupWaiting) paneContent() else libraryPanels.SaveableStateProvider(slot, paneContent)
                     } else if (page.isPreferencesEditorPage()) {
-                        preferencesPanels.SaveableStateProvider(shown.preferences.picker?.kind?.name ?: "root", paneContent)
+                        preferencesPanels.SaveableStateProvider(activity.capturedPaneSaveableKey(shown.backPreviewPane,
+                            shown.preferences.picker?.kind?.name ?: "root"), paneContent)
                     } else if (page == ProbePage.APPEARANCE) {
-                        appearancePanels.SaveableStateProvider(if (shown.languageToken == null) "root:${shown.appearanceSection.name}" else "language", paneContent)
+                        appearancePanels.SaveableStateProvider(activity.capturedPaneSaveableKey(shown.backPreviewPane,
+                            if (shown.languageToken == null) "root:${shown.appearanceSection.name}" else "language:${shown.appearanceSection.name}"), paneContent)
                     } else paneContent()
                 } else listContent(pane, true)
             }
