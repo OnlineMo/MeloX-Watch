@@ -5,9 +5,17 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistMutation
 import io.github.onlinemo.meloxwatch.data.playlists.PlaylistMutationRequest
 import io.github.onlinemo.meloxwatch.data.themes.ThemeStorageRecords
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
+import io.github.onlinemo.meloxwatch.ui.backup.BackupUiPage
+import io.github.onlinemo.meloxwatch.ui.backup.BackupViewModel
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -97,6 +105,59 @@ class BackupCoordinatorIntegrationTest {
         val startup = withTimeout(20_000L) { fixture.coordinator.initializeStorage() }
         assertTrue(startup is BackupStartupState.Ready && !startup.recoveredPendingRun)
         assertEquals(BackupAccessState.READY, fixture.barrier.state.value)
+        val store = ViewModelStore()
+        val model = ViewModelProvider(store, viewModelFactory { initializer {
+            BackupViewModel(fixture.coordinator, BackupDocuments(fixture.context, fixture.io))
+        } })[BackupViewModel::class.java]
+        val calls = mutableListOf<Pair<() -> Unit, () -> Unit>>()
+        val targets = mutableListOf<ProbePaneVisit>()
+        val returns = mutableListOf<Pair<ProbePaneVisit, ProbePaneVisit>>()
+        val capture = object : ProbePaneNavigationCapture {
+            override fun beforeEnter(from: ProbePaneVisit, target: ProbePaneVisit, parentKey: Any,
+                onRejected: () -> Unit, resume: () -> Unit): Boolean {
+                calls.add(onRejected to resume)
+                targets.add(target)
+                assertEquals(from.key, parentKey)
+                return true
+            }
+            override fun returned(from: ProbePaneVisit, target: ProbePaneVisit) { returns.add(from to target) }
+        }
+        try {
+            model.setPageSelected(true)
+            model.setVisible(true)
+            val originalPane = model.backPreviewPane
+            val binding = model.bindBackPreviewNavigation(capture)
+            model.beginExport()
+            model.beginExport()
+            assertEquals(1, calls.size)
+            assertEquals(BackupUiPage.HOME, model.state.value.page)
+            calls[0].first()
+            model.beginRestore()
+            assertEquals(2, calls.size)
+            model.setVisible(false)
+            calls[1].second()
+            assertEquals(BackupUiPage.HOME, model.state.value.page)
+            model.setVisible(true)
+            val successor = model.bindBackPreviewNavigation(capture)
+            binding.close()
+            model.beginExport()
+            assertEquals(3, calls.size)
+            calls[2].second()
+            assertEquals(BackupUiPage.EXPORT, model.state.value.page)
+            assertTrue(targets[2].token === model.backPreviewPane.token)
+            model.beginRestore()
+            model.setScope(BackupScope.HISTORY, false)
+            calls[3].second()
+            assertEquals(BackupUiPage.EXPORT, model.state.value.page)
+            val exportPane = model.backPreviewPane
+            model.setVisible(false)
+            assertTrue(model.back())
+            assertEquals(BackupUiPage.HOME, model.state.value.page)
+            assertEquals(exportPane to model.backPreviewPane, returns.single())
+            assertEquals(originalPane.key, model.backPreviewPane.key)
+            assertEquals(1, fixture.closedPlaybackCalls)
+            successor.close()
+        } finally { model.setPageSelected(false); store.clear() }
     }
 
     @Test(timeout = 60_000L)

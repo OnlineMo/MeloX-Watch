@@ -16,6 +16,8 @@ import io.github.onlinemo.meloxwatch.data.backup.BackupScope
 import io.github.onlinemo.meloxwatch.data.backup.BackupSelection
 import io.github.onlinemo.meloxwatch.data.backup.BackupStartupState
 import io.github.onlinemo.meloxwatch.model.TrackKey
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -50,6 +52,61 @@ class BackupViewModel(
     private var queuedMissingPage: MissingPageRequest? = null
     private var targetRequest: BackupRelinkTargetRequest? = null
     private var queuedTarget: RelinkTarget? = null
+    private data class BackPaneKey(val page: BackupUiPage, val track: String? = null, val hint: String? = null)
+    private class BackBinding(val capture: ProbePaneNavigationCapture) { var open = true }
+    private var backBinding: BackBinding? = null
+    private var pendingBackCapture: Any? = null
+    private var backPane = ProbePaneVisit(BackPaneKey(BackupUiPage.HOME), Any())
+    private var missingParent = BackupUiPage.HOME
+    // Retiring an idle preview during gesture hiding cannot revoke its already admitted pure Back.
+    private var hiddenIdleBack = false
+    internal val backPreviewPane: ProbePaneVisit get() {
+        val current = mutableState.value
+        val key = BackPaneKey(current.page, current.selectedMissing?.trackId.takeIf { current.page == BackupUiPage.RELINK },
+            current.selectedMissing?.hintId.takeIf { current.page == BackupUiPage.RELINK })
+        if (backPane.key != key) backPane = ProbePaneVisit(key, Any())
+        return backPane
+    }
+
+    internal fun bindBackPreviewNavigation(capture: ProbePaneNavigationCapture): AutoCloseable {
+        backBinding?.open = false
+        pendingBackCapture = null
+        val binding = BackBinding(capture)
+        backBinding = binding
+        return AutoCloseable {
+            binding.open = false
+            if (backBinding === binding) { backBinding = null; pendingBackCapture = null }
+        }
+    }
+
+    /** Only explicit idle entries defer; the original action still owns all cleanup and I/O. */
+    private fun captureEntry(key: BackPaneKey, parentKey: Any, resume: () -> Unit): Boolean {
+        val binding = backBinding?.takeIf { it.open } ?: return false
+        if (!canAct()) return false
+        val from = backPreviewPane
+        if (from.key == key) return false
+        if (pendingBackCapture != null) return true
+        val pending = Any()
+        val target = ProbePaneVisit(key, Any())
+        val capturedEpoch = epoch
+        val revision = draftRevision
+        pendingBackCapture = pending
+        var resumed = false
+        val deferred = binding.capture.beforeEnter(from, target, parentKey,
+            onRejected = { if (pendingBackCapture === pending) pendingBackCapture = null }) {
+            if (pendingBackCapture === pending) {
+                pendingBackCapture = null
+                if (backBinding === binding && binding.open && epoch == capturedEpoch && draftRevision == revision &&
+                    canAct() && backPreviewPane == from) {
+                    resumed = true
+                    resume()
+                    if (backPreviewPane.key == target.key) backPane = target
+                }
+            }
+        }
+        if (!deferred && pendingBackCapture === pending) pendingBackCapture = null
+        return deferred || resumed
+    }
 
     /** 目标选择页可遮住备份窗口，同一流程仍保留尚未退休的 opaque 票据。 */
     val pendingRelinkTargetRequest: BackupRelinkTargetRequest?
@@ -60,6 +117,8 @@ class BackupViewModel(
         if (pageSelected == selected) return
         pageSelected = selected
         if (!selected) {
+            hiddenIdleBack = false
+            pendingBackCapture = null
             draftRevision++
             picker?.retired = true
             queuedPick = null
@@ -73,7 +132,9 @@ class BackupViewModel(
     fun setVisible(value: Boolean) {
         val actual = value && pageSelected
         if (visible == actual) return
+        hiddenIdleBack = !actual && pageSelected && mutableState.value.canEdit && operation == null && retirement == null
         visible = actual
+        pendingBackCapture = null
         epoch++
         observer?.cancel()
         observer = null
@@ -103,6 +164,38 @@ class BackupViewModel(
 
     fun home() {
         if (!canAct()) return
+        val from = backPreviewPane
+        homeActual()
+        if (from.key != backPreviewPane.key) backBinding?.takeIf { it.open }?.capture?.returned(from, backPreviewPane)
+    }
+
+    /** Back may run after gesture retirement; it never starts a hidden reader or a new operation. */
+    internal fun back(): Boolean {
+        val page = mutableState.value.page
+        if (!pageSelected || page == BackupUiPage.HOME) return false
+        val current = mutableState.value
+        val admittedIdleReturn = !visible && hiddenIdleBack && current.ready &&
+            !current.pickerPending && !current.targetPickerPending && operation == null
+        if (!admittedIdleReturn && (!current.canEdit || operation != null || retirement != null)) return true
+        hiddenIdleBack = false
+        val from = backPreviewPane
+        if (page == BackupUiPage.RELINK) returnTo(BackupUiPage.MISSING_FILES)
+        else if (page == BackupUiPage.MISSING_FILES && missingParent != BackupUiPage.HOME) returnTo(missingParent)
+        else homeActual()
+        backBinding?.takeIf { it.open }?.capture?.returned(from, backPreviewPane)
+        return true
+    }
+
+    private fun returnTo(page: BackupUiPage) {
+        pendingBackCapture = null
+        retirePreviews()
+        draftRevision++
+        mutableState.update { it.copy(page = page, selectedMissing = null, cueRelinkTrackId = null,
+            effectsAcknowledged = false, fontLicenseAcknowledged = false, allowDifferentContent = false, allowCueDifferences = false) }
+    }
+
+    private fun homeActual() {
+        pendingBackCapture = null
         retirePreviews()
         restoreInput = null
         queuedMissingPage = null
@@ -114,6 +207,12 @@ class BackupViewModel(
 
     private fun open(page: BackupUiPage) {
         if (!canAct()) return
+        if (captureEntry(BackPaneKey(page), backPreviewPane.key) { openActual(page) }) return
+        openActual(page)
+    }
+
+    private fun openActual(page: BackupUiPage) {
+        pendingBackCapture = null
         retirePreviews()
         restoreInput = null
         queuedMissingPage = null
@@ -274,6 +373,17 @@ class BackupViewModel(
 
     fun showMissingFiles() {
         if (!canAct()) return
+        val from = backPreviewPane
+        val returning = mutableState.value.page == BackupUiPage.RELINK
+        if (!returning && captureEntry(BackPaneKey(BackupUiPage.MISSING_FILES), from.key) { showMissingActual() }) return
+        showMissingActual()
+        if (returning) backBinding?.takeIf { it.open }?.capture?.returned(from, backPreviewPane)
+    }
+
+    private fun showMissingActual() {
+        pendingBackCapture = null
+        if (mutableState.value.page != BackupUiPage.RELINK && mutableState.value.page != BackupUiPage.MISSING_FILES)
+            missingParent = mutableState.value.page
         mutableState.update { it.copy(page = BackupUiPage.MISSING_FILES, selectedMissing = null, cueRelinkTrackId = null,
             missingFiles = emptyList(), missingPageLoaded = false, missingPageAfter = null, nextMissingPage = null, issue = null) }
         queuedMissingPage = MissingPageRequest(null)
@@ -295,6 +405,12 @@ class BackupViewModel(
 
     fun selectMissing(file: BackupMissingFile) {
         if (!canAct() || mutableState.value.missingFiles.none { it.hintId == file.hintId && it.trackId == file.trackId }) return
+        if (captureEntry(BackPaneKey(BackupUiPage.RELINK, file.trackId, file.hintId), backPreviewPane.key) { selectMissingActual(file) }) return
+        selectMissingActual(file)
+    }
+
+    private fun selectMissingActual(file: BackupMissingFile) {
+        pendingBackCapture = null
         draftRevision++
         mutableState.update { it.copy(page = BackupUiPage.RELINK, selectedMissing = file,
             relinkPreview = null, relinkReceipt = null, allowDifferentContent = false, allowCueDifferences = false,
@@ -448,6 +564,9 @@ class BackupViewModel(
     private fun canAct(): Boolean = visible && pageSelected && mutableState.value.canEdit && operation == null && retirement == null
 
     override fun onCleared() {
+        backBinding?.open = false
+        backBinding = null
+        pendingBackCapture = null
         pageSelected = false
         visible = false
         epoch++
