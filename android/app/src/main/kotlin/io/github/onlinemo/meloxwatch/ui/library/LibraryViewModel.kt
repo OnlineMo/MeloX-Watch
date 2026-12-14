@@ -289,7 +289,8 @@ class LibraryViewModel internal constructor(
         val visibility = visibilityRevision
         pendingBackCapture = ticket
         var resumed = false
-        val deferred = binding.capture.beforeEnter(from, target, parentKey) {
+        val deferred = binding.capture.beforeEnter(from, target, parentKey,
+            onRejected = { if (pendingBackCapture === ticket) pendingBackCapture = null }) {
             if (pendingBackCapture !== ticket || backCapture !== binding || !binding.open || !visible ||
                 visibilityRevision != visibility || !owner.isCurrent || mutableNavigation.value !== owner ||
                 backPreviewPane != from) {
@@ -640,12 +641,22 @@ class LibraryViewModel internal constructor(
     }
 
     fun upFolder() {
-        val currentView = view ?: return
         val current = mutableState.value.folder ?: run { withoutBackEntryCapture { show(LibraryScreen.FOLDERS) }; return }
-        pageTask { token ->
-            val parent = current.parentNodeId?.let { library.folder(currentView, it) }
-            if (token == generation && visible) {
-                withoutBackEntryCapture { if (parent == null) show(LibraryScreen.FOLDERS) else openFolder(parent) }
+        // The indexed parent identity is already part of the visible folder. Select it before
+        // loaders resume; a suspended swipe must not need a hidden database read to return.
+        withoutBackEntryCapture {
+            val parent = current.parentNodeId
+            if (parent == null) show(LibraryScreen.FOLDERS)
+            else {
+                stopArtworkForNavigation()
+                groupOrigins.clear()
+                pendingGroupAnchor = null
+                selectScreen { it.copy(screen = LibraryScreen.FOLDERS, level = LibraryLevel.BROWSE,
+                    context = LibraryListContext.FOLDER,
+                    query = LibraryQuery(sourceId = current.sourceId, folderNodeId = parent),
+                    folder = null, detail = null, sortEdit = null, group = null, groupAfterKey = null) }
+                rememberNavigation()
+                openView()
             }
         }
     }

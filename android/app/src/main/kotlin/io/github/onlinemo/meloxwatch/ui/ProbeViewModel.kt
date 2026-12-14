@@ -285,11 +285,16 @@ class ProbeViewModel(
 
     @androidx.annotation.MainThread
     internal fun bindUiPresentation(update: (ProbeUiState) -> Unit, retire: () -> Unit): ProbeUiPresentation.Binding =
+        bindUiPresentation(update, retire, null)
+
+    @androidx.annotation.MainThread
+    internal fun bindUiPresentation(update: (ProbeUiState) -> Unit, retire: () -> Unit,
+        beforeNavigate: ((ProbePage, ProbePage, () -> Unit) -> Boolean)?): ProbeUiPresentation.Binding =
         uiPresentation.bind(_uiState.value, update, {
             try {
                 pageMotion?.takeIf { !it.presentation.isCurrent }?.let { endPageMotion(it.token) }
             } finally { retire() }
-        }).also { pageInputPresentation = it }
+        }, beforeNavigate).also { pageInputPresentation = it }
 
     /** Motion revokes input admission without changing the actual Window or focus records. */
     @androidx.annotation.MainThread
@@ -716,6 +721,9 @@ class ProbeViewModel(
         }
     }
 
+    internal fun backParent(expected: ProbePage): ProbePage? =
+        navigationBookmarks.parentOf(expected).takeIf { _uiState.value.page == expected && it != expected }
+
     fun returnFromPage() {
         val page = _uiState.value.page
         if (page == ProbePage.HOME) closeMenu() else changePage(navigationBookmarks.parentOf(page), recordEntry = false)
@@ -758,10 +766,15 @@ class ProbeViewModel(
     }
 
     /** Returning to an existing parent must not replace that parent's own entry relationship. */
-    private fun changePage(page: ProbePage, recordEntry: Boolean) {
+    private fun changePage(page: ProbePage, recordEntry: Boolean, visualCaptured: Boolean = false) {
         val currentState = _uiState.value
         // 连点同一入口不重放采集、输入退休或页面副作用。
         if (currentState.page == page) return
+        if (recordEntry && !visualCaptured &&
+            !(currentState.page.isPlaybackPager() && page.isPlaybackPager()) &&
+            uiPresentation.beforeNavigate(currentState.page, page) {
+                if (_uiState.value.page == currentState.page) changePage(page, recordEntry, visualCaptured = true)
+            }) return
         if (recordEntry) navigationBookmarks = navigationBookmarks.entering(currentState.page, page)
         saveNavigationBookmarks()
         if (currentState.page != page) {

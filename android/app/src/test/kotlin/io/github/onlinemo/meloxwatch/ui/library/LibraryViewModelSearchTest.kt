@@ -241,7 +241,7 @@ class LibraryViewModelSearchTest {
         val returned = mutableListOf<Pair<ProbePaneVisit, ProbePaneVisit>>()
         val capture = object : ProbePaneNavigationCapture {
             override fun beforeEnter(from: ProbePaneVisit, target: ProbePaneVisit, parentKey: Any,
-                resume: () -> Unit): Boolean {
+                onRejected: () -> Unit, resume: () -> Unit): Boolean {
                 if (!deferEntry) return false
                 assertEquals(first.backPreviewPane, from)
                 assertEquals(from.key, parentKey)

@@ -8,6 +8,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import io.github.onlinemo.meloxwatch.BuildConfig
 import io.github.onlinemo.meloxwatch.MeloXApplication
+import io.github.onlinemo.meloxwatch.ui.ProbePaneNavigationCapture
+import io.github.onlinemo.meloxwatch.ui.ProbePaneVisit
 import io.github.onlinemo.meloxwatch.data.about.AppLicenseEntry
 import io.github.onlinemo.meloxwatch.data.about.AppVersion
 import io.github.onlinemo.meloxwatch.data.about.DiagnosticArea
@@ -108,6 +110,16 @@ class AboutViewModel internal constructor(
         ?: pickerToken?.takeIf { pickerLaunched }
     private var launchedPickerExpired: Boolean = saved.get<Boolean>(KEY_LAUNCH_EXPIRED) == true
     private var returnedDestination: LocalArtifactDocumentDestination? = null
+    private data class BackPaneKey(val page: HelpPage, val licenseId: String?)
+    private var backPaneVisit: Any = Any()
+    private var backNavigation: ProbePaneNavigationCapture? = null
+    internal val backPreviewPane: ProbePaneVisit get() = ProbePaneVisit(
+        BackPaneKey(_state.value.page, _state.value.licenseId.takeIf { _state.value.page == HelpPage.LICENSE_TEXT }), backPaneVisit)
+
+    internal fun bindBackPreviewNavigation(capture: ProbePaneNavigationCapture): AutoCloseable {
+        backNavigation = capture
+        return AutoCloseable { if (backNavigation === capture) backNavigation = null }
+    }
 
     init {
         // 无法证明未提交请求是否曾启动时需要重新发起操作；重建不会再次打开系统选择器。
@@ -149,23 +161,38 @@ class AboutViewModel internal constructor(
     }
 
     @MainThread
-    fun show(page: HelpPage) {
+    fun show(page: HelpPage) = show(page, _state.value.licenseId)
+
+    private fun show(page: HelpPage, licenseId: String?) {
+        val from = backPreviewPane
+        val targetKey = BackPaneKey(page, licenseId.takeIf { page == HelpPage.LICENSE_TEXT })
+        val target = ProbePaneVisit(targetKey, if (targetKey == from.key) from.token else Any())
+        val returning = page == HelpPage.OVERVIEW || _state.value.page == HelpPage.LICENSE_TEXT && page == HelpPage.LICENSES
+        val parentKey = BackPaneKey(if (page == HelpPage.LICENSE_TEXT) HelpPage.LICENSES else HelpPage.OVERVIEW, null)
+        if (visible && targetKey != from.key && !returning && backNavigation?.beforeEnter(from, target, parentKey) {
+                if (backPreviewPane == from) showActual(page, target.token, licenseId)
+            } == true) return
+        showActual(page, target.token, licenseId)
+        if (returning && from.key != target.key) backNavigation?.returned(from, backPreviewPane)
+    }
+
+    private fun showActual(page: HelpPage, visit: Any, licenseId: String?) {
+        backPaneVisit = visit
         presentation = Any()
         cancelReads()
         cancelUpdate()
         if (page != _state.value.page) workJob?.cancel()
         if (page != HelpPage.DIAGNOSTICS) retirePicker()
         saved[KEY_PAGE] = page.name
-        _state.update { it.copy(page = page, feedback = null, licenseLines = emptyList()) }
+        if (licenseId != null) saved[KEY_LICENSE] = licenseId
+        _state.update { it.copy(page = page, licenseId = licenseId, feedback = null, licenseLines = emptyList()) }
         if (visible) loadPage()
     }
 
     @MainThread
     fun showLicense(id: String) {
         if (_state.value.licenses.none { it.id == id }) return
-        saved[KEY_LICENSE] = id
-        _state.update { it.copy(licenseId = id) }
-        show(HelpPage.LICENSE_TEXT)
+        show(HelpPage.LICENSE_TEXT, id)
     }
 
     @MainThread

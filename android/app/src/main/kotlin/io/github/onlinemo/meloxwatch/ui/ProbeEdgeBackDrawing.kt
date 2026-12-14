@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -16,6 +17,8 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchEdgeBackGeometry
 import io.github.onlinemo.meloxwatch.ui.watch.WatchHeaderBackdropFailure
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkLease
 import io.github.onlinemo.meloxwatch.data.artwork.ArtworkLimits
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /** 正常帧只登记一个提供者；claim 在页面退休前 pin 最后成功呈现的资源。 */
 internal interface ProbeEdgeBackRecordedProvider {
@@ -54,6 +57,13 @@ internal class ProbeEdgeBackDrawing(
     private var recording: Frame? = null
     private var presented: ProbePageRuntime.PageBinding? = null
     private var claimed: Lease? = null
+    private var copyingPreview = false
+    private var clearAfterPreview = false
+    private var closed = false
+    private var releaseOwnedLayer: ((GraphicsLayer) -> Unit)? = null
+    private var quarantinedLayer: GraphicsLayer? = null
+
+    fun ownsLayer(release: (GraphicsLayer) -> Unit): ProbeEdgeBackDrawing = apply { releaseOwnedLayer = release }
 
     /** Only a genuinely presented page can record or transfer its last normal drawing. */
     fun notePresented(page: ProbePageRuntime.PageBinding?) { presented = page }
@@ -94,6 +104,38 @@ internal class ProbeEdgeBackDrawing(
         val pinned = pinRecordedProviders(captured.provider, captured.playbackProvider, captured.artwork)
         if (pinned == null && (captured.provider != null || captured.playbackProvider != null || captured.artwork.isNotEmpty())) return null
         return Lease(captured, eligible, pinned).also { claimed = it }
+    }
+
+    /** Copy once while the real parent remains visible, before navigation can retire its graph. */
+    suspend fun capturePreview(): ImageBitmap? {
+        val captured = frame ?: return null
+        val actual = readScope() ?: return null
+        val exactLayer = layer ?: return null
+        if (closed || copyingPreview || claimed != null || exactLayer.isReleased || captured.reRecordRejected ||
+            presented?.visibleNow != true || !captured.scope.matches(actual) ||
+            !captured.selection.selectedNow(actual.route) ||
+            captured.size.width !in 1..ProbeBackPreviewCache.MAX_SIDE ||
+            captured.size.height !in 1..ProbeBackPreviewCache.MAX_SIDE ||
+            captured.size.width.toLong() * captured.size.height > ProbeBackPreviewCache.MAX_PIXELS) return null
+        val held = pinRecordedProviders(captured.provider, captured.playbackProvider, captured.artwork)
+        if (held == null && (captured.provider != null || captured.playbackProvider != null || captured.artwork.isNotEmpty())) return null
+        copyingPreview = true
+        try {
+            // Cancellation cannot release native dependencies before the platform copy has returned.
+            val bitmap = withContext(NonCancellable) { exactLayer.toImageBitmap() }
+            val now = readScope()
+            return bitmap.takeIf { frame === captured && layer === exactLayer && !exactLayer.isReleased &&
+                !captured.reRecordRejected && held?.valid != false && presented?.visibleNow == true &&
+                now != null && captured.scope.matches(now) && captured.selection.selectedNow(now.route) }
+        } finally {
+            copyingPreview = false
+            val retiring = clearAfterPreview
+            clearAfterPreview = false
+            try {
+                if (retiring) clear() else held?.releaseUnadmitted()
+                if (closed) releaseLayer()
+            } finally { held?.close() }
+        }
     }
 
     inner class Lease internal constructor(private val captured: Frame,
@@ -226,6 +268,11 @@ internal class ProbeEdgeBackDrawing(
     }
 
     private fun clear() {
+        if (copyingPreview) {
+            presented = null
+            clearAfterPreview = true
+            return
+        }
         val captured = frame
         val exactClaim = claimed
         frame = null
@@ -245,6 +292,7 @@ internal class ProbeEdgeBackDrawing(
                 cleared = true
             } catch (_: RuntimeException) {
                 // The invalidated layer cannot be drawn; its composition owner still releases it.
+                if (releaseOwnedLayer != null) quarantinedLayer = exactLayer
                 layer = null
             }
         }
@@ -254,9 +302,23 @@ internal class ProbeEdgeBackDrawing(
     }
 
     override fun close() {
+        closed = true
         clear()
-        layer = null
+        if (!copyingPreview) releaseLayer()
     }
+
+    private fun releaseLayer() {
+        val exact = layer ?: quarantinedLayer ?: return
+        val release = releaseOwnedLayer
+        if (release == null) { layer = null; return }
+        try { if (!exact.isReleased) release(exact); layer = null; quarantinedLayer = null }
+        catch (_: RuntimeException) {
+            WatchHeaderBackdropFailure.retain(null)
+            failedGraph = this
+        }
+    }
+
+    companion object { private var failedGraph: ProbeEdgeBackDrawing? = null }
 }
 
 /** Header, playback and bounded drawn artwork share one parent graph and failure-retention object. */

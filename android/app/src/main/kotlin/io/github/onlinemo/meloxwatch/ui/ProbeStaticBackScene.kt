@@ -13,6 +13,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.GraphicsContext
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -91,6 +92,9 @@ internal class ProbeStaticBackScene(
     private val readScope: () -> ProbeEdgeBackScope?,
     private val stillTarget: () -> Boolean,
     private val stillContext: () -> Boolean,
+    private val bitmap: ImageBitmap? = null,
+    private val targetAnchor: WatchListAnchor? = values.anchor,
+    private val targetPaneKey: Any? = null,
 ) : AutoCloseable {
     private var open = true
     private var recordRejected = false
@@ -98,6 +102,7 @@ internal class ProbeStaticBackScene(
     private var handoffScope: ProbeEdgeBackScope? = null
     private var liveSelection: ProbePageRuntime.SelectionBinding? = null
     private var liveAnchor: WatchListAnchor? = null
+    private var livePane: ProbePaneVisit? = null
     private val returnTransition = scope.route to values.target
     val completedReturn: Pair<ProbePage, ProbePage>? get() =
         if (handedOff) returnTransition else null
@@ -106,6 +111,8 @@ internal class ProbeStaticBackScene(
     private var recordedSize: IntSize? = null
     var ready by mutableStateOf(false)
         private set
+    val hasBitmap: Boolean get() = bitmap != null
+    val isPaneScene: Boolean get() = targetPaneKey != null
     val valid: Boolean get() {
         val actual = readScope() ?: return false
         val sameVisit = if (handedOff) handoffScope?.matches(actual) == true && stillContext()
@@ -120,7 +127,7 @@ internal class ProbeStaticBackScene(
     /** 完成手势之后只接受同一资源与窗口中的真实父页；失败仍由原 Visit 清理。 */
     fun beginHandoff(actual: ProbeEdgeBackScope): Boolean {
         if (!open || !ready || recordRejected || layer?.isReleased != false || handedOff ||
-            actual.route != values.target || scope.activity !== actual.activity ||
+            actual.route != values.target || targetPaneKey != null && actual.pane?.key != targetPaneKey || scope.activity !== actual.activity ||
             scope.window !== actual.window || !stillContext()) return false
         // route 本身会更换 SourceStamp；只在原 dispatcher 交回真实父页时记录新代次，随后继续严格失效。
         handoffScope = actual
@@ -128,26 +135,34 @@ internal class ProbeStaticBackScene(
         return true
     }
 
-    fun noteLiveTarget(page: ProbePage, selected: ProbePageRuntime.SelectionBinding?, anchor: WatchListAnchor?) {
+    fun noteLiveTarget(page: ProbePage, selected: ProbePageRuntime.SelectionBinding?, anchor: WatchListAnchor?,
+        pane: ProbePaneVisit? = null) {
         if (!handedOff || page != values.target || selected?.selectedNow(page) != true || !valid) return
+        if (targetPaneKey != null && pane != handoffScope?.pane) return
         liveSelection = selected
         liveAnchor = anchor
+        livePane = pane
     }
 
     /** 真实父列表已经测量并绘制到保存位置，才能移除上层静态图；选择参数来自实际 route 容器。 */
-    fun targetWasDrawn(page: ProbePage, selected: ProbePageRuntime.SelectionBinding?): Boolean =
+    fun targetWasDrawn(page: ProbePage, selected: ProbePageRuntime.SelectionBinding?, pane: ProbePaneVisit? = null): Boolean =
         handedOff && valid && page == values.target && selected != null && selected === liveSelection &&
-            selected.selectedNow(page) && liveAnchor == values.anchor
+            selected.selectedNow(page) && (targetAnchor == null || liveAnchor == targetAnchor) &&
+            (targetPaneKey == null || pane == handoffScope?.pane && livePane == pane)
 
     /** Recording and an actual native draw must both succeed before the front can expose any pixels. */
-    fun draw(draw: ContentDrawScope, targetLaidOut: () -> Boolean, onLost: (ProbeStaticBackScene) -> Unit) {
+    fun draw(draw: ContentDrawScope, targetLaidOut: () -> Boolean, onLost: (ProbeStaticBackScene) -> Unit) =
+        draw(draw, targetLaidOut, 0f, onLost)
+
+    fun draw(draw: ContentDrawScope, targetLaidOut: () -> Boolean, progress: Float,
+        onLost: (ProbeStaticBackScene) -> Unit) {
         val actualLayer = layer
         if (!valid || actualLayer == null || !draw.drawContext.canvas.nativeCanvas.isHardwareAccelerated ||
             draw.size.width.toDouble() != geometry.widthPx || draw.size.height.toDouble() != geometry.heightPx) {
             onLost(this)
             return
         }
-        if (!ready && !targetLaidOut()) return
+        if (!ready && bitmap == null && !targetLaidOut()) return
         try {
             if (!ready) {
                 recordedDensity = Density(draw.density, draw.fontScale)
@@ -156,11 +171,17 @@ internal class ProbeStaticBackScene(
                 with(draw) {
                     actualLayer.record(size = requireNotNull(recordedSize)) {
                         // A native re-record traverses this immutable target tree, never a replacement live page.
-                        if (valid && targetLaidOut()) draw.drawContent() else recordRejected = true
+                        if (valid && bitmap != null) drawImage(bitmap, dstSize = requireNotNull(recordedSize))
+                        else if (valid && targetLaidOut()) draw.drawContent() else recordRejected = true
                     }
                 }
             }
             if (!valid || recordRejected) { onLost(this); return }
+            val fraction = if (handedOff) 1f else progress.coerceIn(0f, 1f)
+            actualLayer.translationX = -geometry.widthPx.toFloat() * 0.26f * (1f - fraction)
+            actualLayer.scaleX = 0.94f + 0.06f * fraction
+            actualLayer.scaleY = actualLayer.scaleX
+            actualLayer.alpha = 0.35f + 0.65f * fraction
             with(draw) { drawLayer(actualLayer) }
             if (!valid || recordRejected) onLost(this) else ready = true
         } catch (_: RuntimeException) {
@@ -205,9 +226,23 @@ internal class ProbeStaticBackScene(
 
 /** This sibling draws before the translated front. It never enters a live/exit SaveableStateProvider key. */
 @Composable
+internal fun ProbeStaticBackSceneSurface(scene: ProbeStaticBackScene, onLost: (ProbeStaticBackScene) -> Unit) =
+    ProbeStaticBackSceneSurface(scene, 0f, onLost)
+
+@Composable
 internal fun ProbeStaticBackSceneSurface(scene: ProbeStaticBackScene,
+    progress: Float,
     onLost: (ProbeStaticBackScene) -> Unit) {
     val values = scene.values
+    if (scene.hasBitmap) {
+        Box(Modifier.fillMaxSize().clearAndSetSemantics { }.focusProperties { canFocus = false }
+            .onPreviewKeyEvent { true }.pointerInput(scene) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            }.drawWithContent { scene.draw(this, { true }, progress, onLost) })
+        return
+    }
     val listState = rememberWatchBackSceneListState(values.anchor)
     val protectsRoundRows = values.screenShape == ScreenShape.ROUND ||
         androidx.compose.ui.platform.LocalConfiguration.current.isScreenRound
@@ -224,7 +259,7 @@ internal fun ProbeStaticBackSceneSurface(scene: ProbeStaticBackScene,
                     while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
                 }
             }.drawWithContent {
-                scene.draw(this, { listState.matchesDrawingAnchor(values.anchor) }, onLost)
+                scene.draw(this, { listState.matchesDrawingAnchor(values.anchor) }, progress, onLost)
             }) {
             ProbePageContent(values.screenShape, resetScroll = null, visible = false, ownerKey = scene,
                 physicalCircle = values.physicalCircle, watchListState = listState, compactRows = true,
