@@ -10,17 +10,23 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
@@ -48,12 +54,18 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontSynthesis
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.LocalReduceMotion
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
+import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
 import io.github.onlinemo.meloxwatch.data.themes.BackgroundViewport
+import io.github.onlinemo.meloxwatch.data.themes.themeContrast
 
 /** 控件只绘制共享背景派生图；不启动采样、解码或独立模糊任务。 */
 @Composable
@@ -194,6 +206,57 @@ private class WatchGlassTransform {
 /** 显式玻璃动作保留普通行的尺寸、文字和单一命令门禁。 */
 @Composable
 internal fun WatchGlassAction(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    WatchGlassActionBody(enabled, onClick) { horizontal ->
+        WatchText(label, Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = watchSpacing(8.dp)),
+            primary = true, enabled = enabled)
+    }
+}
+
+/** 滚动回退仍保留原图标和完整文字，不因换行切换成普通列表材质。 */
+@Composable
+internal fun WatchGlassGlyphAction(label: String, glyph: WatchGlyph?, enabled: Boolean = true,
+    disclosure: Boolean = false, glyphSize: Dp = 20.dp, accent: Boolean = false, onClick: () -> Unit) {
+    val colors = LocalWatchThemeColors.current
+    val fonts = LocalWatchThemeFonts.current
+    val foreground = if (!enabled) colors.disabled else if (accent && maxOf(
+        themeContrast(colors.accent.toArgb(), colors.surface.toArgb()),
+        themeContrast(colors.accent.toArgb(), colors.background.toArgb())) >= 4.5) colors.accent else colors.text
+    val textStyle = TextStyle(color = foreground, fontFamily = fonts.originalFamily,
+        fontSynthesis = FontSynthesis.None, fontWeight = if (accent) FontWeight.SemiBold else FontWeight.Medium,
+        fontSize = if (accent) 14.sp else 16.sp, lineHeight = if (accent) 16.8.sp else 20.sp,
+        letterSpacing = if (accent) 0.1.sp else 0.sp)
+    WatchGlassActionBody(enabled, onClick, pressedScale = if (accent) 1.04f else 1.12f) { horizontal ->
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = watchSpacing(8.dp))) {
+            val gap = watchSpacing(9.dp)
+            val iconSize = watchIconSize(24.dp)
+            val drawingSize = watchIconSize(glyphSize)
+            val disclosureSize = watchIconSize(12.dp)
+            if (maxWidth >= (if (glyph != null) iconSize + gap else 0.dp) + 48.dp +
+                (if (disclosure) disclosureSize + gap else 0.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    if (glyph != null) Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
+                        WatchSymbol(glyph, foreground, Modifier.size(drawingSize))
+                    }
+                    BasicText(label, Modifier.weight(1f), style = textStyle)
+                    if (disclosure) WatchSymbol(WatchGlyph.CHEVRON, if (enabled) colors.secondary else colors.disabled,
+                        Modifier.size(disclosureSize))
+                }
+            } else {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                    if (glyph != null) Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
+                        WatchSymbol(glyph, foreground, Modifier.size(drawingSize))
+                    }
+                    BasicText(label, Modifier.fillMaxWidth(), style = textStyle)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchGlassActionBody(enabled: Boolean, onClick: () -> Unit, pressedScale: Float = 1.12f,
+    content: @Composable (Dp) -> Unit) {
     val colors = LocalWatchThemeColors.current
     val item = LocalWatchItemInteraction.current
     val feedback = LocalWatchActionFeedback.current
@@ -209,10 +272,9 @@ internal fun WatchGlassAction(label: String, enabled: Boolean = true, onClick: (
             enabled = enabled && item?.enabled != false, role = Role.Button,
             onClick = { if (enabled && item?.allowsInput() != false) { feedback(WatchActionFeedbackKind.CLICK); onClick() } }))) {
         val horizontal = minOf(watchSpacing(12.dp), (maxWidth - minOf(48.dp, maxWidth)) / 2f)
-        Box(Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).watchGlassSurface(pressed, radius)
+        Box(Modifier.fillMaxWidth().heightIn(min = watchRowMinimum()).watchGlassSurface(pressed, radius, pressedScale = pressedScale)
             .then(if (visibleFocus) Modifier.border(2.dp, colors.focus, shape) else Modifier)) {
-            WatchText(label, Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = watchSpacing(8.dp)),
-                primary = true, enabled = enabled)
+            content(horizontal)
         }
     }
 }
