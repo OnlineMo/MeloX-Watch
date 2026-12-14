@@ -16,6 +16,12 @@ MAX_PAGES = 100
 TIMEOUT_SECONDS = 60
 PREFIX = '/repos/' + REPOSITORY
 RULESET_DETAIL = re.compile(r'/rulesets/[1-9][0-9]{0,19}')
+TAG_BYPASS_COUNT_QUERY = '''query MeloXTagBypassCount($rulesetId: Int!) {
+  repository(owner: "OnlineMo", name: "MeloX-Watch") {
+    nameWithOwner
+    ruleset(databaseId: $rulesetId) { databaseId bypassActors { totalCount } }
+  }
+}'''
 RULESET_PAGE = re.compile(r'/rulesets\?includes_parents=true&per_page=100&page=([1-9][0-9]{0,2})')
 ORIGIN_PAGE = re.compile(r'/commits/[0-9a-f]{40}/(check-runs|pulls)')
 STAGES = frozenset({'ORIGIN_CHECKS', 'ORIGIN_PROMOTION', 'FULL_BRANCH_QUERY', 'TAG_BYPASS_METADATA'})
@@ -105,22 +111,29 @@ class ReadOnlyProtectionClient:
     def close(self):
         self._token = ''
 
-    def _read(self, path, *, query=None):
-        stage = 'TAG_BYPASS_METADATA' if query is None else 'FULL_BRANCH_QUERY'
+    def _read(self, path, *, query=None, variables=None):
+        stage = 'TAG_BYPASS_METADATA' if query in (None, TAG_BYPASS_COUNT_QUERY) else 'FULL_BRANCH_QUERY'
         require_read(bool(self._token), 'RELEASE_PROTECTION_CREDENTIAL_CLOSED', stage)
         if query is None:
             relative = path.removeprefix(PREFIX)
             page = RULESET_PAGE.fullmatch(relative)
-            require_read(path.startswith(PREFIX + '/') and
+            require_read(variables is None and path.startswith(PREFIX + '/') and
                          (RULESET_DETAIL.fullmatch(relative) is not None or
                           page is not None and int(page.group(1)) <= MAX_PAGES),
                          'RELEASE_PROTECTION_ROUTE_REJECTED', stage)
             address, method, body = 'https://api.github.com' + path, 'GET', None
         else:
-            require_read(path == '/graphql' and query == PROTECTION_QUERY,
+            tag_count = (query == TAG_BYPASS_COUNT_QUERY and type(variables) is dict and
+                         set(variables) == {'rulesetId'} and type(variables['rulesetId']) is int and
+                         0 < variables['rulesetId'] <= 2147483647)
+            require_read(path == '/graphql' and
+                         (query == PROTECTION_QUERY and variables is None or tag_count),
                          'RELEASE_PROTECTION_QUERY_REJECTED', stage)
             address, method = 'https://api.github.com/graphql', 'POST'
-            body = json.dumps({'query': PROTECTION_QUERY}).encode()
+            payload = {'query': query}
+            if variables is not None:
+                payload['variables'] = variables
+            body = json.dumps(payload).encode()
         request = urllib.request.Request(address, data=body, method=method, headers={
             'Authorization': 'Bearer ' + self._token, 'Accept': 'application/vnd.github+json',
             'Content-Type': 'application/json', 'X-GitHub-Api-Version': '2022-11-28'})
@@ -156,10 +169,34 @@ class ReadOnlyProtectionClient:
         require_read(RULESET_DETAIL.fullmatch(path) is not None, 'RELEASE_PROTECTION_ROUTE_REJECTED', 'TAG_BYPASS_METADATA')
         value = self.request('GET', PREFIX + path)
         require_read(type(value) is dict, 'RELEASE_PROTECTION_RESPONSE_INVALID', 'TAG_BYPASS_METADATA')
-        # The unchanged policy treats a missing actor list as empty; visibility is required here.
-        require_read('bypass_actors' in value and type(value['bypass_actors']) is list,
+        ruleset_id = int(path.rsplit('/', 1)[1])
+        require_read(type(value.get('id')) is int and value['id'] == ruleset_id,
+                     'RELEASE_PROTECTION_RESPONSE_INVALID', 'TAG_BYPASS_METADATA')
+        if 'bypass_actors' not in value:
+            # REST hides this list from read-only callers. A separate exact zero count
+            # proves emptiness without granting write access or accepting hidden actors.
+            require_read(value.get('target') == 'tag',
+                         'RELEASE_PROTECTION_BYPASS_VISIBILITY_REQUIRED', 'TAG_BYPASS_METADATA')
+            self._require_zero_tag_bypass(ruleset_id)
+            value = value | {'bypass_actors': []}
+        require_read(type(value['bypass_actors']) is list,
                      'RELEASE_PROTECTION_BYPASS_VISIBILITY_REQUIRED', 'TAG_BYPASS_METADATA')
         return value
+
+    def _require_zero_tag_bypass(self, ruleset_id):
+        value = self._read('/graphql', query=TAG_BYPASS_COUNT_QUERY, variables={'rulesetId': ruleset_id})
+        require_read(type(value) is dict and ('errors' not in value or
+                     type(value['errors']) is list and not value['errors']),
+                     'RELEASE_PROTECTION_BYPASS_VISIBILITY_REQUIRED', 'TAG_BYPASS_METADATA')
+        data = value.get('data')
+        repository = data.get('repository') if type(data) is dict else None
+        ruleset = repository.get('ruleset') if type(repository) is dict else None
+        bypass = ruleset.get('bypassActors') if type(ruleset) is dict else None
+        require_read(type(repository) is dict and repository.get('nameWithOwner') == REPOSITORY and
+                     type(ruleset) is dict and type(ruleset.get('databaseId')) is int and
+                     ruleset['databaseId'] == ruleset_id and type(bypass) is dict and
+                     type(bypass.get('totalCount')) is int and bypass['totalCount'] == 0,
+                     'RELEASE_PROTECTION_BYPASS_VISIBILITY_REQUIRED', 'TAG_BYPASS_METADATA')
 
     def pages(self, path, key=None):
         require_read(path == '/rulesets?includes_parents=true' and key is None,
