@@ -15,12 +15,16 @@ import androidx.compose.ui.graphics.vector.PathParser
 
 private val referenceGlyphs = setOf(WatchGlyph.BACK, WatchGlyph.PLAY, WatchGlyph.PAUSE,
     WatchGlyph.MUSIC, WatchGlyph.LIBRARY, WatchGlyph.ALBUM, WatchGlyph.ARTIST, WatchGlyph.FOLDER,
-    WatchGlyph.SETTINGS, WatchGlyph.SEARCH, WatchGlyph.HELP, WatchGlyph.CHEVRON, WatchGlyph.MINUS)
+    WatchGlyph.SETTINGS, WatchGlyph.SEARCH, WatchGlyph.HELP, WatchGlyph.CHEVRON, WatchGlyph.MINUS,
+    WatchGlyph.TAP, WatchGlyph.WATCH, WatchGlyph.BATTERY)
 
 private val referenceStroke21 = Stroke(2.1f, cap = StrokeCap.Round, join = StrokeJoin.Round)
 private val referenceStroke28 = Stroke(2.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
 private val referenceStroke25 = Stroke(2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
 private val referenceStroke20 = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+private val referenceStroke19 = Stroke(1.9f)
+private val referenceStroke18 = Stroke(1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+private val referenceStroke15 = Stroke(1.5f)
 private val referenceGearInnerStroke = Stroke(2.2f)
 // 原生虚线效果仅在齿轮首次绘制时创建。
 private val referenceGearOuterStroke by lazy(LazyThreadSafetyMode.NONE) {
@@ -45,6 +49,8 @@ private object ReferenceGlyphPaths {
     val search by referencePath("M15.4 15.4 20.2 20.2")
     val help by referencePath("M9.6 9.4a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.3 1-1.3 2")
     val minus by referencePath("M6 12h12")
+    val watchBands by referencePath("M9 6.2 9.6 3h4.8l.6 3.2M9 17.8l.6 3.2h4.8l.6-3.2")
+    val batteryTerminal by referencePath("M21.6 10.8v2.4")
 }
 
 /** 默认图标以同一 24 单位坐标绘制，线宽与几何一起缩放；主题图标仍由外层选择。 */
@@ -90,6 +96,22 @@ internal fun DrawScope.drawWatchReferenceGlyph(glyph: WatchGlyph, color: Color):
                 drawCircle(color, 1.25f, Offset(12f, 17.1f))
             }
             WatchGlyph.MINUS -> drawPath(ReferenceGlyphPaths.minus, color, style = referenceStroke28)
+            WatchGlyph.TAP -> {
+                drawCircle(color, 3.4f, Offset(12f, 12f))
+                drawCircle(color, 6.8f, Offset(12f, 12f), style = referenceStroke19)
+                drawCircle(color.copy(alpha = color.alpha * 0.5f), 10.2f, Offset(12f, 12f), style = referenceStroke15)
+            }
+            WatchGlyph.WATCH -> {
+                drawRoundRect(color, Offset(6.6f, 6.4f), Size(10.8f, 11.2f), CornerRadius(3.2f),
+                    style = referenceStroke21)
+                drawPath(ReferenceGlyphPaths.watchBands, color, style = referenceStroke21)
+            }
+            WatchGlyph.BATTERY -> {
+                drawRoundRect(color, Offset(2.4f, 7.6f), Size(17.4f, 8.8f), CornerRadius(2.8f),
+                    style = referenceStroke18)
+                drawRoundRect(color, Offset(4.4f, 9.6f), Size(11f, 4.8f), CornerRadius(1.3f))
+                drawPath(ReferenceGlyphPaths.batteryTerminal, color, style = referenceStroke20)
+            }
             else -> Unit
         }
     }

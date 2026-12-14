@@ -2,7 +2,6 @@ package io.github.onlinemo.meloxwatch.ui.queue
 
 import io.github.onlinemo.meloxwatch.ui.watch.watchHeaderBackdropChanges
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,21 +22,22 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -60,10 +59,13 @@ import io.github.onlinemo.meloxwatch.ui.watch.WatchActionRow
 import io.github.onlinemo.meloxwatch.ui.watch.LocalWatchItemInteraction
 import io.github.onlinemo.meloxwatch.ui.watch.WatchGlyph
 import io.github.onlinemo.meloxwatch.ui.watch.WatchNavigationRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchPlaybackMark
+import io.github.onlinemo.meloxwatch.ui.watch.WatchReferenceField
 import io.github.onlinemo.meloxwatch.ui.watch.WatchChoiceRow
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeColors
 import io.github.onlinemo.meloxwatch.ui.themes.LocalWatchThemeFonts
 import io.github.onlinemo.meloxwatch.ui.watch.WatchSwitchRow
+import io.github.onlinemo.meloxwatch.ui.watch.WatchSymbol
 import io.github.onlinemo.meloxwatch.ui.watch.WatchText
 import io.github.onlinemo.meloxwatch.ui.watch.watchRowMinimum
 import io.github.onlinemo.meloxwatch.ui.watch.watchSpacing
@@ -219,19 +221,20 @@ private fun QueueEditorControls(
             }
             QueueEditAction.MOVE -> {
                 QueueText(stringResource(if (draft.base.mode.shuffle) R.string.queue_move_shuffle_scope else R.string.queue_move_scope))
-                OutlinedTextField(
-                    value = draft.destinationText, onValueChange = model::setDestination, enabled = enabled,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                    label = { Text(stringResource(R.string.queue_destination, draft.base.entryCount)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true, isError = draft.destinationOrder == null,
-                )
+                val destinationInvalid = stringResource(R.string.queue_destination_invalid)
+                Column(Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics {
+                    if (draft.destinationOrder == null) error(destinationInvalid)
+                }) {
+                    WatchReferenceField(stringResource(R.string.queue_destination, draft.base.entryCount),
+                        draft.destinationText, enabled, model::setDestination, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                }
                 QueueButton(stringResource(R.string.queue_move_up), enabled && draft.destinationOrder?.let { it > 0L } == true) {
                     model.stepDestination(-1)
                 }
                 QueueButton(stringResource(R.string.queue_move_down),
                     enabled && draft.destinationOrder?.let { it < draft.base.entryCount - 1L } == true) { model.stepDestination(1) }
-                if (draft.destinationOrder == null) QueueText(stringResource(R.string.queue_destination_invalid), error = true)
+                if (draft.destinationOrder == null) QueueText(destinationInvalid, error = true)
                 QueueButton(stringResource(R.string.prefs_save), enabled && draft.canSubmit) { model.submitEdit(onMutation) }
             }
             QueueEditAction.MODE -> {
@@ -247,15 +250,16 @@ private fun QueueEditorControls(
                     }
                 }
                 QueueToggle(stringResource(R.string.queue_cycle_limit_toggle), draft.limitEnabled, enabled, model::setCycleLimitEnabled)
-                QueueText(stringResource(R.string.queue_cycle_limit_scope))
+                val limitScope = stringResource(R.string.queue_cycle_limit_scope)
+                QueueText(limitScope, error = draft.limitEnabled && draft.mode == null)
                 if (draft.limitEnabled) {
-                    OutlinedTextField(
-                        value = draft.limitText, onValueChange = model::setCycleLimitText, enabled = enabled,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                        label = { Text(stringResource(R.string.queue_cycle_limit_label)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true, isError = draft.mode == null,
-                    )
+                    Column(Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics {
+                        if (draft.mode == null) error(limitScope)
+                    }) {
+                        WatchReferenceField(stringResource(R.string.queue_cycle_limit_label),
+                            draft.limitText, enabled, model::setCycleLimitText, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    }
                 }
                 QueueButton(stringResource(R.string.prefs_save), enabled && draft.canSubmit) { model.submitEdit(onMutation) }
             }
@@ -363,7 +367,8 @@ private fun QueueEntryButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(watchSpacing(19.dp))
+    val visibleFocus = focused && LocalInputModeManager.current.inputMode == InputMode.Keyboard
+    val shape = RoundedCornerShape(watchSpacing(14.dp))
     val currentLabel = when {
         isCurrent -> stringResource(R.string.queue_current_entry)
         isSavedCurrent -> stringResource(R.string.queue_saved_current_entry)
@@ -378,9 +383,8 @@ private fun QueueEntryButton(
     val ordinal = stringResource(R.string.queue_row_number, entry.playbackOrder + 1L)
     Column(
         Modifier.fillMaxWidth().heightIn(min = maxOf(watchRowMinimum(), watchSpacing(56.dp))).clip(shape).watchHeaderBackdropChanges()
-            .background(if (pressed) colors.pressed else colors.surface)
-            .border(1.dp, colors.focus, shape)
-            .then(if (focused) Modifier.border(2.dp, colors.focus, shape) else Modifier)
+            .background(if (pressed) Color.White.copy(alpha = 0.1f) else Color.Transparent)
+            .then(if (visibleFocus) Modifier.border(2.dp, colors.focus, shape) else Modifier)
             .semantics(mergeDescendants = true) {
                 selected = isCurrent
                 if (currentLabel != null) stateDescription = currentLabel
@@ -424,12 +428,15 @@ private fun QueueEntryButton(
                 if (isSavedCurrent || managing && currentLabel != null) WatchText(stringResource(R.string.queue_row_current, ordinal, currentLabel.orEmpty()),
                     Modifier.fillMaxWidth().clearAndSetSemantics { }, enabled = enabled)
             }
-            if (isCurrent) CurrentEntrySymbol(isPlaying)
+            if (isCurrent) {
+                if (isPlaying) WatchPlaybackMark(isPlaying, colors.accent, "queue:entry:${entry.queueEntryId}",
+                    Modifier.size(watchSpacing(16.dp), watchSpacing(15.dp)))
+                else WatchSymbol(WatchGlyph.PAUSE, colors.accent, Modifier.size(watchSpacing(17.dp)))
+            }
         }
         if (entry.trackKey.providerId != TrackKey.LOCAL_PROVIDER || entry.location == null) {
             QueueText(stringResource(entryStatusText(entry)), error = true)
         }
-        Canvas(Modifier.fillMaxWidth().height(1.dp)) { drawLine(colors.text.copy(alpha = 0.07f), Offset.Zero, Offset(size.width, 0f)) }
     }
 }
 
@@ -451,18 +458,6 @@ private fun QueueButton(label: String, enabled: Boolean, onClick: () -> Unit) {
 @Composable
 private fun QueueText(text: String, primary: Boolean = false, error: Boolean = false, enabled: Boolean = true) {
     WatchText(text, Modifier.fillMaxWidth(), primary, enabled, error)
-}
-
-@Composable
-private fun CurrentEntrySymbol(playing: Boolean) {
-    val accent = LocalWatchThemeColors.current.accent
-    Canvas(Modifier.size(18.dp)) {
-        val bars = if (playing) listOf(0.25f to 0.55f, 0.5f to 0.9f, 0.75f to 0.7f)
-            else listOf(0.35f to 0.85f, 0.65f to 0.85f)
-        for ((x, height) in bars) drawLine(accent,
-            Offset(size.width * x, size.height * (1f - height)), Offset(size.width * x, size.height * height),
-            strokeWidth = 3.dp.toPx())
-    }
 }
 
 private fun entryStatusText(entry: QueueEntry): Int {
