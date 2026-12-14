@@ -4178,6 +4178,14 @@ internal fun NowPlayingContent(
     onMenu: () -> Unit,
     theme: ThemeSnapshot? = null,
 ) {
+    if (!visible && retained.probeState == null) {
+        // Startup has no admitted player frame; track changes reuse this drawing holder instead.
+        BoxWithConstraints(Modifier.fillMaxSize().background(Background).safeDrawingPadding(), contentAlignment = Alignment.Center) {
+            Image(painterResource(R.drawable.ic_launcher), contentDescription = null,
+                modifier = Modifier.size(minOf(108.dp, maxWidth, maxHeight)))
+        }
+        return
+    }
     val incomingState = state
     val state = if (visible) incomingState else retained.probeState ?: incomingState
     SideEffect { if (visible) retained.probeState = incomingState }
