@@ -127,6 +127,13 @@ internal data class CompanionUiState(
 internal fun emptyWindow(kind: TransferCatalogKind, search: String = "", parentId: String? = null): CompanionPageWindow =
     CompanionPageWindow(kind, search, parentId, emptyList(), -1)
 
+/** A retained selection or picker cannot be cleared by the existing navigation transition. */
+internal fun companionNavigationAvailable(state: CompanionUiState): Boolean =
+    !state.busy && !state.stopping && !state.recovering && !state.pickerPending &&
+        state.trackSelection == CompanionTrackSelection.NONE &&
+        state.documentIssue != TransferIssue.RECOVERY_REQUIRED &&
+        state.connection.phase != CompanionConnectionPhase.RECOVERY_REQUIRED
+
 /**
  * 明确意图只接纳一个业务任务，停止与恢复使用独立有界控制任务。
  * 未退出的物理句柄仍可触达关闭控制；后台或恢复状态不自动连接、
@@ -507,6 +514,15 @@ internal class CompanionViewModel(
         val edited = change(old)
         if (edited.fingerprint != old.fingerprint) cancelPicker()
         updateState { it.copy(form = edited, issue = null) }
+    }
+
+    /** 显式前台导航读取已授权首页；重建和后台恢复不产生网络请求。 */
+    fun openScreen(screen: CompanionScreen) {
+        val current = state.value
+        if (!foreground || !companionNavigationAvailable(current) || current.screen == screen) return
+        navigate(screen)
+        if (state.value.available && screen in setOf(CompanionScreen.LIBRARY, CompanionScreen.PLAYLIST, CompanionScreen.DISPLAY) &&
+            state.value.allowed(TransferCapability.READ_LIBRARY)) refresh()
     }
 
     fun navigate(screen: CompanionScreen) {

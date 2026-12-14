@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import io.github.onlinemo.meloxwatch.BuildConfig
 import io.github.onlinemo.meloxwatch.R
 import io.github.onlinemo.meloxwatch.data.imports.ImportIssue
 import io.github.onlinemo.meloxwatch.data.imports.ImportPhase
@@ -84,15 +85,20 @@ internal fun LazyListScope.sourcesContent(
                 R.string.library_picker_draining else R.string.library_picker_waiting))
             if (state.awaitingPickerForeground) LibraryText(stringResource(R.string.library_picker_foreground))
             val capabilities = state.entryCapabilities
-            LibraryText(stringResource(R.string.library_entry_file, stringResource(entryAvailabilityText(capabilities.file))))
-            LibraryText(stringResource(R.string.library_entry_tree, stringResource(entryAvailabilityText(capabilities.tree))))
-            LibraryText(stringResource(R.string.library_entry_media, stringResource(entryAvailabilityText(capabilities.media))))
-            LibraryText(stringResource(when (state.mediaPermission) {
-                SourcesMediaPermission.UNKNOWN -> R.string.library_media_access_unknown
-                SourcesMediaPermission.REQUESTABLE -> R.string.library_media_permission
-                SourcesMediaPermission.GRANTED -> R.string.library_media_access_granted
-                SourcesMediaPermission.SETTINGS_ONLY -> R.string.library_media_access_settings
-            }))
+            if (BuildConfig.DEBUG) {
+                LibraryText(stringResource(R.string.library_entry_file, stringResource(entryAvailabilityText(capabilities.file))))
+                LibraryText(stringResource(R.string.library_entry_tree, stringResource(entryAvailabilityText(capabilities.tree))))
+                LibraryText(stringResource(R.string.library_entry_media, stringResource(entryAvailabilityText(capabilities.media))))
+            }
+            if (BuildConfig.DEBUG || state.mediaPermission == SourcesMediaPermission.REQUESTABLE ||
+                state.mediaPermission == SourcesMediaPermission.SETTINGS_ONLY) {
+                LibraryText(stringResource(when (state.mediaPermission) {
+                    SourcesMediaPermission.UNKNOWN -> R.string.library_media_access_unknown
+                    SourcesMediaPermission.REQUESTABLE -> R.string.library_media_permission
+                    SourcesMediaPermission.GRANTED -> R.string.library_media_access_granted
+                    SourcesMediaPermission.SETTINGS_ONLY -> R.string.library_media_access_settings
+                }))
+            }
             val blocked = capabilities.file == SourcesEntryAvailability.UNAVAILABLE &&
                 capabilities.tree == SourcesEntryAvailability.UNAVAILABLE &&
                 (capabilities.media == SourcesEntryAvailability.UNAVAILABLE ||
@@ -105,10 +111,10 @@ internal fun LazyListScope.sourcesContent(
             if (state.working) LibraryButton(stringResource(R.string.probe_cancel), !state.stopping, model::cancelRead)
         }
     }
-    item(key = "sources:check-entries") { WatchNavigationRow(stringResource(R.string.library_check_entries), WatchGlyph.INFO,
+    if (BuildConfig.DEBUG) item(key = "sources:check-entries") { WatchNavigationRow(stringResource(R.string.library_check_entries), WatchGlyph.INFO,
         enabled = !state.working, disclosure = false, onClick = model::refreshEntryCapabilities) }
     item(key = "sources:reload") { WatchNavigationRow(stringResource(R.string.library_reload_sources), WatchGlyph.REPEAT,
-        enabled = !state.working, disclosure = false, onClick = model::reload) }
+        enabled = !state.working, disclosure = false, onClick = { model.refreshEntryCapabilities(); model.reload() }) }
     if (state.relinkTrack != null) item(key = "sources:relink") {
         LibraryText(stringResource(R.string.library_relink_title), primary = true)
         state.relinkTitle?.let { LibraryText(it) }

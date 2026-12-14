@@ -7,9 +7,9 @@
   "normal_cases": 128,
   "error_cases": 128,
   "unregistered_status": "not_registered",
-  "passed_cases": 7,
+  "passed_cases": 8,
   "passed_normal_cases": 1,
-  "passed_error_cases": 6,
+  "passed_error_cases": 7,
   "complete_features": 0,
   "cases": [
     {
@@ -924,6 +924,215 @@
         "downloaded_APK_signature_or_install_acceptance": true,
         "real_network_service_availability": true,
         "GUI_browser_handoff_or_physical_device_performance": true,
+        "candidate_or_release": true
+      }
+    },
+    {
+      "id": "AC-072-E",
+      "feature": "F-072",
+      "status": "passed",
+      "recorded_on": "2026-12-14",
+      "case_conditions": "错误记录和导出不含设备连接信息、用户路径或凭据；重复导出不自动上传。",
+      "verification_kind": "native_AtomicFile_diagnostic_error_case_and_reviewed_local_only_export_path",
+      "environment": {
+        "Robolectric_API": [
+          26,
+          30
+        ],
+        "record_and_prepared_export": "real AtomicFile and isolated private files",
+        "network_capture": false,
+        "system_document_provider_write": false,
+        "physical_device_test": false
+      },
+      "source_sha": "03097a7afb5fc2e6a690978ee8ae66e7bb700f7b",
+      "build_sha": "03097a7afb5fc2e6a690978ee8ae66e7bb700f7b",
+      "run_id": 49236349173,
+      "attempt": 1,
+      "report_artifact_id": 16728182568,
+      "report_artifact_kind": "unsigned-debug bundle containing the original debug-tests.zip",
+      "unsigned_artifact_sha256": "b3c4dc636c8b2bf3445faf148104113c733b81d2b48aa909cd319de7bbddaf4c",
+      "report_archive_sha256": "9f99e24e8ddf3061e3c2e936dbb4decfb7d160cb3ad3e66c818a32cd87bd0aa1",
+      "signed_artifact_id": 16728826403,
+      "signed_artifact_sha256": "22b8f24fad360a739512ee24793c968f59bd94655fa08e4b5857c4c2f36a9c37",
+      "original_report_proof_sha256": "4f1e54ca1a82050900e6025dd896ecdd740218c29987d591a238f3b9dce03bc9",
+      "XML_members": [
+        {
+          "path": "watch/junit/TEST-io.github.onlinemo.meloxwatch.data.about.SafeDiagnosticsStoreTest.xml",
+          "sha256": "87a6e17eaca4964de09985e99965c590c6fccdf12bb1c71506dd3b285d2cfaff",
+          "tests": 8,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "path": "watch/junit/TEST-io.github.onlinemo.meloxwatch.ui.about.AboutViewModelTest.xml",
+          "sha256": "457de761e3a45556addce70e93d6c4a5af370ef55480746a949ac16fd2d49168",
+          "tests": 6,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ],
+      "conditions": [
+        {
+          "condition": "Recorded events and prepared diagnostic export cannot contain device endpoints, personal paths or credentials.",
+          "result": "passed",
+          "methods": [
+            "boundedRecordsSurviveReopenAndExportOnlyWhitelistedFields",
+            "invalidRecordsRemainUntouchedUntilAnExplicitClear"
+          ],
+          "actual_assertions": "The real reopened store retains exactly 32 typed events. Parsed export keys are exactly schema_version/data/data_sha256/complete, app_version/app_version_code/events and area/code/epoch_minute. Unknown persisted fields are rejected without rewriting the original bytes.",
+          "source_review": "SafeDiagnosticEvent accepts only enum values and bounded minutes; AppVersion accepts only canonical x.y.z and a bounded integer; record() and prepareExport() share eventJson with the same fixed fields."
+        },
+        {
+          "condition": "Repeated diagnostic export does not autonomously upload data.",
+          "result": "passed",
+          "methods": [
+            "failedRetirementRetainsTheExactOwnerAndAnExplicitRetryUnblocksTheNextExport",
+            "aRetiredPickerDrainsItsOwnResultBeforeAnotherRequestCanUseTheCallbackSlot",
+            "recreationRetainsAnActualLaunchWithoutOpeningThePickerAgain",
+            "aFailedPickerLaunchReleasesOnlyItsOwnRequestAndAllowsAnExplicitRetry"
+          ],
+          "actual_assertions": "The repeated prepared export has a new artifact identity and exactly the original bytes; retiring the old object cannot delete the new source. Recreated and retired picker callbacks do not relaunch, start work or accept another callback slot; cancellation returns CANCELLED.",
+          "source_review": "Only an explicit diagnostics action creates the picker token. Its matching returned destination enters exportTo. The production document writer rejects every non-AOSP local storage authority/package before query/open, then copies and verifies the same source hash. The export path has no HTTP, socket, share or autonomous upload call; this is source evidence, not a measured network trace."
+        }
+      ],
+      "tests": [
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.SafeDiagnosticsStoreTest",
+          "name": "failedRetirementRetainsTheExactOwnerAndAnExplicitRetryUnblocksTheNextExport[26]",
+          "result": "SUCCESS",
+          "seconds": "1.957"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.SafeDiagnosticsStoreTest",
+          "name": "boundedRecordsSurviveReopenAndExportOnlyWhitelistedFields[26]",
+          "result": "SUCCESS",
+          "seconds": "0.32"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.SafeDiagnosticsStoreTest",
+          "name": "invalidRecordsRemainUntouchedUntilAnExplicitClear[26]",
+          "result": "SUCCESS",
+          "seconds": "0.098"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.SafeDiagnosticsStoreTest",
+          "name": "recoveryCannotRetireAFileStillBorrowedByTheActiveExport[26]",
+          "result": "SUCCESS",
+          "seconds": "0.058"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.SafeDiagnosticsStoreTest",
+          "name": "failedRetirementRetainsTheExactOwnerAndAnExplicitRetryUnblocksTheNextExport",
+          "result": "SUCCESS",
+          "seconds": "1.68"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.SafeDiagnosticsStoreTest",
+          "name": "boundedRecordsSurviveReopenAndExportOnlyWhitelistedFields",
+          "result": "SUCCESS",
+          "seconds": "0.272"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.SafeDiagnosticsStoreTest",
+          "name": "invalidRecordsRemainUntouchedUntilAnExplicitClear",
+          "result": "SUCCESS",
+          "seconds": "0.035"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.data.about.SafeDiagnosticsStoreTest",
+          "name": "recoveryCannotRetireAFileStillBorrowedByTheActiveExport",
+          "result": "SUCCESS",
+          "seconds": "0.04"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.ui.about.AboutViewModelTest",
+          "name": "recreationRetainsAnActualLaunchWithoutOpeningThePickerAgain",
+          "result": "SUCCESS",
+          "seconds": "0.079"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.ui.about.AboutViewModelTest",
+          "name": "aRetiredPickerDrainsItsOwnResultBeforeAnotherRequestCanUseTheCallbackSlot",
+          "result": "SUCCESS",
+          "seconds": "0.059"
+        },
+        {
+          "role": "watch",
+          "classname": "io.github.onlinemo.meloxwatch.ui.about.AboutViewModelTest",
+          "name": "aFailedPickerLaunchReleasesOnlyItsOwnRequestAndAllowsAnExplicitRetry",
+          "result": "SUCCESS",
+          "seconds": "0.059"
+        }
+      ],
+      "source_inputs": [
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/about/SafeDiagnostics.kt",
+          "source_sha256_lf": "5ce89b25dd3af23abb32a46632c59271dbbb2415efefa98e0bc5ffb89da5fc34"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/about/ProjectUpdateModels.kt",
+          "source_sha256_lf": "b72d787799cfba549e4d4d010ad4ec53355cc2723cfad16fc90a8eb6ae12f4fc"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/about/AboutViewModel.kt",
+          "source_sha256_lf": "0a399cd2cc96210ff246745e3e37e777f25d760019c8a4d37aa6296896899741"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/about/HelpExportPicker.kt",
+          "source_sha256_lf": "4b79083988ab6c2d58630177d8572cb9adfbf8f0f8733e158650faf687f6632c"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/about/WatchHelpContent.kt",
+          "source_sha256_lf": "5b344b1c057382bc38815a139b59449dfbede396873a327cee797463eb94edbc"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/ui/MainActivity.kt",
+          "source_sha256_lf": "20f4f4709f1ea8b2b83cc783d128d0ea15cfceb503ca50503a4e5ea8bfe8f15e"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/local/LocalArtifactDocuments.kt",
+          "source_sha256_lf": "31dd835d3fcdb8009c3b76cea641eb6277a30a33d59f5d10104c025de432d60c"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/local/LocalArtifactDocumentModels.kt",
+          "source_sha256_lf": "9208d5749b4f8a0ef6419a4e32fd1c067ec97c03bc05f9922a294cddc1cb61d6"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/data/local/LocalProviderIo.kt",
+          "source_sha256_lf": "33804855b69eeb34fee0b7515012898bee33d4e1c421d4e20861279643a16768"
+        },
+        {
+          "path": "android/app/src/main/kotlin/io/github/onlinemo/meloxwatch/MeloXApplication.kt",
+          "source_sha256_lf": "9d79bd0e8a3fc168504d83c3eacc4e27b0b2633cfd897dc93c63009df8263d06"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/data/about/SafeDiagnosticsStoreTest.kt",
+          "source_sha256_lf": "53be2a46f5467f0fadeed76c1ca46636ae8bb8ef48845cc24131736c77772dba"
+        },
+        {
+          "path": "android/app/src/test/kotlin/io/github/onlinemo/meloxwatch/ui/about/AboutViewModelTest.kt",
+          "source_sha256_lf": "98e8919c12f8503818c22db3d43266e0ff23fbd7f121b15c329a41ba0081238f"
+        }
+      ],
+      "review_basis": "Complete original error predicates, original successful XML and unchanged production/test inputs were reviewed. Real AtomicFile export content and repeated source ownership have runtime evidence; the local-only destination and absence of autonomous upload have source evidence. No system-provider or physical GUI execution is claimed.",
+      "ungranted_credit": {
+        "AC-072-N": true,
+        "complete_F-072": true,
+        "system_document_provider_write_and_GUI": true,
+        "network_capture": true,
+        "physical_device_performance": true,
         "candidate_or_release": true
       }
     }
