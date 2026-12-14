@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_protection_client import (ACTION_ENV, PREFIX, PROTECTION_QUERY, STAGES, TOKEN_ENV, ProtectionClient,
+from release_protection_client import (ACTION_ENV, PREFIX, PROTECTION_QUERY, STAGES, TAG_BYPASS_COUNT_QUERY, TOKEN_ENV, ProtectionClient,
                                        ProtectionReadError, ReadOnlyProtectionClient, protection_error_category)
 
 SOURCE, HEAD = 'a' * 40, 'b' * 40
@@ -50,6 +50,11 @@ def rule(branch):
                                  for name in ('cloud-gate', 'pr-policy')]}
 
 
+def tag_bypass_proof(count=0, ruleset_id=1):
+    return {'data': {'repository': {'nameWithOwner': 'OnlineMo/MeloX-Watch',
+        'ruleset': {'databaseId': ruleset_id, 'bypassActors': {'totalCount': count}}}}}
+
+
 class ReaderFixture:
     def __init__(self):
         self.calls = []
@@ -57,9 +62,14 @@ class ReaderFixture:
         self.ruleset = {'id': 1, 'target': 'tag', 'enforcement': 'active', 'bypass_actors': [],
             'conditions': {'ref_name': {'include': ['refs/tags/preview-0.0.2'], 'exclude': []}},
             'rules': [{'type': 'update'}, {'type': 'deletion'}]}
+        self.tag_bypass = None
 
-    def read(self, path, *, query=None):
+    def read(self, path, *, query=None, variables=None):
         self.calls.append((path, query))
+        if query == TAG_BYPASS_COUNT_QUERY:
+            if path != '/graphql' or variables != {'rulesetId': 1}:
+                raise AssertionError('Unexpected tag count query')
+            return copy.deepcopy(self.tag_bypass)
         if query is not None:
             self.assert_query(query)
             return {'data': {'repository': copy.deepcopy(self.branches)}}
@@ -183,6 +193,67 @@ class ProtectionReaderTests(unittest.TestCase):
             with self.assertRaises(ProtectionReadError) as caught:
                 client.verify(SOURCE, 'preview-0.0.2')
         self.assertEqual(caught.exception.category, 'RELEASE_PROTECTION_BYPASS_VISIBILITY_REQUIRED')
+
+    def test_hidden_tag_actor_list_requires_exact_read_only_zero_count(self):
+        _, client = self.client()
+        fixture = ReaderFixture()
+        del fixture.ruleset['bypass_actors']
+        fixture.tag_bypass = tag_bypass_proof()
+        with patch.object(ReadOnlyProtectionClient, '_read', side_effect=fixture.read):
+            result = client.verify(SOURCE, 'preview-0.0.2')
+        self.assertEqual(result['branches'], ['main', 'contribution'])
+        self.assertEqual(fixture.calls[-1], ('/graphql', TAG_BYPASS_COUNT_QUERY))
+        response = MagicMock()
+        response.__enter__.return_value.read.side_effect = [json.dumps(fixture.ruleset).encode(),
+                                                          json.dumps(fixture.tag_bypass).encode()]
+        with patch('urllib.request.build_opener') as opener:
+            opener.return_value.open.return_value = response
+            self.assertEqual(client.get('/rulesets/1')['bypass_actors'], [])
+            requests = [call.args[0] for call in opener.return_value.open.call_args_list]
+        self.assertEqual([request.full_url for request in requests],
+                         ['https://api.github.com' + PREFIX + '/rulesets/1', 'https://api.github.com/graphql'])
+        self.assertEqual([request.get_method() for request in requests], ['GET', 'POST'])
+        self.assertEqual(json.loads(requests[1].data),
+                         {'query': TAG_BYPASS_COUNT_QUERY, 'variables': {'rulesetId': 1}})
+        self.assertTrue(all(request.get_header('Authorization') == 'Bearer ' + READER_TOKEN for request in requests))
+
+    def test_hidden_tag_actor_list_rejects_incomplete_or_nonzero_proofs(self):
+        invalid = [None, {}, {'data': None}, {'errors': ['denied'], **tag_bypass_proof()},
+                   {'errors': False, **tag_bypass_proof()}]
+        invalid += [tag_bypass_proof(count=value) for value in (None, False, True, -1, 1, '0')]
+        invalid += [tag_bypass_proof(ruleset_id=value) for value in (None, True, 2, '1')]
+        foreign = tag_bypass_proof()
+        foreign['data']['repository']['nameWithOwner'] = 'other/repository'
+        invalid.append(foreign)
+        for proof in invalid:
+            with self.subTest(proof=proof):
+                _, client = self.client()
+                fixture = ReaderFixture()
+                del fixture.ruleset['bypass_actors']
+                fixture.tag_bypass = proof
+                with patch.object(ReadOnlyProtectionClient, '_read', side_effect=fixture.read):
+                    with self.assertRaises(ProtectionReadError) as caught:
+                        client.get('/rulesets/1')
+                self.assertEqual(caught.exception.category, 'RELEASE_PROTECTION_BYPASS_VISIBILITY_REQUIRED')
+                self.assertEqual(client._reader._token, READER_TOKEN)
+        for ruleset in ({'id': True, 'target': 'tag'}, {'id': 2, 'target': 'tag'},
+                        {'id': 1, 'target': 'branch'}, {'id': 1, 'bypass_actors': None}):
+            _, client = self.client()
+            with patch.object(ReadOnlyProtectionClient, '_read', return_value=ruleset) as read:
+                with self.assertRaises(ProtectionReadError):
+                    client.get('/rulesets/1')
+                self.assertEqual(read.call_count, 1)
+
+    def test_tag_count_query_rejects_unsafe_variables_before_transport(self):
+        _, client = self.client()
+        with patch('urllib.request.build_opener') as opener:
+            for variables in (None, {}, {'rulesetId': False}, {'rulesetId': 0}, {'rulesetId': -1},
+                              {'rulesetId': 2147483648}, {'rulesetId': '1'}, {'rulesetId': 1, 'extra': 0}):
+                with self.assertRaises(ProtectionReadError):
+                    client._reader._read('/graphql', query=TAG_BYPASS_COUNT_QUERY, variables=variables)
+            with self.assertRaises(ProtectionReadError):
+                client._reader._read('/foreign', query=TAG_BYPASS_COUNT_QUERY, variables={'rulesetId': 1})
+            opener.assert_not_called()
 
     def test_hidden_legacy_counts_and_unprotected_branch_are_rejected(self):
         for hidden in (True, False):
