@@ -3373,6 +3373,7 @@ private fun ProbeApp(
                             "online:${state.screen}:${state.kind}:${state.searchDraft}:${state.selected?.id}:${state.snapshot?.id}")
                         onlinePanels.SaveableStateProvider(lane, paneContent)
                     } else if (page == ProbePage.LIBRARY) {
+                    val library = shown.library
                     // 鲜读完成前不领取旧分组的滚动槽，避免临时空列表把保存锚点钳到顶部。
                     val groupWaiting = library.isGroupBrowse && (library.page == null ||
                         (library.screen in setOf(LibraryScreen.ALBUMS, LibraryScreen.ARTISTS) || library.isArtistGroup) &&

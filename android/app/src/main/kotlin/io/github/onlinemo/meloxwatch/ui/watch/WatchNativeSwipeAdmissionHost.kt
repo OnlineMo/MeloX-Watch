@@ -5,10 +5,10 @@ import android.view.MotionEvent
 import android.widget.FrameLayout
 
 /** Native ancestors receive only an admission hint; Compose retains all gesture and navigation work. */
-internal class WatchNativeSwipeAdmissionHost(
+internal class WatchNativeSwipeAdmissionHost @JvmOverloads constructor(
     context: Context,
-    private val hasInternalBackTarget: () -> Boolean,
-    private val appOwnsSwipe: () -> Boolean,
+    private val hasInternalBackTarget: () -> Boolean = { true },
+    private val appOwnsSwipe: () -> Boolean = { false },
 ) : FrameLayout(context) {
     private var protectedSequence = false
 
