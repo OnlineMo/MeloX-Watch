@@ -276,7 +276,8 @@ def compile_apk(abi, snapshot_artifact_id=None):
         require(hashlib.sha256(git_bytes(ROOT, descriptor['snapshot_sha'], 'android/app/src/main/' + relative)).hexdigest() == digest,
                 'Release preview license differs from frozen source')
     mapping = ROOT / 'android/app/build/outputs/mapping/watchAndroidRelease/mapping.txt'
-    require(mapping.is_file() and not mapping.is_symlink() and 0 < mapping.stat().st_size <= 64 * 1024 * 1024,
+    # Optimized Compose mappings exceed 64MiB; retain a finite data-only record bound.
+    require(mapping.is_file() and not mapping.is_symlink() and 0 < mapping.stat().st_size <= 256 * 1024 * 1024,
             'Release preview R8 mapping is missing or invalid')
     evidence_file = ROOT / 'snapshot-input/debug-evidence.json'
     manifest = {'schema_version': 1, 'kind': 'release-preview-build', 'repository': REPOSITORY,
@@ -417,5 +418,9 @@ if __name__ == '__main__':
     except Exception as error:
         # Parser and tools can carry local paths; publish only a fixed failure and exception class.
         print(json.dumps({'status': 'failed', 'error': 'release_preview_build_failed',
-                          'type': type(error).__name__, **protection_error_details(error)}))
+                          'type': type(error).__name__,
+                          'build_error_code': ('R8_MAPPING_RECORD_INVALID' if
+                              str(error) == 'Release preview R8 mapping is missing or invalid'
+                              else 'BUILD_OPERATION_REJECTED'),
+                          **protection_error_details(error)}))
         raise SystemExit(1) from None
