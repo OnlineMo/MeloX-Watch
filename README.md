@@ -4,6 +4,10 @@
 
 [在线预览：手表界面与网页伴侣](https://onlinemo.github.io/MeloX-Watch/)
 
+**[社区验收待办：认领256项案例并提交报告 PR](docs/testing/社区验收待办.md)**
+
+其余逐项验收按社区待办继续推进，报告从 Fork 提交到 `contribution` 并经维护者审查。原128项功能和256项案例完整保留；社区交接与实验预览不等于完整版本已通过。
+
 ARM Release 实验预览 `preview-0.0.2` 已发布，提供以下两个固定手表 APK 下载入口；按设备实际支持的 ABI 选择：
 
 - [ARM64（arm64-v8a）手表 APK](https://github.com/OnlineMo/MeloX-Watch/releases/download/preview-0.0.2/MeloX-Watch-arm64-v8a.apk)
