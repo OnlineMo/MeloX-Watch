@@ -670,7 +670,7 @@ class PackageStageTests(unittest.TestCase):
         self.assertEqual(saved['status'], 'completed')
         self.assertEqual(saved['input_hashes'], state['input_hashes'])
 
-    def test_measured_candidate_heap_is_admitted_per_stage_without_changing_kotlin_or_deadline(self):
+    def test_measured_candidate_host_restores_two_workers_without_changing_kotlin_or_deadline(self):
         self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
         self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
         self.commit('fixture admitted package inputs')
@@ -690,15 +690,63 @@ class PackageStageTests(unittest.TestCase):
         for call in (tests, optimized, diagnostic):
             self.assertEqual(call.args[0].count('-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8'), 1)
             self.assertEqual(call.args[0].count('-Dkotlin.daemon.jvm.options=-Xmx2g'), 1)
-            self.assertNotIn('--parallel', call.args[0])
+            self.assertEqual(call.args[0].count('--parallel'), 1)
+            self.assertEqual(call.args[0].count('--max-workers=2'), 1)
+            self.assertNotIn('--max-workers=1', call.args[0])
             self.assertEqual(call.kwargs['total_deadline'], state['deadline_monotonic_seconds'])
             self.assertEqual(call.kwargs['overall_limit_seconds'], 2400)
             self.assertNotIn('GH_TOKEN', call.kwargs['env'])
             self.assertNotIn('GITHUB_TOKEN', call.kwargs['env'])
         self.assertEqual(tests.args[0].count('--continue'), 1)
-        self.assertFalse(any(item.startswith('--max-workers') for item in tests.args[0]))
         self.assertNotIn('--continue', optimized.args[0])
-        self.assertEqual(optimized.args[0].count('--max-workers=1'), 1)
+        self.assertNotIn('--continue', diagnostic.args[0])
+
+    def test_candidate_parallel_requires_the_complete_measured_large_host_tier(self):
+        self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
+        self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
+        self.commit('fixture admitted package inputs')
+        environment = self.environment()
+        environment.update(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/main',
+                           GITHUB_REPOSITORY_OWNER='OnlineMo', GITHUB_REPOSITORY_OWNER_ID='143324986',
+                           GITHUB_WORKFLOW='Owner release', CANDIDATE_OPERATION='prepare-candidate')
+        self.heap_probe.side_effect = [('3g', 'probe-incomplete'), ('2g', 'insufficient-resources')]
+        with patch.dict(os.environ, environment, clear=True), patch('sys.stdout', new_callable=io.StringIO):
+            state, digest = package_build.start('candidate', self.root, self.legacy)
+            for stage in ('test-debug', 'lint-build'):
+                digest = package_build.run_stage(stage, digest, self.root, self.legacy)
+        tests, optimized, diagnostic = self.legacy.run_gradle.call_args_list
+        for call in (tests, optimized, diagnostic):
+            self.assertNotIn('--parallel', call.args[0])
+            self.assertNotIn('--max-workers=2', call.args[0])
+            self.assertEqual(call.kwargs['total_deadline'], state['deadline_monotonic_seconds'])
+            self.assertEqual(call.kwargs['overall_limit_seconds'], 2400)
+        self.assertFalse(any(item.startswith('--max-workers') for item in tests.args[0]))
+        for call in (optimized, diagnostic):
+            self.assertEqual(call.args[0].count('--max-workers=1'), 1)
+
+    def test_parallel_diagnostic_cannot_modify_the_original_release_outputs(self):
+        self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
+        self.write('android/' + SCHEMA_DIRECTORY + '/6.json', 'schema six\n')
+        self.commit('fixture admitted package inputs')
+        environment = self.environment()
+        environment.update(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/main',
+                           GITHUB_REPOSITORY_OWNER='OnlineMo', GITHUB_REPOSITORY_OWNER_ID='143324986',
+                           GITHUB_WORKFLOW='Owner release', CANDIDATE_OPERATION='prepare-candidate')
+        self.heap_probe.return_value = ('3g', 'measured-large-host')
+        def changed_release(command, **kwargs):
+            self.run_fixture(command, **kwargs)
+            if kwargs['phase'] == 'package-diagnostic':
+                self.write('android/companion/build/outputs/apk/phoneAndroid/release/phone.apk', b'changed release')
+        self.legacy.run_gradle.side_effect = changed_release
+        with patch.dict(os.environ, environment, clear=True), patch('sys.stdout', new_callable=io.StringIO):
+            state, digest = package_build.start('candidate', self.root, self.legacy)
+            digest = package_build.run_stage('test-debug', digest, self.root, self.legacy)
+            with self.assertRaisesRegex(ValueError, 'Diagnostic build changed the original Release outputs'):
+                package_build.run_stage('lint-build', digest, self.root, self.legacy)
+        saved = json.loads((self.root / package_build.SESSION_FILE).read_bytes())
+        self.assertEqual((saved['status'], saved['failed_stage'], saved['completed']),
+                         ('failed', 'lint-build', ['test-debug']))
+        self.assertFalse((self.root / 'artifacts').exists())
 
     def test_single_graph_output_changes_block_later_receipts_without_a_second_process(self):
         self.write('android/companion/gradle.lockfile', 'x:old:1=debug\n')
