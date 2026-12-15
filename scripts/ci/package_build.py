@@ -382,9 +382,13 @@ def execute_stage(root, state, stage, before, legacy):
                 environment['CI_PACKAGE_SINGLE_DEBUG_GRAPH'] = 'true'
         command = legacy.gradle_command(tasks)
         base_command_length = len(command)
+        candidate_parallel = False
         if (stage == 'test-debug' and state['single_debug_graph']) or (
                 state['mode'] == 'candidate' and stage in ('test-debug', 'lint-build')):
             heap, reason = debug_gradle_heap(root, ordinary_debug=state['mode'] == 'debug')
+            # The verified large-host tier has room for the existing two-worker limit.
+            # Unknown or constrained hosts retain serial optimized work.
+            candidate_parallel = state['mode'] == 'candidate' and (heap, reason) == ('3g', 'measured-large-host')
             heap_report = {'schema_version': 1, 'heap': heap, 'reason': reason}
             if heap == '4g':
                 heap_report['metaspace'] = '1g'
@@ -402,9 +406,12 @@ def execute_stage(root, state, stage, before, legacy):
         main_push = state['binding']['event'] == 'push' and state['binding']['ref'] == 'refs/heads/main'
         if state['mode'] == 'debug' and state['collection'] is None and not main_push:
             command.append('--parallel')
+        elif candidate_parallel:
+            command += ['--parallel', '--max-workers=2']
         if state['mode'] == 'candidate' and stage == 'lint-build':
             # Release splits share one optimized graph; Diagnostic keeps its original singleton ABI invocation.
-            command.append('--max-workers=1')
+            if not candidate_parallel:
+                command.append('--max-workers=1')
             command.append('-PmeloxCandidateReleaseSplits=true')
         if stage == 'test-debug':
             # Keep independent application scopes in one invocation; its failure still gates later stages.
