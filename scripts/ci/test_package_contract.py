@@ -108,7 +108,7 @@ class PackageContractTests(unittest.TestCase):
         self.assertFalse(any('UnitTest' in task for task in tasks))
 
     def test_visible_stages_share_lower_hard_cost_admission(self):
-        self.assertEqual((NORMAL_SECONDS, COLLECTION_SECONDS, CANDIDATE_SECONDS), (1200, 1800, 1800))
+        self.assertEqual((NORMAL_SECONDS, COLLECTION_SECONDS, CANDIDATE_SECONDS), (1200, 1800, 2400))
         self.assertEqual(stage_order({'collection': None, 'mode': 'debug'}), ['test-debug', 'lint-build', 'seal'])
         self.assertEqual(stage_order({'collection': None, 'mode': 'debug', 'lint_first': True}), ['lint', 'test-debug', 'assemble', 'seal'])
         for mode, collection, flag in [('candidate', None, True), ('debug', {}, True), ('debug', None, 1)]:

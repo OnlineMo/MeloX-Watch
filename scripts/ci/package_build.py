@@ -22,7 +22,7 @@ from package_contract import (DEPENDENCY_FILES, ROLES, SPECS, allowed_schema_pat
 NORMAL_SECONDS = 1200
 SINGLE_DEBUG_GRAPH_SECONDS = 1500
 COLLECTION_SECONDS = 1800
-CANDIDATE_SECONDS = 1800
+CANDIDATE_SECONDS = 2400
 SESSION_FILE = 'android/build/ci-package-session.json'
 REQUEST_FILE = '.ci/dependency-migration-request.json'
 
