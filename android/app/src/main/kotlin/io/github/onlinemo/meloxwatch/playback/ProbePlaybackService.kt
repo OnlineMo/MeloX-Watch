@@ -833,6 +833,7 @@ class ProbePlaybackService : MediaSessionService() {
                 .add(PlaybackCommands.beginSeek).add(PlaybackCommands.seekQueue)
                 .add(QueueNavigationCommands.read).add(QueueNavigationCommands.navigate)
                 .add(PlaybackOutputSafetyCommands.confirmAndPlay)
+                .add(PlaybackOutputSafetyCommands.refreshPending)
                 .add(SleepTimerCommands.arm).add(SleepTimerCommands.cancel)
                 .add(SleepTimerCommands.retrySave).add(SleepTimerCommands.refresh)
                 .add(MediaVolumeCommands.read).add(MediaVolumeCommands.set).add(MediaVolumeCommands.adjust)
@@ -884,6 +885,19 @@ class ProbePlaybackService : MediaSessionService() {
                 return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
             }
             return when (customCommand.customAction) {
+                PlaybackOutputSafetyCommands.refreshPending.customAction -> {
+                    // A prompt read owns no queue/write slot and cannot acquire output permission.
+                    val owner = playbackOwner
+                    val result = if (destroyed || quiescing || initializing || !initializationComplete ||
+                        owner?.hasUsableBackend != true) failureResult("NOT_READY") else try {
+                        val token = PlaybackOutputSafetyCommands.readRefresh(args)
+                        checkNotNull(owner).refreshPendingOutputConfirmation(token)
+                        refreshSessionState()
+                        SessionResult(SessionResult.RESULT_SUCCESS)
+                    } catch (_: IllegalArgumentException) { SessionResult(SessionError.ERROR_BAD_VALUE) }
+                    catch (_: RuntimeException) { failureResult("OUTPUT_ERROR") }
+                    Futures.immediateFuture(result)
+                }
                 OutputSelectionCommands.read.customAction -> commandFuture {
                     OutputSelectionCommands.validateRead(args)
                     val reply = checkNotNull(playbackOwner).readOutputSelection()
