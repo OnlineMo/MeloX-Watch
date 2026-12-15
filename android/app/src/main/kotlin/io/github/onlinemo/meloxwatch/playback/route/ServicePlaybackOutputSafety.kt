@@ -126,6 +126,23 @@ internal class ServicePlaybackOutputSafety(
         return true
     }
 
+    /** Refreshing a visible prompt retires its old ticket; it never permits or starts playback. */
+    fun refreshPendingConfirmation(token: String) {
+        checkMain()
+        val pending = confirmation ?: return
+        if (closed || backend == null || pending.token != token || pending.epoch !== epoch) return
+        val now = elapsedRealtime()
+        // Ten-second visible reads keep fresh tickets stable and renew only the aging half of the lifetime.
+        if (confirmationLive(pending, now) && now - pending.issuedElapsedMs < CONFIRMATION_TTL_MS / 2L) return
+        val boundEpoch = epoch
+        val fresh = readInventory()
+        if (closed || backend == null || epoch !== boundEpoch || confirmation !== pending) return
+        inventory = fresh
+        confirmation = null
+        offer(if (registered && fresh != null) PlaybackOutputSafetyIssue.CONFIRM_OUTPUT
+            else PlaybackOutputSafetyIssue.OBSERVATION_UNAVAILABLE)
+    }
+
     fun userPause() {
         checkMain()
         // 发声和焦点意图由原暂停路径撤销；连续监听下的已核实输出不因暂停而丢失。

@@ -337,6 +337,11 @@ internal class ServicePlaybackOwner(
         return outputSafety.confirmOutput(token)
     }
 
+    fun refreshPendingOutputConfirmation(token: String) {
+        checkMain()
+        if (hasUsableBackend && preferencesInitialized) outputSafety.refreshPendingConfirmation(token)
+    }
+
     private fun pauseForOutputSafety() {
         if (closed) return
         try { userPause() } finally { coordinator?.pauseForInterruption() }
