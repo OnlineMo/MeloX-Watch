@@ -172,7 +172,13 @@ def unpack_data(data, destination, allowed):
         members = [entry for entry in archive.infolist() if not entry.is_dir()]
         names = [entry.filename for entry in members]
         require(len(names) == len(set(names)), 'Duplicate artifact member')
-        require(set(names) == set(allowed), 'Unexpected or missing artifact members')
+        if type(allowed) is tuple:
+            require(1 < len(allowed) <= 2 and all(type(inventory) is frozenset for inventory in allowed),
+                    'Alternative artifact inventories must be exact frozen sets')
+            admitted = any(set(names) == inventory for inventory in allowed)
+        else:
+            admitted = set(names) == set(allowed)
+        require(admitted, 'Unexpected or missing artifact members')
         require(sum(entry.file_size for entry in members) <= MAX_EXPANDED_BYTES, 'Expanded artifact exceeds size limit')
         for entry in members:
             path = PurePosixPath(entry.filename)

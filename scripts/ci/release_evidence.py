@@ -30,11 +30,12 @@ fragment RequiredProtection on BranchProtectionRule {
 
 
 def candidate_identity(manifest, provenance):
-    if manifest.get('schema_version') == 2:
+    if manifest.get('schema_version') in (2, 3):
         return {'run_id': provenance['run_id'], 'run_attempt': provenance['run_attempt'],
                 'artifact_id': provenance['id'], 'archive_sha256': provenance['sha256'],
                 'source_sha': manifest['source_sha'], 'snapshot_sha': manifest['snapshot_sha'],
-                'version': manifest['version'], **package_identity(manifest['apks'], manifest['protocol'])}
+                'version': manifest['version'], **package_identity(manifest['apks'], manifest['protocol'],
+                                                                 schema_version=manifest['schema_version'])}
     return {'run_id': provenance['run_id'], 'run_attempt': provenance['run_attempt'],
             'artifact_id': provenance['id'], 'archive_sha256': provenance['sha256'],
             'source_sha': manifest['source_sha'], 'snapshot_sha': manifest['snapshot_sha'],
@@ -74,7 +75,9 @@ def validate_approval(readiness, report, identity, approval, root=ROOT):
     require(readiness.get('owner_approved') is True, 'Explicit candidate publication approval is missing')
     require(set(readiness.get('gates', {})) == GATES and all(value is True for value in readiness['gates'].values()),
             'Readiness gates are incomplete')
-    require(type(report.get('schema_version')) is int and report['schema_version'] == (2 if 'packages' in identity else 1) and
+    split_watch = 'packages' in identity and any('variant' in entry for entry in identity['packages'])
+    report_schema = 3 if split_watch else (2 if 'packages' in identity else 1)
+    require(type(report.get('schema_version')) is int and report['schema_version'] == report_schema and
             exact_data(report.get('candidate'), identity), 'Evidence identifies a different candidate')
     decision = report.get('publication_approval', {})
     require(decision.get('owner') == OWNER and decision.get('approved') is True, 'Owner decision missing')
@@ -96,7 +99,13 @@ def validate_approval(readiness, report, identity, approval, root=ROOT):
     background = report.get('background_audio', {})
     require(background.get('validation_kind') == 'physical-device' and background.get('screen_off') is True,
             'Physical-device screen-off evidence is required')
-    watch_sha = next(entry['sha256'] for entry in identity['packages'] if entry['role'] == 'watch') if 'packages' in identity else identity['apk_sha256']
+    if split_watch:
+        variants = [entry for entry in identity['packages'] if entry['role'] == 'watch' and
+                    entry['variant'] == background.get('watch_variant')]
+        require(len(variants) == 1, 'Background evidence needs an explicit candidate Watch variant')
+        watch_sha = variants[0]['sha256']
+    else:
+        watch_sha = next(entry['sha256'] for entry in identity['packages'] if entry['role'] == 'watch') if 'packages' in identity else identity['apk_sha256']
     require(background.get('apk_sha256') == watch_sha, 'Background evidence uses a different Watch APK')
     require(isinstance(background.get('reference_device'), str) and bool(background['reference_device'].strip()),
             'Reference device evidence is missing')
@@ -109,7 +118,7 @@ def validate_approval(readiness, report, identity, approval, root=ROOT):
         require(exact_data(interaction.get('packages'), identity['packages']) and exact_data(interaction.get('protocol'), identity['protocol']) and
                 interaction.get('status') == 'passed' and set(interaction.get('cases', {})) == cases and
                 all(value == 'passed' for value in interaction['cases'].values()),
-                'Interoperability evidence must bind both actual APKs and the exact shared protocol')
+                'Interoperability evidence must bind the complete APK set and the exact shared protocol')
         records = interaction.get('reports')
         require(type(records) is list and bool(records), 'Interoperability needs committed report evidence')
         for record in records:
@@ -150,8 +159,9 @@ def validate_graphql_protection(rule, branch, actions_app_id):
             'Required checks are not bound to GitHub Actions')
 
 
-def verify_protections(client, approval, tag):
-    repository = client.request('GET', '/repos/OnlineMo/MeloX-Watch')
+def verify_protections(client, approval, tag, *, protection_client=None):
+    reader = protection_client if protection_client is not None else client
+    repository = reader.request('GET', '/repos/OnlineMo/MeloX-Watch')
     require(repository['private'] is False, 'Public visibility requires separate owner approval before publication')
     check_runs = client.pages('/commits/' + approval + '/check-runs', 'check_runs')
     genuine = [entry for entry in check_runs if entry['name'] == 'cloud-gate' and entry['app']['slug'] == 'github-actions']
@@ -169,13 +179,13 @@ def verify_protections(client, approval, tag):
     require(bool(policies) and max(policies, key=lambda entry: entry['id'])['conclusion'] == 'success',
             'Approval promotion lacks a successful trusted PR policy')
     # REST完整保护端点需要administration-read；短期GITHUB_TOKEN用只读GraphQL核对同一组字段。
-    rules = client.graphql(PROTECTION_QUERY)['repository']
+    rules = reader.graphql(PROTECTION_QUERY)['repository']
     for branch in ('main', 'contribution'):
         validate_graphql_protection((rules.get(branch) or {}).get('branchProtectionRule'), branch, actions_app_id)
     protected = False
     target = 'refs/tags/' + tag
-    for item in client.pages('/rulesets?includes_parents=true'):
-        value = client.get('/rulesets/' + str(item['id']))
+    for item in reader.pages('/rulesets?includes_parents=true'):
+        value = reader.get('/rulesets/' + str(item['id']))
         if value.get('target') != 'tag' or value.get('enforcement') != 'active':
             continue
         condition = value.get('conditions', {}).get('ref_name', {})

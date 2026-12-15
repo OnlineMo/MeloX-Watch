@@ -49,6 +49,8 @@ def prepare(mode, artifact_id, snapshot=None):
     if mode != 'debug':
         require(snapshot is not None, 'Optimized signing requires the independently prepared snapshot')
         descriptor = json.loads(Path(snapshot).read_text(encoding='utf-8'))
+        require(type(descriptor.get('schema_version')) is int and descriptor['schema_version'] == 3,
+                'New optimized signing requires the split-ARM snapshot')
         require(descriptor['source_sha'] == source, 'Candidate source mismatch')
         version, build_sha = descriptor['version'], descriptor['snapshot_sha']
     plan = project_plan(ROOT, build_sha, require_phone=mode != 'debug')
@@ -86,7 +88,11 @@ def sign(mode):
     verified = json.loads((ROOT / 'verified-signing-input.json').read_text(encoding='utf-8'))
     manifest = verified['manifest']
     require(manifest['mode'] == mode, 'Prepared signing mode mismatch')
-    if manifest.get('schema_version') == 2:
+    if mode != 'debug':
+        require(type(manifest.get('schema_version')) is int and
+                manifest['schema_version'] == (3 if mode == 'release' else 2),
+                'New optimized signing package schema differs')
+    if manifest.get('schema_version') in (2, 3):
         plan = project_plan(ROOT, manifest['build_sha'])
         sanitized = {**manifest, 'artifacts': [{key: value for key, value in entry.items() if key != 'identity'}
                                                for entry in manifest['artifacts']]}
@@ -105,7 +111,7 @@ def sign(mode):
         for entry in manifest['artifacts']:
             apk = ROOT / 'signing-input' / entry['file']
             require(sha256(apk) == entry['sha256'], 'Signing input changed after verification')
-            if manifest.get('schema_version') == 2 and entry['kind'] == 'application':
+            if manifest.get('schema_version') in (2, 3) and entry['kind'] == 'application':
                 require_license_evidence(apk, entry['role'], manifest)
             run_tool([str(tools / 'zipalign'), '-P', '16', '-f', '4', str(apk), str(directory / entry['file'])])
         keystore = directory / 'signing.p12'
@@ -121,7 +127,7 @@ def sign(mode):
             inspect_apk(target, tools, entry.pop('identity'))
             entry.update(unsigned_sha256=entry['sha256'], sha256=sha256(target),
                          signing='stable', certificate_sha256=digest)
-            if manifest.get('schema_version') == 2:
+            if manifest.get('schema_version') in (2, 3):
                 require(native_abis(target) == entry['abis'], 'Signing changed the APK ABI inventory')
                 if entry['kind'] == 'application':
                     require_license_evidence(target, entry['role'], manifest)
@@ -129,7 +135,7 @@ def sign(mode):
     # 默认v4会额外写.idsig旁文件；归档契约只包含声明APK、manifest及校验和。
     require({path.name for path in output.iterdir()} == {entry['file'] for entry in manifest['artifacts']},
             'Signing produced unexpected files; no signed archive may be uploaded')
-    if manifest.get('schema_version') == 2:
+    if manifest.get('schema_version') in (2, 3):
         shutil.copyfile(ROOT / 'signing-input' / ARCHIVE_FILE, output / ARCHIVE_FILE)
     write_json(output / 'build-manifest.json', manifest)
     write_checksums(output)

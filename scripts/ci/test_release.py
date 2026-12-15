@@ -112,6 +112,7 @@ class SnapshotTests(unittest.TestCase):
         descriptor, plan, sources = self.paired_snapshot()
         with patch.object(candidate, 'project_plan', return_value=plan):
             candidate.validate_snapshot(descriptor, self.root)
+            candidate.validate_snapshot(descriptor | {'schema_version': 3}, self.root)
             for field, (_, raw) in sources.items():
                 trimmed = hashlib.sha256(raw.rstrip()).hexdigest()
                 with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'Snapshot source fingerprint differs: ' + field):
@@ -145,7 +146,7 @@ class SnapshotTests(unittest.TestCase):
 
     def test_paired_snapshot_rejects_noncanonical_descriptor_context(self):
         descriptor, _, _ = self.paired_snapshot()
-        invalid = {'schema_version': [2.0], 'repository': [None, 'Other/MeloX-Watch'],
+        invalid = {'schema_version': [2.0, 3.0], 'repository': [None, 'Other/MeloX-Watch'],
                    'prerelease': [None, 1, 'true'], 'run_id': [None, True, 0, -1, 123.0, '123'],
                    'run_attempt': [None, True, 0, -1, 1.0, '1'],
                    'previous_max_code': [None, False, -1, 0.0, '0', 2100000001]}
@@ -334,7 +335,7 @@ class PublicationAttemptIdentityTests(unittest.TestCase):
                 release.publish(987, 1, 654, self.APPROVAL)
             self.assertEqual(client.get.call_args_list, [call('/actions/runs/123/attempts/2'), call('/git/ref/heads/main')])
             git_boundary.assert_called_once_with('rev-parse', 'HEAD')
-            fetch.assert_called_once_with(client, 987, 1, 654, release.ROOT / 'accepted-candidate')
+            fetch.assert_called_once_with(client, 987, 1, 654, release.ROOT / 'accepted-candidate', allow_legacy_release=True)
             tag.assert_not_called()
             assets.assert_not_called()
             client.request.assert_not_called()
@@ -363,6 +364,34 @@ class PublicationAttemptIdentityTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_protection_reader_is_independent_of_the_publication_writer(self):
+        for action in ('', 'failure', 'skipped'):
+            with patch.dict(os.environ, {'GH_TOKEN': 'fixture-writer', 'PROTECTION_READ_TOKEN': 'fixture-reader',
+                                         'PROTECTION_TOKEN_ACTION': action}), patch.object(release, 'GitHub') as client:
+                with self.assertRaisesRegex(ValueError, 'action must complete'):
+                    release.protection_reader()
+                client.assert_not_called()
+        for token in ('', 'fixture-writer'):
+            with patch.dict(os.environ, {'GH_TOKEN': 'fixture-writer', 'PROTECTION_READ_TOKEN': token,
+                                         'PROTECTION_TOKEN_ACTION': 'success'}), \
+                    patch.object(release, 'GitHub') as client, self.assertRaises(ValueError):
+                release.protection_reader()
+                client.assert_not_called()
+        with patch.dict(os.environ, {'GH_TOKEN': 'fixture-writer', 'PROTECTION_READ_TOKEN': 'fixture-reader',
+                                     'PROTECTION_TOKEN_ACTION': 'success'}), \
+                patch.object(release, 'GitHub') as client:
+            self.assertIs(release.protection_reader(), client.return_value)
+            client.assert_called_once_with(token='fixture-reader')
+
+    def test_legacy_candidate_cannot_create_a_new_tag_or_replace_snapshot(self):
+        record = {'schema_version': 2, 'version': {'versionName': '0.2.0', 'versionCode': '20'},
+                  'snapshot_sha': 'a' * 40}
+        with self.assertRaisesRegex(ValueError, 'existing original tag'):
+            validate_release_target(record, [('0.1.0', 10)], {'v0.1.0': 'b' * 40})
+        self.assertFalse(validate_release_target(record, [('0.2.0', 20)], {'v0.2.0': 'a' * 40}))
+        with self.assertRaisesRegex(ValueError, 'never overwrite'):
+            validate_release_target(record, [('0.2.0', 20)], {'v0.2.0': 'b' * 40})
+
     def test_same_snapshot_recovery_and_stale_candidate_rules(self):
         manifest = {'version': {'versionName': '0.2.0', 'versionCode': '20'}, 'snapshot_sha': 'a' * 40}
         self.assertTrue(validate_release_target(manifest, [('0.1.0', 10)], {'v0.1.0': 'b' * 40}))

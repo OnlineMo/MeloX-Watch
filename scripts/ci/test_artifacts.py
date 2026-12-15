@@ -553,6 +553,23 @@ class ArtifactBoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'symlinks'):
                 unpack_data(buffer.getvalue(), Path(temporary) / 'symlink', set(good))
 
+    def test_alternative_inventories_accept_only_one_complete_set(self):
+        first = {'watch-release-arm64-v8a.apk': b'arm64', 'watch-release-armeabi-v7a.apk': b'armv7'}
+        second = {'watch-release.apk': b'legacy'}
+        def checksummed(files):
+            return files | {'SHA256SUMS': ''.join(hashlib.sha256(data).hexdigest() + '  ' + name + '\n'
+                                                 for name, data in files.items())}
+        inventories = tuple(frozenset(files) | {'SHA256SUMS'} for files in (first, second))
+        with tempfile.TemporaryDirectory() as temporary:
+            for index, files in enumerate((first, second)):
+                unpack_data(archive_bytes(checksummed(files)), Path(temporary) / str(index), inventories)
+            for index, files in enumerate((first | second, {'watch-release-arm64-v8a.apk': b'arm64'},
+                                           second | {'script.py': b'extra'})):
+                with self.subTest(index=index), self.assertRaisesRegex(ValueError, 'artifact members'):
+                    unpack_data(archive_bytes(checksummed(files)), Path(temporary) / ('bad' + str(index)), inventories)
+            with self.assertRaisesRegex(ValueError, 'exact frozen sets'):
+                unpack_data(archive_bytes(checksummed(first)), Path(temporary) / 'mutable', tuple(map(set, inventories)))
+
     def test_artifact_id_cannot_substitute_another_run_or_expired_archive(self):
         data = archive_bytes({'payload': b'x', 'SHA256SUMS': hashlib.sha256(b'x').hexdigest() + '  payload\n'})
 
