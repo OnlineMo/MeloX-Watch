@@ -376,11 +376,25 @@ jobs:
           /version.properties
           /docs/
     - uses: ./.github/actions/setup-verify
+    - name: Create a scoped read-only protection token
+      id: protection-token
+      if: vars.PROTECTION_APP_ID != ''
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+      with:
+        app-id: ${{ vars.PROTECTION_APP_ID }}
+        private-key: ${{ secrets.PROTECTION_APP_PRIVATE_KEY }}
+        owner: OnlineMo
+        repositories: MeloX-Watch
+        permission-administration: read
+        permission-contents: read
+        permission-metadata: read
     - name: Publish or recover the original accepted bytes
       run: python3 scripts/ci/release.py --run-id "$CANDIDATE_RUN" --attempt "$CANDIDATE_ATTEMPT" --artifact-id "$CANDIDATE_ARTIFACT" --approval-sha "$APPROVAL_SHA"
       env:
         CANDIDATE_OPERATION: ${{ inputs.operation }}
         GH_TOKEN: ${{ github.token }}
+        PROTECTION_READ_TOKEN: ${{ steps.protection-token.outputs.token }}
+        PROTECTION_TOKEN_ACTION: ${{ steps.protection-token.outcome }}
         CANDIDATE_RUN: ${{ inputs.candidate_run }}
         CANDIDATE_ATTEMPT: ${{ inputs.candidate_attempt }}
         CANDIDATE_ARTIFACT: ${{ inputs.candidate_artifact }}
