@@ -189,11 +189,74 @@ class ServicePlaybackOutputSafetyTest {
         }
     }
 
+    @Test fun refreshingOnlyAgingPendingTicketsDoesNotGrantOutputPermission() {
+        val outputs = Outputs()
+        var clockElapsed = 1_000L
+        var pauses = 0
+        val safety = ServicePlaybackOutputSafety(outputs, onPause = { pauses++ }, elapsedRealtime = { clockElapsed })
+        try {
+            safety.bindBackend(Any())
+            safety.refreshPendingConfirmation("00000000-0000-0000-0000-000000000001")
+            assertEquals(null, safety.state.value.confirmationId)
+            assertFalse(safety.requestPlay())
+            val original = checkNotNull(safety.state.value.confirmationId)
+            clockElapsed += ServicePlaybackOutputSafety.CONFIRMATION_TTL_MS / 2L - 1L
+            safety.refreshPendingConfirmation(original)
+            assertEquals(original, safety.state.value.confirmationId)
+            clockElapsed += 1L
+            safety.refreshPendingConfirmation(original)
+            val refreshed = checkNotNull(safety.state.value.confirmationId)
+            assertNotEquals(original, refreshed)
+            assertFalse(safety.confirmOutput(original))
+            assertFalse(safety.requestPlay())
+            assertEquals(0, pauses)
+            assertTrue(safety.confirmOutput(refreshed))
+            assertTrue(safety.requestPlay())
+            safety.refreshPendingConfirmation(refreshed)
+            assertEquals(null, safety.state.value.confirmationId)
+        } finally { safety.close() }
+    }
+
+    @Test fun refreshKeepsExpiryInventoryAndBackendBoundToTheNewExplicitConfirmation() {
+        val outputs = Outputs()
+        var clockElapsed = 1_000L
+        val safety = ServicePlaybackOutputSafety(outputs, onPause = { throw AssertionError("Prompt read paused playback") },
+            elapsedRealtime = { clockElapsed })
+        try {
+            safety.bindBackend(Any())
+            assertFalse(safety.requestPlay())
+            val expired = checkNotNull(safety.state.value.confirmationId)
+            clockElapsed += ServicePlaybackOutputSafety.CONFIRMATION_TTL_MS
+            safety.refreshPendingConfirmation(expired)
+            val refreshed = checkNotNull(safety.state.value.confirmationId)
+            assertNotEquals(expired, refreshed)
+            assertFalse(safety.confirmOutput(expired))
+            assertFalse(safety.requestPlay())
+            clockElapsed += ServicePlaybackOutputSafety.CONFIRMATION_TTL_MS / 2L
+            val priorReads = outputs.reads
+            safety.refreshPendingConfirmation(expired)
+            assertEquals(refreshed, safety.state.value.confirmationId)
+            assertEquals(priorReads, outputs.reads)
+            outputs.values = listOf(PlaybackOutputDevice(2, PlaybackOutputKind.SPEAKER))
+            assertFalse(safety.confirmOutput(refreshed))
+            val rebound = checkNotNull(safety.state.value.confirmationId)
+            assertNotEquals(refreshed, rebound)
+            assertTrue(safety.confirmOutput(rebound))
+            assertTrue(safety.requestPlay())
+            safety.bindBackend(Any())
+            safety.refreshPendingConfirmation(rebound)
+            assertEquals(null, safety.state.value.confirmationId)
+            assertFalse(safety.confirmOutput(rebound))
+        } finally { safety.close() }
+    }
+
     private class Outputs : PlaybackOutputDevices {
         var values = initial
         var failRead = false
+        var reads = 0
         val callbacks = mutableListOf<(List<PlaybackOutputDevice>?) -> Unit>()
         override fun read(): List<PlaybackOutputDevice> {
+            reads++
             if (failRead) throw SecurityException("Output inventory unavailable")
             return values
         }

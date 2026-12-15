@@ -50,6 +50,11 @@ data class PlaybackOutputSafetyState(
 
 object PlaybackOutputSafetyCommands {
     val confirmAndPlay = SessionCommand("io.github.onlinemo.meloxwatch.CONFIRM_OUTPUT_AND_PLAY", Bundle.EMPTY)
+    val refreshPending = SessionCommand("io.github.onlinemo.meloxwatch.REFRESH_OUTPUT_CONFIRMATION", Bundle.EMPTY)
+
+    fun refreshArguments(confirmationId: String): Bundle = arguments(confirmationId)
+
+    fun readRefresh(arguments: Bundle): String = read(arguments)
 
     fun arguments(confirmationId: String): Bundle = Bundle().apply {
         require(validOutputConfirmation(confirmationId))

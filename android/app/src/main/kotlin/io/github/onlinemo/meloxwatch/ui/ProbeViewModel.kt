@@ -72,6 +72,8 @@ import io.github.onlinemo.meloxwatch.ui.playback.PlaybackPageInput
 import io.github.onlinemo.meloxwatch.ui.playback.PlaybackPageInputContext
 import io.github.onlinemo.meloxwatch.ui.playback.PlaybackVolumeMode
 import io.github.onlinemo.meloxwatch.ui.playback.PlaybackVolumeModeContext
+import io.github.onlinemo.meloxwatch.ui.playback.OutputConfirmationClientContext
+import io.github.onlinemo.meloxwatch.ui.playback.ServiceOutputConfirmationClient
 import io.github.onlinemo.meloxwatch.playback.route.MediaVolumeSnapshot
 import io.github.onlinemo.meloxwatch.playback.route.PlaybackRouteSessionState
 import io.github.onlinemo.meloxwatch.playback.route.PlaybackOutputSafetyCommands
@@ -293,8 +295,10 @@ class ProbeViewModel(
         uiPresentation.bind(_uiState.value, update, {
             try {
                 pageMotion?.takeIf { !it.presentation.isCurrent }?.let { endPageMotion(it.token) }
-            } finally { retire() }
-        }, beforeNavigate).also { pageInputPresentation = it }
+            } finally {
+                try { retire() } finally { outputConfirmation.contextChanged() }
+            }
+        }, beforeNavigate).also { pageInputPresentation = it; outputConfirmation.contextChanged() }
 
     /** Motion revokes input admission without changing the actual Window or focus records. */
     @androidx.annotation.MainThread
@@ -346,7 +350,7 @@ class ProbeViewModel(
         mediaOutput.contextChanged()
         if (!_uiState.value.playback.isPlaying) mediaOutput.clearActualOutput()
         // All producers, including file results and controller disconnection, share this path.
-        uiPresentation.update(_uiState.value)
+        try { uiPresentation.update(_uiState.value) } finally { outputConfirmation.contextChanged() }
         lyricsChanges.tryEmit(Unit)
     }
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -375,6 +379,14 @@ class ProbeViewModel(
     private var rotaryInputFocused = false
     private var playbackListHasPriority = true
     private var inputFocusToken = UUID.randomUUID().toString()
+    private val outputConfirmation = ServiceOutputConfirmationClient(::outputConfirmationContext,
+        { _uiState.value.outputSafety?.confirmationId }) { expected, command, arguments ->
+        val active = controller
+        if (active?.isConnected == true && outputConfirmationContext() == expected &&
+            _uiState.value.outputSafety?.confirmationId == PlaybackOutputSafetyCommands.readRefresh(arguments))
+            active.sendCustomCommand(command, arguments)
+        else null
+    }
     private val rotaryHaptics = AndroidRotaryHaptics(getApplication<Application>())
     private val volumeHost = ServiceMediaVolumeHost(::mediaVolumeContext)
     val mediaVolume = ServiceMediaVolumeClient(viewModelScope, ::mediaVolumeContext,
@@ -676,6 +688,7 @@ class ProbeViewModel(
     fun onBackground() {
         isForeground = false
         windowPresented = false
+        outputConfirmation.onHidden()
         inputFocusToken = UUID.randomUUID().toString()
         var publicationFailure: Throwable? = null
         try { publishUiState { it.copy(inputFocusEpoch = inputFocusToken, nowPlayingScrollRequest = null) } }
@@ -1122,6 +1135,14 @@ class ProbeViewModel(
             }
             PlaybackOutputSafetyCommands.arguments(token)
         }
+    }
+
+    private fun outputConfirmationContext(): OutputConfirmationClientContext {
+        val state = _uiState.value
+        val visible = (state.page == ProbePage.PLAYBACK || state.page == ProbePage.PLAYBACK_ACTIONS) &&
+            canUsePage(state.page) && controller?.isConnected == true && !state.playbackCommandPending
+        return OutputConfirmationClientContext(connectionGeneration,
+            "${state.page.name}:$inputFocusToken".takeIf { visible }, state.outputSafety?.confirmationId != null)
     }
 
     fun playLibraryView(command: LibraryQueueCommand, mayNavigate: () -> Boolean) {
@@ -1835,6 +1856,7 @@ class ProbeViewModel(
     }
 
     override fun onCleared() {
+        outputConfirmation.close()
         clearPendingVolumeReturn()
         lyricsSeekVisibility?.close()
         uiPresentation.close()
