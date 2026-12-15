@@ -96,6 +96,9 @@ def validate_workflow(workflow):
     require(workflow.get('permissions', {}).get('contents') == 'read', 'Workflow default token must be read-only')
     for identifier, job in workflow['jobs'].items():
         name = job.get('name', identifier)
+        if workflow.get('name') == 'Owner release' and identifier == 'compile-candidate':
+            require(type(job.get('timeout-minutes')) is int and job['timeout-minutes'] in (35, 45),
+                    'Candidate compilation timeout must be the reviewed 35 or 45 minutes')
         checked_job = publication_without_protection_step(job) if name == 'publish-accepted-candidate' else job
         text = json.dumps(checked_job)
         permissions = job.get('permissions', workflow.get('permissions', {}))

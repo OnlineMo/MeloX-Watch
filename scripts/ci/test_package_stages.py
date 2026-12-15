@@ -658,7 +658,7 @@ class PackageStageTests(unittest.TestCase):
         self.assertNotIn('--continue', optimized.args[0])
         self.assertTrue(all('--parallel' not in call.args[0] and
                             call.kwargs['total_deadline'] == state['deadline_monotonic_seconds'] and
-                            call.kwargs['overall_limit_seconds'] == 1800 and
+                            call.kwargs['overall_limit_seconds'] == 2400 and
                             'GH_TOKEN' not in call.kwargs['env'] and
                             'GITHUB_TOKEN' not in call.kwargs['env'] for call in (tests, optimized, diagnostic)))
         self.assertFalse(any(item.startswith(('-Dorg.gradle.jvmargs', '-Dkotlin.daemon'))
@@ -692,7 +692,7 @@ class PackageStageTests(unittest.TestCase):
             self.assertEqual(call.args[0].count('-Dkotlin.daemon.jvm.options=-Xmx2g'), 1)
             self.assertNotIn('--parallel', call.args[0])
             self.assertEqual(call.kwargs['total_deadline'], state['deadline_monotonic_seconds'])
-            self.assertEqual(call.kwargs['overall_limit_seconds'], 1800)
+            self.assertEqual(call.kwargs['overall_limit_seconds'], 2400)
             self.assertNotIn('GH_TOKEN', call.kwargs['env'])
             self.assertNotIn('GITHUB_TOKEN', call.kwargs['env'])
         self.assertEqual(tests.args[0].count('--continue'), 1)

@@ -1,4 +1,5 @@
 import copy
+from pathlib import Path
 import unittest
 from workflow_policy import (validate_workflow, validate_build_action, LEGACY_PR_CACHE_READ_ONLY,
                              OWNER_PR_CACHE_READ_ONLY, PROTECTION_STEP, PROTECTION_OUTPUT, PROTECTION_OUTCOME,
@@ -6,6 +7,19 @@ from workflow_policy import (validate_workflow, validate_build_action, LEGACY_PR
 
 
 class WorkflowBoundaryTests(unittest.TestCase):
+    def test_candidate_compile_timeout_accepts_only_the_reviewed_transition_values(self):
+        import yaml
+        original = yaml.safe_load((Path(__file__).resolve().parents[2] / '.github/workflows/release.yml').read_text(encoding='utf-8'))
+        for minutes in (35, 45):
+            changed = copy.deepcopy(original)
+            changed['jobs']['compile-candidate']['timeout-minutes'] = minutes
+            validate_workflow(changed)
+        for minutes in (34, 36, 44, 46, '45', 35.0, True, None):
+            changed = copy.deepcopy(original)
+            changed['jobs']['compile-candidate']['timeout-minutes'] = minutes
+            with self.subTest(minutes=minutes), self.assertRaisesRegex(ValueError, 'reviewed 35 or 45 minutes'):
+                validate_workflow(changed)
+
     @staticmethod
     def protected_publication():
         return {'permissions': {'contents': 'read'}, 'jobs': {'publish': {
