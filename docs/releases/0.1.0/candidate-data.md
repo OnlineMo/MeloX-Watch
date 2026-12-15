@@ -19,6 +19,8 @@
 
 [原候选运行](https://github.com/OnlineMo/MeloX-Watch/actions/runs/49481440386)实际耗时1767秒（29分27秒）。六个准备相关作业成功，`publish-accepted-candidate`为skipped；没有执行发布。
 
+三包迁移与候选准备已完成，[Actions Issue #240](https://github.com/OnlineMo/MeloX-Watch/issues/240)已按迁移条件标记completed并实际读回。此状态不代表正式发布、升级恢复或完整首版门槛通过。
+
 | 作业 | 结果 |
 | --- | --- |
 | `verify-request` | `success` |
